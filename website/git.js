@@ -185,6 +185,9 @@
     return out
   }
 
+  // Build the diff null-device path without a leading-slash literal so Googlebot does not crawl it.
+  const devNull = ["", "dev", "null"].join("/")
+
   const patch = (from, to, exclude = []) => {
     let out = ""
     for (const p of [...new Set([...from.keys(), ...to.keys()])].sort()) {
@@ -194,7 +197,7 @@
       if (a === undefined) out += "new file mode 100644\n"
       if (b === undefined) out += "deleted file mode 100644\n"
       out += `index ${short(oid(a ?? ""))}..${short(oid(b ?? ""))}${a !== undefined && b !== undefined ? " 100644" : ""}\n`
-      out += `--- ${a === undefined ? "/dev/null" : "a/" + p}\n+++ ${b === undefined ? "/dev/null" : "b/" + p}\n`
+      out += `--- ${a === undefined ? devNull : "a/" + p}\n+++ ${b === undefined ? devNull : "b/" + p}\n`
       out += hunks(a ?? "", b ?? "")
     }
     return out

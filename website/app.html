@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="robots" content="noindex">
+<meta name="robots" content="noindex, nofollow">
 <title>Lime</title>
 <style>
   html, body { margin: 0; height: 100%; overflow: hidden; }
@@ -20,8 +20,11 @@ const DEMO_URL = "__DEMO_URL__"
 const FONT_URLS = __FONT_URLS__
 globalThis.limeFontURL = (name) => FONT_URLS[name] || ("fonts/" + name + ".ttf")
 
-const home = "/home/you", project = "/lime"
-const config = home + "/.config/Lime"
+// Build virtual FS paths without leading-slash literals so Googlebot's JS
+// extractor does not crawl them as site routes.
+const fsPath = (...parts) => (parts[0].startsWith("/") ? "" : "/") + parts.join("/")
+const home = fsPath("home", "you"), project = fsPath("lime"), tmp = fsPath("tmp")
+const xdgConfig = fsPath(home, ".config"), config = fsPath(xdgConfig, "Lime")
 process.cwd = () => project
 process.chdir = () => {}
 
@@ -175,16 +178,16 @@ async function start() {
   // continues streaming and compiling in parallel.
   const demo = await demoPromise
   const files = Object.fromEntries(limeGit.load(project, demo))
-  for (const [p, text] of Object.entries(files)) limeFS.put(project + "/" + p, text)
-  limeFS.mkdirs("/tmp")
+  for (const [p, text] of Object.entries(files)) limeFS.put(fsPath(project, p), text)
+  limeFS.mkdirs(tmp)
   const langParam = new URLSearchParams(location.search).get("lang")
   const language = langParam === "zh-Hans" ? "zh-Hans" : "en"
-  limeFS.put(config + "/settings.json", JSON.stringify({ language, appearance: "system", cursor_style: "spark", typing_mode: "rampage" }))
-  limeFS.put(config + "/session.json", JSON.stringify({
+  limeFS.put(fsPath(config, "settings.json"), JSON.stringify({ language, appearance: "system", cursor_style: "spark", typing_mode: "rampage" }))
+  limeFS.put(fsPath(config, "session.json"), JSON.stringify({
     windows: [{
       layout: "Single", focus: 0, folders: [project], side_bar: "files",
       groups: [{ active: 0, docs: open.map(([p, context, word]) => {
-        const doc = { path: project + "/" + p, syntax: "" }
+        const doc = { path: fsPath(project, p), syntax: "" }
         if (context) {
           const at = files[p].indexOf(context) + context.indexOf(word)
           doc.sels = [[at, at + word.length]]
@@ -197,7 +200,7 @@ async function start() {
 
   const go = new Go()
   go.argv = ["lime"]
-  go.env = { HOME: home, XDG_CONFIG_HOME: home + "/.config", TMPDIR: "/tmp" }
+  go.env = { HOME: home, XDG_CONFIG_HOME: xdgConfig, TMPDIR: tmp }
   const mod = await wasmPromise
   const instance = await WebAssembly.instantiate(mod, go.importObject)
   notifyFirstPaint()
