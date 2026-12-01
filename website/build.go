@@ -8,7 +8,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"image"
+	"image/color"
 	_ "image/jpeg"
 	"image/png"
 	"io"
@@ -103,6 +105,59 @@ func main() {
 		}
 	}
 
+	// PWA icons: apple-touch-icon (180px, opaque for iOS), standard 192/512,
+	// and a 512px maskable icon with the mark inside the central 80% safe zone.
+	iconBg := color.NRGBA{R: 7, G: 25, B: 44, A: 255}
+	appleTouchPNG := renderOpaqueIconPNG("resources/icon.png", 180, 1.0, iconBg)
+	if err := os.WriteFile(filepath.Join(out, "apple-touch-icon.png"), appleTouchPNG, 0o644); err != nil {
+		log.Fatal(err)
+	}
+	icon192PNG := renderOpaqueIconPNG("resources/icon.png", 192, 1.0, iconBg)
+	icon192Name := "icon-192." + shortHash(icon192PNG) + ".png"
+	if err := os.WriteFile(filepath.Join(out, icon192Name), icon192PNG, 0o644); err != nil {
+		log.Fatal(err)
+	}
+	icon512PNG := renderOpaqueIconPNG("resources/icon.png", 512, 1.0, iconBg)
+	icon512Name := "icon-512." + shortHash(icon512PNG) + ".png"
+	if err := os.WriteFile(filepath.Join(out, icon512Name), icon512PNG, 0o644); err != nil {
+		log.Fatal(err)
+	}
+	iconMaskablePNG := renderOpaqueIconPNG("resources/icon.png", 512, 0.76, iconBg)
+	iconMaskableName := "icon-512-maskable." + shortHash(iconMaskablePNG) + ".png"
+	if err := os.WriteFile(filepath.Join(out, iconMaskableName), iconMaskablePNG, 0o644); err != nil {
+		log.Fatal(err)
+	}
+
+	manifestJSON, err := json.MarshalIndent(map[string]any{
+		"id":               "/",
+		"name":             "Lime — Native Text Editor",
+		"short_name":       "Lime",
+		"description":      "Free, open-source native text editor with Sublime Text keybindings for macOS and Windows.",
+		"lang":             "en",
+		"start_url":        "/",
+		"scope":            "/",
+		"display":          "standalone",
+		"background_color": "#f4f5ef",
+		"theme_color":      "#f4f5ef",
+		"launch_handler":   map[string]any{"client_mode": []string{"navigate-existing", "auto"}},
+		"icons": []map[string]string{
+			{"src": "/" + icon192Name, "sizes": "192x192", "type": "image/png", "purpose": "any"},
+			{"src": "/" + icon512Name, "sizes": "512x512", "type": "image/png", "purpose": "any"},
+			{"src": "/" + iconMaskableName, "sizes": "512x512", "type": "image/png", "purpose": "maskable"},
+		},
+		"shortcuts": []map[string]string{
+			{"name": "中文版", "short_name": "中文", "url": "/zh/"},
+			{"name": "vs Sublime Text", "short_name": "vs ST4", "url": "/sublime-text-alternative/"},
+			{"name": "Download Lime", "short_name": "Download", "url": "/#download"},
+		},
+	}, "", "  ")
+	if err != nil {
+		log.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(out, "manifest.webmanifest"), append(manifestJSON, '\n'), 0o644); err != nil {
+		log.Fatal(err)
+	}
+
 	ogName, ogW, ogH, hasOG := buildOGImage()
 
 	copyFile("cmd/lime/fileicons/LICENSE-pierre-icons.md", "LICENSE-pierre-icons.md")
@@ -168,9 +223,12 @@ func main() {
 	}
 
 	sharedCSS := mustRead("website/style.css")
+	sharedMobileJS := mustRead("website/mobile.js")
+	wasmMB := fmt.Sprintf("%.1f MB", float64(len(wasmBytes))/(1024*1024))
 	renderPage := func(srcPath, dstRel string) {
 		html := mustRead(srcPath)
 		html = strings.ReplaceAll(html, "/*__SHARED_CSS__*/", sharedCSS)
+		html = strings.ReplaceAll(html, "/*__SHARED_MOBILE_JS__*/", sharedMobileJS)
 		if iconAVIFName != "" {
 			html = strings.ReplaceAll(html, "__ICON_AVIF_URL__", iconAVIFName)
 		} else {
@@ -200,6 +258,7 @@ func main() {
 		html = strings.NewReplacer(
 			"__ICON_URL__", iconName,
 			"__WASM_URL__", wasmName,
+			"__WASM_MB__", wasmMB,
 			"__DEMO_URL__", demoName,
 			"__VERSION__", cfg.Version,
 		).Replace(html)
@@ -272,6 +331,61 @@ func renderIconPNG(srcPath string, size int) []byte {
 	}
 	dst := image.NewNRGBA(image.Rect(0, 0, size, size))
 	draw.CatmullRom.Scale(dst, dst.Bounds(), src, src.Bounds(), draw.Over, nil)
+	var buf bytes.Buffer
+	enc := png.Encoder{CompressionLevel: png.BestCompression}
+	if err := enc.Encode(&buf, dst); err != nil {
+		log.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+// renderOpaqueIconPNG crops the solid squircle interior of resources/icon.png
+// (removing its transparent drop-shadow margin) and composites it onto an
+// opaque background so iOS never fills transparent corners with black.
+func renderOpaqueIconPNG(srcPath string, size int, fillRatio float64, bg color.NRGBA) []byte {
+	f, err := os.Open(srcPath)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer f.Close()
+	src, err := png.Decode(f)
+	if err != nil {
+		log.Fatal(err)
+	}
+	b := src.Bounds()
+	minX, minY, maxX, maxY := b.Max.X, b.Max.Y, b.Min.X, b.Min.Y
+	for y := b.Min.Y; y < b.Max.Y; y++ {
+		for x := b.Min.X; x < b.Max.X; x++ {
+			_, _, _, a := src.At(x, y).RGBA()
+			if a > 0xf000 {
+				if x < minX {
+					minX = x
+				}
+				if y < minY {
+					minY = y
+				}
+				if x > maxX {
+					maxX = x
+				}
+				if y > maxY {
+					maxY = y
+				}
+			}
+		}
+	}
+	crop := b
+	if minX < maxX && minY < maxY {
+		crop = image.Rect(minX, minY, maxX+1, maxY+1)
+	}
+
+	dst := image.NewRGBA(image.Rect(0, 0, size, size))
+	draw.Draw(dst, dst.Bounds(), image.NewUniform(bg), image.Point{}, draw.Src)
+
+	inner := int(float64(size)*fillRatio + 0.5)
+	pad := (size - inner) / 2
+	target := image.Rect(pad, pad, pad+inner, pad+inner)
+	draw.CatmullRom.Scale(dst, target, src, crop, draw.Over, nil)
+
 	var buf bytes.Buffer
 	enc := png.Encoder{CompressionLevel: png.BestCompression}
 	if err := enc.Encode(&buf, dst); err != nil {
