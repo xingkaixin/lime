@@ -2,7 +2,13 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" media="(prefers-color-scheme: light)" content="#f4f5ef">
+<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0d0f0b">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Lime">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
 <title>Free Native Sublime Text Alternative for macOS &amp; Windows — Lime</title>
 <meta name="description" content="Looking for a free, open-source Sublime Text alternative? Lime is a native GPU-rendered text editor written in pure Go with Sublime Text keybindings, Goto Anything, multiple carets, and zero license prompts.">
 <link rel="canonical" href="https://lime.xingkaixin.me/sublime-text-alternative/">
@@ -22,6 +28,8 @@
 <meta name="twitter:image" content="https://lime.xingkaixin.me/__OG_URL__">
 <!--__TWITTER_IMAGE_END__-->
 <link rel="icon" href="/__ICON_URL__">
+<link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
+<link rel="manifest" href="/manifest.webmanifest">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="preload" as="style" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&family=Instrument+Serif:ital@0;1&display=swap" onload="this.onload=null;this.rel='stylesheet'">
@@ -116,48 +124,48 @@
         <tbody>
           <tr>
             <th>License &amp; price</th>
-            <td class="lime-col">Free and open source (MIT). Zero license fees or unregistered save popups.</td>
-            <td>Proprietary ($99 license; evaluation mode shows periodic purchase reminders).</td>
+            <td class="lime-col" data-label="Lime">Free and open source (MIT). Zero license fees or unregistered save popups.</td>
+            <td data-label="Sublime Text 4">Proprietary ($99 license; evaluation mode shows periodic purchase reminders).</td>
           </tr>
           <tr>
             <th>Engine &amp; startup</th>
-            <td class="lime-col">Pure Go (CGO_ENABLED=0) rendered natively on the GPU via MyGo. No Electron or webview.</td>
-            <td>Native C++ core with GPU rendering and an embedded Python plugin runtime.</td>
+            <td class="lime-col" data-label="Lime">Pure Go (CGO_ENABLED=0) rendered natively on the GPU via MyGo. No Electron or webview.</td>
+            <td data-label="Sublime Text 4">Native C++ core with GPU rendering and an embedded Python plugin runtime.</td>
           </tr>
           <tr>
             <th>Keybindings &amp; commands</th>
-            <td class="lime-col">Sublime Text command IDs and platform keymaps out of the box, with built-in shortcut conflict checks.</td>
-            <td>Reference keymap, configured through JSON keymap files.</td>
+            <td class="lime-col" data-label="Lime">Sublime Text command IDs and platform keymaps out of the box, with built-in shortcut conflict checks.</td>
+            <td data-label="Sublime Text 4">Reference keymap, configured through JSON keymap files.</td>
           </tr>
           <tr>
             <th>Multiple carets</th>
-            <td class="lime-col">Quick Add Next, add carets above/below, split selection into lines, Find All to multi-caret.</td>
-            <td>Full multi-selection and multi-caret editing.</td>
+            <td class="lime-col" data-label="Lime">Quick Add Next, add carets above/below, split selection into lines, Find All to multi-caret.</td>
+            <td data-label="Sublime Text 4">Full multi-selection and multi-caret editing.</td>
           </tr>
           <tr>
             <th>Goto Anything &amp; palette</th>
-            <td class="lime-col">Fuzzy file switcher with :line jumps, Goto Definition across open tabs, and full Command Palette.</td>
-            <td>Fuzzy file, symbol, and line navigation plus indexed project-wide symbols.</td>
+            <td class="lime-col" data-label="Lime">Fuzzy file switcher with :line jumps, Goto Definition across open tabs, and full Command Palette.</td>
+            <td data-label="Sublime Text 4">Fuzzy file, symbol, and line navigation plus indexed project-wide symbols.</td>
           </tr>
           <tr>
             <th>Git workflow</th>
-            <td class="lime-col">Built-in Changes tab (stage &amp; commit), History commit diffs, gutter minidiff, inline &amp; gutter blame, GitHub permalinks.</td>
-            <td>Inline diff markers and git status badges; staging and commit history require Sublime Merge or plugins.</td>
+            <td class="lime-col" data-label="Lime">Built-in Changes tab (stage &amp; commit), History commit diffs, gutter minidiff, inline &amp; gutter blame, GitHub permalinks.</td>
+            <td data-label="Sublime Text 4">Inline diff markers and git status badges; staging and commit history require Sublime Merge or plugins.</td>
           </tr>
           <tr>
             <th>Terminal, diff &amp; preview</th>
-            <td class="lime-col">Integrated terminal, side-by-side / unified file compare, live Markdown preview, and <code>lime</code> CLI included.</td>
-            <td><code>subl</code> CLI included; terminal, diff view, and Markdown preview rely on third-party packages.</td>
+            <td class="lime-col" data-label="Lime">Integrated terminal, side-by-side / unified file compare, live Markdown preview, and <code>lime</code> CLI included.</td>
+            <td data-label="Sublime Text 4"><code>subl</code> CLI included; terminal, diff view, and Markdown preview rely on third-party packages.</td>
           </tr>
           <tr>
             <th>Browser demo</th>
-            <td class="lime-col">The full editor compiles to WebAssembly and runs directly in your browser.</td>
-            <td>Desktop installer only.</td>
+            <td class="lime-col" data-label="Lime">The full editor compiles to WebAssembly and runs directly in your browser.</td>
+            <td data-label="Sublime Text 4">Desktop installer only.</td>
           </tr>
           <tr>
             <th>Plugins / packages</th>
-            <td class="lime-col">None by design. Everything ships in one fast binary without package breakage.</td>
-            <td>Large Package Control ecosystem (LSP, linters, custom syntaxes, macros).</td>
+            <td class="lime-col" data-label="Lime">None by design. Everything ships in one fast binary without package breakage.</td>
+            <td data-label="Sublime Text 4">Large Package Control ecosystem (LSP, linters, custom syntaxes, macros).</td>
           </tr>
         </tbody>
       </table>
@@ -226,22 +234,34 @@
   </div>
 </footer>
 
-<script>
-  const mac = navigator.platform.startsWith("Mac")
-  const os = mac ? "macOS" : /Win/.test(navigator.platform) ? "Windows" : ""
-  if (os) document.querySelector("#get span").textContent = "Download for " + os
+<nav class="foot-dock" aria-label="Main navigation">
+  <div class="tabbar" id="foot-tabbar">
+    <span class="tab-indicator" aria-hidden="true"></span>
+    <a class="tab-item" href="/">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M5 9.5V20h14V9.5L12 3.5Z" fill="color-mix(in srgb, currentColor 20%, transparent)" stroke="none"/><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V20h14V9.5"/></svg>
+      <span>Home</span>
+    </a>
+    <a class="tab-item" href="/#features">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5" fill="color-mix(in srgb, currentColor 20%, transparent)"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5" fill="color-mix(in srgb, currentColor 20%, transparent)"/></svg>
+      <span>Features</span>
+    </a>
+    <a class="tab-item active" href="/sublime-text-alternative/" data-top="1" data-current="page">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v18"/><path d="M4 7h16"/><path d="M5 7 3 13h6L7 7" fill="color-mix(in srgb, currentColor 20%, transparent)"/><path d="M17 7l-2 6h6l-2-6" fill="color-mix(in srgb, currentColor 20%, transparent)"/></svg>
+      <span>vs ST4</span>
+    </a>
+    <a class="tab-item" href="#download" data-section="download">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9" fill="color-mix(in srgb, currentColor 16%, transparent)" stroke="none"/><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>
+      <span>Download</span>
+    </a>
+  </div>
+</nav>
 
-  const root = document.documentElement
-  const dark = matchMedia("(prefers-color-scheme: dark)")
-  const isDark = () => root.dataset.theme ? root.dataset.theme === "dark" : dark.matches
-  const syncTheme = () => root.toggleAttribute("data-dark", isDark())
-  syncTheme()
-  dark.addEventListener("change", syncTheme)
-  document.getElementById("theme").addEventListener("click", () => {
-    root.dataset.theme = isDark() ? "light" : "dark"
-    try { localStorage.setItem("theme", root.dataset.theme) } catch {}
-    syncTheme()
-  })
+<script>
+/*__SHARED_MOBILE_JS__*/
+</script>
+<script>
+  const { mac, os } = window.__limeEnv
+  if (os) document.querySelector("#get span").textContent = "Download for " + os
 
   const glyphs = { Ctrl: "⌘", Alt: "⌥", Shift: "⇧" }
   const arrows = { Up: "↑", Down: "↓", Left: "←", Right: "→" }

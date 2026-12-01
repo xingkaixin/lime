@@ -51,11 +51,12 @@ const open = [["cmd/lime/commands.go", "type command struct", "command"], ["cmd/
 // "Ctrl+K Ctrl+B", in the keymap Lime has in browsers, Linux's. On a Mac
 // the browser's Command is Control, so Control goes as Command.
 const mac = navigator.platform.startsWith("Mac")
+const touchOnly = matchMedia("(hover: none) and (pointer: coarse)").matches
 const codes = { ",": "Comma", Up: "ArrowUp", Down: "ArrowDown", Left: "ArrowLeft", Right: "ArrowRight" }
 globalThis.limePress = (keys) => {
   const input = document.querySelector("textarea")
   if (!input) return
-  input.focus()
+  if (!touchOnly) input.focus()
   for (const stroke of keys.split(" ")) {
     const mods = stroke.split("+")
     const name = mods.pop()
@@ -69,6 +70,34 @@ globalThis.limePress = (keys) => {
     input.dispatchEvent(new KeyboardEvent("keydown", init))
     input.dispatchEvent(new KeyboardEvent("keyup", init))
   }
+}
+
+// On touch-only devices embedded in the landing page, keep MyGo's hidden
+// textarea from popping up the iOS software keyboard or triggering input zoom
+// when the user scrolls or taps across the preview.
+if (parent !== window && touchOnly) {
+  const lockInput = (ta) => {
+    if (ta.getAttribute("inputmode") !== "none") ta.setAttribute("inputmode", "none")
+    if (ta.style.fontSize !== "16px") ta.style.fontSize = "16px"
+  }
+  const suppressKeyboard = (root) => {
+    for (const ta of root.querySelectorAll("textarea")) lockInput(ta)
+  }
+  const obs = new MutationObserver((records) => {
+    for (const r of records) {
+      if (r.type === "attributes" && r.target.tagName === "TEXTAREA") lockInput(r.target)
+      else if (r.type === "childList" && r.addedNodes.length) suppressKeyboard(document)
+    }
+  })
+  obs.observe(document.documentElement, {
+    childList: true,
+    subtree: true,
+    attributes: true,
+    attributeFilter: ["inputmode"],
+  })
+  document.addEventListener("focusin", (e) => {
+    if (e.target && e.target.tagName === "TEXTAREA") lockInput(e.target)
+  }, true)
 }
 
 if (parent !== window) {
