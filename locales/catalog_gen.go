@@ -4628,6 +4628,46 @@ func (msgs Messages) SettingsInUse() string {
 	return Catalog.Format(msgs.locale, "settingsInUse", nil)
 }
 
+// SettingsFontUI says "Interface"
+// in the language the app shows.
+func SettingsFontUI() string { return In(i18n.Locale()).SettingsFontUI() }
+
+// SettingsFontUI says "Interface"
+// in the language of msgs.
+func (msgs Messages) SettingsFontUI() string {
+	return Catalog.Format(msgs.locale, "settingsFontUI", nil)
+}
+
+// SettingsFontContent says "Content"
+// in the language the app shows.
+func SettingsFontContent() string { return In(i18n.Locale()).SettingsFontContent() }
+
+// SettingsFontContent says "Content"
+// in the language of msgs.
+func (msgs Messages) SettingsFontContent() string {
+	return Catalog.Format(msgs.locale, "settingsFontContent", nil)
+}
+
+// SettingsFontTerminal says "Terminal"
+// in the language the app shows.
+func SettingsFontTerminal() string { return In(i18n.Locale()).SettingsFontTerminal() }
+
+// SettingsFontTerminal says "Terminal"
+// in the language of msgs.
+func (msgs Messages) SettingsFontTerminal() string {
+	return Catalog.Format(msgs.locale, "settingsFontTerminal", nil)
+}
+
+// SettingsFontFamily says "Font"
+// in the language the app shows.
+func SettingsFontFamily() string { return In(i18n.Locale()).SettingsFontFamily() }
+
+// SettingsFontFamily says "Font"
+// in the language of msgs.
+func (msgs Messages) SettingsFontFamily() string {
+	return Catalog.Format(msgs.locale, "settingsFontFamily", nil)
+}
+
 // SettingsUIFont says "Interface Font"
 // in the language the app shows.
 func SettingsUIFont() string { return In(i18n.Locale()).SettingsUIFont() }
@@ -4636,16 +4676,6 @@ func SettingsUIFont() string { return In(i18n.Locale()).SettingsUIFont() }
 // in the language of msgs.
 func (msgs Messages) SettingsUIFont() string {
 	return Catalog.Format(msgs.locale, "settingsUIFont", nil)
-}
-
-// SettingsUIFontDesc says "Side bar, tab bar and panels"
-// in the language the app shows.
-func SettingsUIFontDesc() string { return In(i18n.Locale()).SettingsUIFontDesc() }
-
-// SettingsUIFontDesc says "Side bar, tab bar and panels"
-// in the language of msgs.
-func (msgs Messages) SettingsUIFontDesc() string {
-	return Catalog.Format(msgs.locale, "settingsUIFontDesc", nil)
 }
 
 // SettingsContentFont says "Content Font"
@@ -4658,14 +4688,14 @@ func (msgs Messages) SettingsContentFont() string {
 	return Catalog.Format(msgs.locale, "settingsContentFont", nil)
 }
 
-// SettingsContentFontDesc says "Text in the editor"
+// SettingsTerminalFont says "Terminal Font"
 // in the language the app shows.
-func SettingsContentFontDesc() string { return In(i18n.Locale()).SettingsContentFontDesc() }
+func SettingsTerminalFont() string { return In(i18n.Locale()).SettingsTerminalFont() }
 
-// SettingsContentFontDesc says "Text in the editor"
+// SettingsTerminalFont says "Terminal Font"
 // in the language of msgs.
-func (msgs Messages) SettingsContentFontDesc() string {
-	return Catalog.Format(msgs.locale, "settingsContentFontDesc", nil)
+func (msgs Messages) SettingsTerminalFont() string {
+	return Catalog.Format(msgs.locale, "settingsTerminalFont", nil)
 }
 
 // SettingsFontSize says "Font Size"
@@ -4678,34 +4708,64 @@ func (msgs Messages) SettingsFontSize() string {
 	return Catalog.Format(msgs.locale, "settingsFontSize", nil)
 }
 
-// SettingsFontSizeDesc says "Size of the content font"
+// SettingsUIFontSmaller says "Decrease interface font size"
 // in the language the app shows.
-func SettingsFontSizeDesc() string { return In(i18n.Locale()).SettingsFontSizeDesc() }
+func SettingsUIFontSmaller() string { return In(i18n.Locale()).SettingsUIFontSmaller() }
 
-// SettingsFontSizeDesc says "Size of the content font"
+// SettingsUIFontSmaller says "Decrease interface font size"
 // in the language of msgs.
-func (msgs Messages) SettingsFontSizeDesc() string {
-	return Catalog.Format(msgs.locale, "settingsFontSizeDesc", nil)
+func (msgs Messages) SettingsUIFontSmaller() string {
+	return Catalog.Format(msgs.locale, "settingsUIFontSmaller", nil)
 }
 
-// SettingsSmaller says "Decrease font size"
+// SettingsUIFontLarger says "Increase interface font size"
 // in the language the app shows.
-func SettingsSmaller() string { return In(i18n.Locale()).SettingsSmaller() }
+func SettingsUIFontLarger() string { return In(i18n.Locale()).SettingsUIFontLarger() }
 
-// SettingsSmaller says "Decrease font size"
+// SettingsUIFontLarger says "Increase interface font size"
 // in the language of msgs.
-func (msgs Messages) SettingsSmaller() string {
-	return Catalog.Format(msgs.locale, "settingsSmaller", nil)
+func (msgs Messages) SettingsUIFontLarger() string {
+	return Catalog.Format(msgs.locale, "settingsUIFontLarger", nil)
 }
 
-// SettingsLarger says "Increase font size"
+// SettingsContentFontSmaller says "Decrease content font size"
 // in the language the app shows.
-func SettingsLarger() string { return In(i18n.Locale()).SettingsLarger() }
+func SettingsContentFontSmaller() string { return In(i18n.Locale()).SettingsContentFontSmaller() }
 
-// SettingsLarger says "Increase font size"
+// SettingsContentFontSmaller says "Decrease content font size"
 // in the language of msgs.
-func (msgs Messages) SettingsLarger() string {
-	return Catalog.Format(msgs.locale, "settingsLarger", nil)
+func (msgs Messages) SettingsContentFontSmaller() string {
+	return Catalog.Format(msgs.locale, "settingsContentFontSmaller", nil)
+}
+
+// SettingsContentFontLarger says "Increase content font size"
+// in the language the app shows.
+func SettingsContentFontLarger() string { return In(i18n.Locale()).SettingsContentFontLarger() }
+
+// SettingsContentFontLarger says "Increase content font size"
+// in the language of msgs.
+func (msgs Messages) SettingsContentFontLarger() string {
+	return Catalog.Format(msgs.locale, "settingsContentFontLarger", nil)
+}
+
+// SettingsTerminalFontSmaller says "Decrease terminal font size"
+// in the language the app shows.
+func SettingsTerminalFontSmaller() string { return In(i18n.Locale()).SettingsTerminalFontSmaller() }
+
+// SettingsTerminalFontSmaller says "Decrease terminal font size"
+// in the language of msgs.
+func (msgs Messages) SettingsTerminalFontSmaller() string {
+	return Catalog.Format(msgs.locale, "settingsTerminalFontSmaller", nil)
+}
+
+// SettingsTerminalFontLarger says "Increase terminal font size"
+// in the language the app shows.
+func SettingsTerminalFontLarger() string { return In(i18n.Locale()).SettingsTerminalFontLarger() }
+
+// SettingsTerminalFontLarger says "Increase terminal font size"
+// in the language of msgs.
+func (msgs Messages) SettingsTerminalFontLarger() string {
+	return Catalog.Format(msgs.locale, "settingsTerminalFontLarger", nil)
 }
 
 // SettingsPreview says "Preview"

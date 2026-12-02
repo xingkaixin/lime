@@ -125,8 +125,8 @@ func (a *app) settingsView(c *ui.Context) {
 		panel.Row().Width(pw).Height(ph).Radius(10).Border(1, ch.line).Background(ch.panel).Clip().
 			Shadow(0, 8, 28, 0, black.Alpha(0.35)).Translate(p.offset.X, p.offset.Y).Label(locales.SettingsTitle())
 		ui.Column(c).Width(prefsSideW).FillHeight().Shrink(0).Background(ch.bg).BorderWidth(0, 1, 0, 0).BorderColor(ch.line).Children(func() {
-			a.dragBand(ui.Row(c)).Padding(0, 18).Children(func() {
-				ui.Text(c, locales.SettingsTitle()).FontSize(13).Bold()
+			a.dragBand(c, ui.Row(c)).Padding(0, 18).Children(func() {
+				ui.Text(c, locales.SettingsTitle()).Bold()
 			})
 			ui.Sidebar(c, &p.page, func() {
 				ui.SidebarItem(c, pageGeneral, generalIcon, locales.SettingsGeneral())
@@ -137,8 +137,8 @@ func (a *app) settingsView(c *ui.Context) {
 			}).Grow(1).FillWidth().Padding(0, 8).Background(ui.Transparent).Label(locales.SettingsTitle())
 		})
 		ui.Column(c).Grow(1).MinWidth(0).FillHeight().Children(func() {
-			a.dragBand(ui.Row(c)).Padding(0, 12, 0, 24).Justify(ui.SpaceBetween).Children(func() {
-				ui.Text(c, a.pageTitle()).FontSize(15).Bold()
+			a.dragBand(c, ui.Row(c)).Padding(0, 12, 0, 24).Justify(ui.SpaceBetween).Children(func() {
+				ui.Text(c, a.pageTitle()).FontSize(uiFontSize(c, 2)).Bold()
 				btn := ui.ButtonBase(c).Width(28).Height(28).Radius(6).Center().Transition(colorFade).
 					Label(locales.SettingsClose()).OnClick(func() { p.open = false })
 				if btn.Hovered() {
@@ -169,12 +169,12 @@ func (a *app) settingsView(c *ui.Context) {
 	})
 }
 
-func (a *app) dragBand(e ui.Element) ui.Element {
+func (a *app) dragBand(c *ui.Context, e ui.Element) ui.Element {
 	if dx, dy, ok := e.Dragged(); ok {
 		a.prefs.offset.X += dx
 		a.prefs.offset.Y += dy
 	}
-	return e.FillWidth().Height(prefsBandH).Shrink(0).AlignItems(ui.Center)
+	return e.FillWidth().Height(max(float32(prefsBandH), uiFontSize(c, 2)+24)).Shrink(0).AlignItems(ui.Center)
 }
 
 func (a *app) pageTitle() string {
@@ -201,9 +201,9 @@ func (a *app) settingsRow(c *ui.Context, label, detail string, control func()) {
 	ch := a.scheme.chrome()
 	ui.Row(c).FillWidth().MinHeight(52).Padding(10, 14).Gap(16).AlignItems(ui.Center).Children(func() {
 		ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-			ui.Text(c, label).FontSize(13)
+			ui.Text(c, label)
 			if detail != "" {
-				ui.Text(c, detail).FontSize(12).TextColor(ch.muted)
+				ui.Text(c, detail).FontSize(uiFontSize(c, -1)).TextColor(ch.muted)
 			}
 		})
 		control()
@@ -212,7 +212,7 @@ func (a *app) settingsRow(c *ui.Context, label, detail string, control func()) {
 
 func (a *app) heading(c *ui.Context, title string, inUse bool) {
 	ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-		ui.Text(c, title).FontSize(13).Bold()
+		ui.Text(c, title).Bold()
 		if inUse {
 			a.tag(c, locales.SettingsInUse())
 		}
@@ -220,7 +220,7 @@ func (a *app) heading(c *ui.Context, title string, inUse bool) {
 }
 
 func (a *app) tag(c *ui.Context, text string) {
-	ui.Text(c, text).FontSize(11).Padding(1, 6).Radius(4).Background(a.scheme.accent.Alpha(0.16)).TextColor(a.scheme.chrome().text).Shrink(0)
+	ui.Text(c, text).FontSize(uiFontSize(c, -2)).Padding(1, 6).Radius(4).Background(a.scheme.accent.Alpha(0.16)).TextColor(a.scheme.chrome().text).Shrink(0)
 }
 
 func (a *app) generalPage(c *ui.Context) {
@@ -279,12 +279,12 @@ func (a *app) generalPage(c *ui.Context) {
 
 func (a *app) button(c *ui.Context, label string, click func()) ui.Element {
 	ch := a.scheme.chrome()
-	btn := ui.ButtonBase(c).Height(28).Padding(0, 12).Shrink(0).Radius(6).Border(1, ch.line).Background(ch.panel).
+	btn := ui.ButtonBase(c).Height(max(28, c.Theme().FontSize+15)).Padding(0, 12).Shrink(0).Radius(6).Border(1, ch.line).Background(ch.panel).
 		Transition(colorFade).Label(label).OnClick(click)
 	if btn.Hovered() {
 		btn.Background(ch.panel.Mix(ch.text, 0.06))
 	}
-	btn.Children(func() { ui.Text(c, label).FontSize(13) })
+	btn.Children(func() { ui.Text(c, label) })
 	return btn
 }
 
@@ -298,8 +298,9 @@ func (a *app) appearancePage(c *ui.Context) {
 			seg := ui.SegmentedBase(c, &at, len(modes))
 			seg.Track.Gap(2).Padding(2).Shrink(0).Radius(7).Background(ch.bg).Border(1, ch.line).Label(locales.SettingsMode()).Children(func() {
 				labels := []string{locales.SettingsSystem(), locales.Light(), locales.Dark()}
+				small := uiFontSize(c, -1)
 				for i, ic := range []*ui.SVG{systemIcon, lightIcon, darkIcon} {
-					s := seg.Segment(i).Height(24).Padding(0, 10).Gap(6).Radius(5).AlignItems(ui.Center).Label(labels[i])
+					s := seg.Segment(i).Height(max(24, small+12)).Padding(0, 10).Gap(6).Radius(5).AlignItems(ui.Center).Label(labels[i])
 					fg := ch.muted
 					if i == at {
 						fg = ch.text
@@ -311,7 +312,7 @@ func (a *app) appearancePage(c *ui.Context) {
 					}
 					s.Children(func() {
 						ui.Icon(c, ic).Size(14, 14).TextColor(fg)
-						ui.Text(c, labels[i]).FontSize(12).TextColor(fg)
+						ui.Text(c, labels[i]).FontSize(small).TextColor(fg)
 					})
 				}
 			})
@@ -394,7 +395,7 @@ func (a *app) choiceCard(c *ui.Context, name string, on bool, choose func(), pic
 				})
 			}
 		})
-		ui.Text(c, name).FontSize(12).Padding(7, 10).MaxLines(2).Ellipsis("…")
+		ui.Text(c, name).FontSize(uiFontSize(c, -1)).Padding(7, 10).MaxLines(2).Ellipsis("…")
 	})
 }
 
@@ -421,19 +422,20 @@ func themePicture(c *ui.Context, sc *scheme) {
 
 func (a *app) fontsPage(c *ui.Context) {
 	ch := a.scheme.chrome()
-	a.settingsGroup(c, func() {
-		a.settingsRow(c, locales.SettingsUIFont(), locales.SettingsUIFontDesc(), func() {
-			a.fontChoice(c, &a.set.UIFont, locales.SettingsUIFont(), locales.SettingsSystemDefault(), false)
+	a.fontSection(c, "ui", locales.SettingsFontUI(), &a.set.UIFont, locales.SettingsUIFont(), locales.SettingsSystemDefault(), false,
+		a.set.uiFontSize(), locales.SettingsUIFontSmaller(), locales.SettingsUIFontLarger(), func(by int) {
+			a.setUIFontSize(a.set.uiFontSize() + float32(by))
 		})
-		a.settingsRow(c, locales.SettingsContentFont(), locales.SettingsContentFontDesc(), func() {
-			a.fontChoice(c, &a.set.ContentFont, locales.SettingsContentFont(), locales.SettingsSystemMono(), true)
+	a.fontSection(c, "content", locales.SettingsFontContent(), &a.set.ContentFont, locales.SettingsContentFont(), locales.SettingsSystemMono(), true,
+		a.set.fontSize(), locales.SettingsContentFontSmaller(), locales.SettingsContentFontLarger(), func(by int) {
+			a.setFontSize(a.set.fontSize() + float32(by))
 		})
-		a.settingsRow(c, locales.SettingsFontSize(), locales.SettingsFontSizeDesc(), func() {
-			a.stepper(c, fmt.Sprintf("%g", a.set.FontSize), locales.SettingsSmaller(), locales.SettingsLarger(), func(by int) {
-				a.setFontSize(a.set.FontSize + float32(by))
+	if terminalSupported {
+		a.fontSection(c, "terminal", locales.SettingsFontTerminal(), &a.set.TerminalFont, locales.SettingsTerminalFont(), locales.SettingsSystemMono(), true,
+			a.set.terminalFontSize(), locales.SettingsTerminalFontSmaller(), locales.SettingsTerminalFontLarger(), func(by int) {
+				a.setTerminalFontSize(a.set.terminalFontSize() + float32(by))
 			})
-		})
-	})
+	}
 	p := &a.prefs
 	if p.preview == nil {
 		buf := editor.NewBuffer(previewText)
@@ -446,6 +448,20 @@ func (a *app) fontsPage(c *ui.Context) {
 		a.heading(c, locales.SettingsPreview(), false)
 		ui.Column(c).FillWidth().Height(150).PaddingY(8).Radius(8).Border(1, ch.line).Background(a.scheme.bg).Clip().Children(func() {
 			editor.View(c.Key("preview"), st).Grow(1).FillWidth().MinHeight(0)
+		})
+	})
+}
+
+func (a *app) fontSection(c *ui.Context, id, title string, family *string, familyLabel, system string, monoFirst bool, size float32, smaller, larger string, step func(by int)) {
+	ui.Column(c.Key(id)).FillWidth().Gap(10).Children(func() {
+		a.heading(c, title, false)
+		a.settingsGroup(c, func() {
+			a.settingsRow(c, locales.SettingsFontFamily(), "", func() {
+				a.fontChoice(c, family, familyLabel, system, monoFirst)
+			})
+			a.settingsRow(c, locales.SettingsFontSize(), "", func() {
+				a.stepper(c, fmt.Sprintf("%g", size), smaller, larger, step)
+			})
 		})
 	})
 }
@@ -468,8 +484,9 @@ func (a *app) fontChoice(c *ui.Context, family *string, label, system string, mo
 
 func (a *app) stepper(c *ui.Context, value, less, more string, step func(by int)) {
 	ch := a.scheme.chrome()
+	h := max(float32(26), c.Theme().FontSize+13)
 	button := func(ic *ui.SVG, label string, by int) {
-		btn := ui.ButtonBase(c).Width(28).Height(26).Center().Transition(colorFade).Label(label).
+		btn := ui.ButtonBase(c).Width(max(float32(28), h+2)).Height(h).Center().Transition(colorFade).Label(label).
 			OnClick(func() { step(by) })
 		if btn.Hovered() {
 			btn.Background(ch.panel.Mix(ch.text, 0.06))
@@ -478,8 +495,8 @@ func (a *app) stepper(c *ui.Context, value, less, more string, step func(by int)
 	}
 	ui.Row(c).Shrink(0).AlignItems(ui.Center).Radius(6).Border(1, ch.line).Background(ch.panel).Clip().Children(func() {
 		button(minusIcon, less, -1)
-		ui.Box(c).Width(40).Height(26).Center().BorderWidth(0, 1, 0, 1).BorderColor(ch.line).Children(func() {
-			ui.Text(c, value).FontSize(13).FontFeatures("tnum")
+		ui.Box(c).MinWidth(40).Height(h).Padding(0, 6).Center().BorderWidth(0, 1, 0, 1).BorderColor(ch.line).Children(func() {
+			ui.Text(c, value).FontFeatures("tnum")
 		})
 		button(plusIcon, more, 1)
 	})
