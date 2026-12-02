@@ -493,7 +493,7 @@ func (a *app) changesList(c *ui.Context) {
 	colors := a.scheme.editorTheme()
 	list := ui.List(c.Key("changes"), &w.list, len(w.rows)).ItemKey(func(i int) any { return w.rows[i].key }).Selection(&w.sel).
 		Rows(func(r ui.ListRow) {
-			a.changeRow(c, w.rows[r.Index], r.Selected(), colors.Added, colors.Deleted, colors.Modified)
+			a.changeRow(c, w.rows[r.Index], r.Emphasized(), colors.Added, colors.Deleted, colors.Modified)
 		})
 	list.Grow(1).FillWidth().Label(locales.GitChanges())
 	if list.Changed() && w.cur >= 0 && w.cur < len(w.rows) {
@@ -704,7 +704,7 @@ func (a *app) stageBox(c *ui.Context, sec section, files []change, all bool) {
 	ui.Checkbox(c, &on, "").Shrink(0).Label(label).Tooltip(label).OnClick(func() { a.stageFiles(files, sec == staged) })
 }
 
-func (a *app) changeRow(c *ui.Context, r changeRow, selected bool, added, deleted, modified ui.Color) {
+func (a *app) changeRow(c *ui.Context, r changeRow, emphasized bool, added, deleted, modified ui.Color) {
 	th := c.Theme()
 	ch := a.shell(c)
 	if r.header() {
@@ -719,14 +719,14 @@ func (a *app) changeRow(c *ui.Context, r changeRow, selected bool, added, delete
 		return
 	}
 	text, muted := ch.text, ch.muted
-	if selected {
+	if emphasized {
 		text, muted = th.AccentText, th.AccentText.Alpha(0.8)
 	}
 	indent := th.Space(3) + (treeIcon+treeGap)*float32(r.depth)
 	if r.dir != "" {
 		open := !a.changes.closed[r.key]
 		ic := a.folderIcon(open)
-		if selected {
+		if emphasized {
 			ic.color = text
 		}
 		ui.Row(c).FillWidth().Height(th.Space(7)).Gap(treeGap).Padding(0, th.Space(3)).PaddingStart(indent).AlignItems(ui.Center).
@@ -745,14 +745,14 @@ func (a *app) changeRow(c *ui.Context, r changeRow, selected bool, added, delete
 	case 'D', 'U':
 		tint = deleted
 	}
-	if selected {
+	if emphasized {
 		tint = th.AccentText
 	}
 	p := r.file.path
 	ui.Row(c).FillWidth().Height(th.Space(7)).Gap(treeGap).Padding(0, th.Space(3)).PaddingStart(indent).AlignItems(ui.Center).
 		ContextMenu(a.changeMenu).Children(func() {
 		ic := a.fileIcon(p)
-		if selected {
+		if emphasized {
 			ic.view(c, treeIcon, text)
 		} else {
 			ic.view(c, treeIcon, ic.tint(muted))
