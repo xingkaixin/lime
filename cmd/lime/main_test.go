@@ -1252,7 +1252,21 @@ func TestSideBarDrag(t *testing.T) {
 		t.Fatalf("moving a.txt into sub: %v, tab at %s", err, a.current().path)
 	}
 
-	a.dropInto(moved, dir, true)
+	f, ok = tt.Find("a.txt")
+	if !ok {
+		t.Fatalf("side bar after moving into sub: %q", tt.Texts())
+	}
+	root, ok := tt.Find(filepath.Base(dir))
+	if !ok {
+		t.Fatalf("root folder in side bar: %q", tt.Texts())
+	}
+	tt.Press(f.X+4, f.Y+4)
+	tt.HoldModifiers(copyMods)
+	for i := float32(1); i <= 8; i++ {
+		tt.Move(f.X+4, f.Y+4+(root.Y-f.Y)*i/8)
+	}
+	tt.Release(root.X+4, root.Y+4)
+	tt.HoldModifiers(0)
 	if _, err := os.Stat(file); err != nil {
 		t.Fatalf("copying a.txt back: %v", err)
 	}
