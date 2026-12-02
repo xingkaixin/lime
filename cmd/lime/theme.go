@@ -19,11 +19,9 @@ type scheme struct {
 	bracket     ui.Color
 	tokens      map[editor.TokenKind]editor.TokenStyle
 
-	code *editor.Theme
-	// caretless is code without carets, under carets drawn over the editor.
-	caretless *editor.Theme
-	chSet     bool
-	ch        chrome
+	code  *editor.Theme
+	chSet bool
+	ch    chrome
 }
 
 var schemes = []*scheme{
@@ -331,13 +329,4 @@ func (s *scheme) editorTheme() *editor.Theme {
 	th.Added, th.Deleted, th.Modified = green, red, orange
 	s.code = th
 	return th
-}
-
-func (s *scheme) caretlessTheme() *editor.Theme {
-	if s.caretless == nil {
-		th := *s.editorTheme()
-		th.Cursor = s.caret.Alpha(0)
-		s.caretless = &th
-	}
-	return s.caretless
 }

@@ -269,9 +269,6 @@ func (a *app) groupContent(c *ui.Context, g *group, gi int) {
 		return
 	}
 	a.set.display(d.st)
-	if a.set.cursorStyle().draw != nil {
-		d.st.Theme = s.caretlessTheme()
-	}
 	if d == g.blank {
 		d.st.LineNumbers = editor.LineNumbersOff
 	}

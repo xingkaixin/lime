@@ -67,9 +67,9 @@ var cursorStyles = []cursorStyle{
 	{name: "bar", label: locales.Messages.CursorBar, shape: editor.CursorBar},
 	{name: "block", label: locales.Messages.CursorBlock, shape: editor.CursorBlock},
 	{name: "underline", label: locales.Messages.CursorUnderline, shape: editor.CursorUnderline},
-	{name: "glow", label: locales.Messages.CursorGlow, draw: (*caretFx).glow},
-	{name: "spark", label: locales.Messages.CursorSpark, draw: (*caretFx).spark},
-	{name: "smooth", label: locales.Messages.CursorSmooth, draw: (*caretFx).smooth},
+	{name: "glow", label: locales.Messages.CursorGlow, shape: editor.CursorNone, draw: (*caretFx).glow},
+	{name: "spark", label: locales.Messages.CursorSpark, shape: editor.CursorNone, draw: (*caretFx).spark},
+	{name: "smooth", label: locales.Messages.CursorSmooth, shape: editor.CursorNone, draw: (*caretFx).smooth},
 }
 
 type caretFx struct {
@@ -88,8 +88,7 @@ type spark struct {
 	age, life    float32
 }
 
-// drawCarets draws the carets of d, focused, in the cursor style; the
-// editor's own are the theme's color, which caretless hides.
+// drawCarets draws the carets of d, focused, in the cursor style.
 func (a *app) drawCarets(p *ui.Painter, d *doc) {
 	s := a.set.cursorStyle()
 	fx := &d.caret
