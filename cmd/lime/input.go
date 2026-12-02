@@ -102,9 +102,6 @@ func editorField[T any](names ...string) func(*editor.State) *T {
 }
 
 var (
-	textLeft  = editorField[float32]("textX")
-	editorBox = editorField[ui.Rect]("r")
-
 	findQueryAt     = editorFieldAt[string]("find", "query")
 	findCaseSensAt  = editorFieldAt[bool]("find", "caseSens")
 	findWholeWordAt = editorFieldAt[bool]("find", "wholeWord")

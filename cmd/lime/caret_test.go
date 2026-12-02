@@ -10,11 +10,15 @@ import (
 func TestCaretRects(t *testing.T) {
 	a := newApp("")
 	a.add("", "alpha\nbeta gamma\n")
-	tt := ui.NewTester(a.view, 800, 500)
+	var box ui.Rect
+	tt := ui.NewTester(func(c *ui.Context) {
+		a.view(c)
+		box = a.current().editorHandle.Bounds(c)
+	}, 800, 500)
 	st := a.current().st
 	st.SetSelections(editor.Selection{Anchor: 2, Head: 2}, editor.Selection{Anchor: 11, Head: 11})
 	tt.Frame()
-	rs := caretRects(st)
+	rs := caretRects(st, box)
 	if len(rs) != 2 || rs[1].Y <= rs[0].Y || rs[1].X <= rs[0].X {
 		t.Fatalf("caretRects: %v", rs)
 	}

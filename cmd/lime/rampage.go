@@ -41,15 +41,15 @@ type trail struct {
 	age      float32
 }
 
-func (a *app) drawRampage(p *ui.Painter, d *doc) {
+func (a *app) drawRampage(p *ui.Painter, d *doc, box ui.Rect) {
 	fx := &d.rampage
 	st := d.st
 	if !a.set.rampage() || !st.Focused() || st.Buffer == nil {
 		*fx = rampageFx{}
 		return
 	}
-	o := caretOrigin(st)
-	carets := relative(caretRects(st), o)
+	o := caretOrigin(st, box)
+	carets := relative(caretRects(st, box), o)
 	b := st.Buffer
 	version, length := b.Version(), b.Len()
 	if !fx.last.IsZero() {
@@ -73,7 +73,7 @@ func (a *app) drawRampage(p *ui.Painter, d *doc) {
 	}
 	fx.buf, fx.version, fx.length, fx.carets, fx.last = b, version, length, carets, p.Now()
 
-	p.Clip(textArea(st), 0, func() {
+	p.Clip(textArea(st, box), 0, func() {
 		fx.drawTrails(p, o, a.scheme.caret)
 		fx.drawBits(p, o)
 	})

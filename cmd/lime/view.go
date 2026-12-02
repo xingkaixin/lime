@@ -288,9 +288,9 @@ func (a *app) groupContent(c *ui.Context, g *group, gi int) {
 	a.withBlame(c, d, func() {
 		d.st.NoScrollbars = !a.set.ShowScrollBars
 		e := editor.View(c.Key(key(d)), d.st).Bind(&d.editorHandle).Grow(1).FillWidth().MinHeight(0).FocusBind(&a.focused, place{g, d})
-		e.DrawOver(func(p *ui.Painter, _ ui.Rect) {
-			a.drawRampage(p, d)
-			a.drawCarets(p, d)
+		e.DrawOver(func(p *ui.Painter, box ui.Rect) {
+			a.drawRampage(p, d, box)
+			a.drawCarets(p, d, box)
 		})
 		// A layout of more groups builds the editor anew, in a split, and
 		// FocusBind asks for the focus only as a.focused changes.
