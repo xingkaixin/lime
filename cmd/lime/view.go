@@ -86,9 +86,10 @@ func (a *app) view(c *ui.Context) {
 			if w := c.TitleBar().Left; w > 0 {
 				a.set.SideBarWidth = max(a.set.SideBarWidth, w+controlsGap)
 			}
-			hide, show := a.dividers(c)
-			hide()
-			ui.Split(c, &a.set.SideBarWidth, func() { show(); a.sideBar(c) }, func() { show(); a.workspaceView(c) }).Grow(1).FillWidth().MinHeight(0)
+			sp := ui.Split(c, &a.set.SideBarWidth, func() { a.sideBar(c) }, func() { a.workspaceView(c) }).Grow(1).FillWidth().MinHeight(0)
+			if a.comfortable() {
+				sp.SplitGap(0)
+			}
 		} else {
 			a.workspaceView(c)
 		}
@@ -162,29 +163,19 @@ func (a *app) groupsView(c *ui.Context) {
 	if len(a.rows) != l.rows-1 {
 		a.rows = even(l.rows)
 	}
-	hide, show := a.dividers(c)
 	groups := ui.Column(c).Grow(1).FillWidth().MinHeight(0)
-	if a.comfortable() {
+	comfortable := a.comfortable()
+	if comfortable {
 		groups.Padding(0, cardGap/2, cardGap/2, cardGap/2)
 	}
 	groups.Children(func() {
-		splits(c, a.rows, true, hide, show, func(r int) {
-			splits(c, a.cols, false, hide, show, func(col int) { a.groupView(c, r*l.cols+col) })
+		splits(c, a.rows, true, comfortable, func(r int) {
+			splits(c, a.cols, false, comfortable, func(col int) { a.groupView(c, r*l.cols+col) })
 		})
 	})
 }
 
 func (a *app) comfortable() bool { return a.set.LayoutStyle == comfortableLayout }
-
-func (a *app) dividers(c *ui.Context) (hide, show func()) {
-	if !a.comfortable() {
-		return func() {}, func() {}
-	}
-	th := c.Theme()
-	lineless := *th
-	lineless.Border = ui.Transparent
-	return func() { c.SetTheme(&lineless) }, func() { c.SetTheme(th) }
-}
 
 // even places the dividers of n panes of the same size: each percentage
 // is of the room the panes before it leave.
@@ -196,7 +187,7 @@ func even(n int) []float32 {
 	return p
 }
 
-func splits(c *ui.Context, p []float32, vertical bool, hide, show func(), pane func(i int)) {
+func splits(c *ui.Context, p []float32, vertical, comfortable bool, pane func(i int)) {
 	var from func(i int)
 	from = func(i int) {
 		if i == len(p) {
@@ -207,8 +198,10 @@ func splits(c *ui.Context, p []float32, vertical bool, hide, show func(), pane f
 		if vertical {
 			split = ui.SplitVerticalPercent
 		}
-		hide()
-		split(c, &p[i], func() { show(); pane(i) }, func() { show(); from(i + 1) }).Fill()
+		sp := split(c, &p[i], func() { pane(i) }, func() { from(i + 1) }).Fill()
+		if comfortable {
+			sp.SplitGap(0)
+		}
 	}
 	from(0)
 }

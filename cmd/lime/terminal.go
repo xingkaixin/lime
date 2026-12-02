@@ -512,15 +512,14 @@ func (a *app) workspaceView(c *ui.Context) {
 	if a.set.TerminalSplit < 20 || a.set.TerminalSplit > 85 {
 		a.set.TerminalSplit = defaultTerminalSplit
 	}
-	hide, show := a.dividers(c)
-	hide()
-	ui.SplitVerticalPercent(c, &a.set.TerminalSplit, func() {
-		show()
+	sp := ui.SplitVerticalPercent(c, &a.set.TerminalSplit, func() {
 		a.groupsView(c)
 	}, func() {
-		show()
 		a.terminalPanel(c)
 	}).Grow(1).FillWidth().MinHeight(0)
+	if a.comfortable() {
+		sp.SplitGap(0)
+	}
 }
 
 func (a *app) terminalPanel(c *ui.Context) {
