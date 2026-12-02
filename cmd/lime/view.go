@@ -653,9 +653,7 @@ func tabTitle(c *ui.Context, d *doc, dir string, fg ui.Color) {
 		name.Grow(1)
 		return
 	}
-	ui.Box(c).Basis(0).Grow(1).MinWidth(0).ClipX().Children(func() {
-		ui.Text(c, dir).FontSize(12).TextColor(fg.Alpha(0.6)).SingleLine().Ellipsis("…")
-	})
+	ui.Text(c, dir).FontSize(12).TextColor(fg.Alpha(0.6)).SingleLine().Ellipsis("…").Basis(0).Grow(1).MinWidth(0)
 }
 
 func (a *app) tabIcon(c *ui.Context, d *doc, fg ui.Color) {
