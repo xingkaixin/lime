@@ -33,6 +33,7 @@ type termSessionOpts struct {
 	onTitle  func(title string)
 	onExit   func(code int)
 	onSearch func(s termSearchStatus)
+	onZoom   func(steps int, reset bool) bool
 	openLink func(link string) bool
 }
 
@@ -298,6 +299,17 @@ func (a *app) openTerminalInDir(dir string) *termTab {
 				a.term.findStatus = s
 			}
 		},
+		onZoom: func(steps int, reset bool) bool {
+			if reset {
+				a.setTerminalFontSize(defaultTerminalFontSize)
+				return true
+			}
+			if steps != 0 {
+				a.setTerminalFontSize(a.set.terminalFontSize() + float32(steps))
+				return true
+			}
+			return false
+		},
 		openLink: func(link string) bool {
 			return a.openTerminalLink(tab, link)
 		},
@@ -544,7 +556,7 @@ func (a *app) terminalPanel(c *ui.Context) {
 }
 
 func (a *app) terminalHeader(c *ui.Context, ch chrome) {
-	bar := ui.Row(c).FillWidth().Height(termHeaderHeight).Shrink(0).Padding(0, 6).Gap(4).
+	bar := ui.Row(c).FillWidth().Height(max(float32(termHeaderHeight), uiFontSize(c, -1)+18)).Shrink(0).Padding(0, 6).Gap(4).
 		AlignItems(ui.Center).Background(ch.bg).KeepFocus()
 	bar.Children(func() {
 		tabs := ui.Row(c).Grow(1).MinWidth(0).AlignItems(ui.Stretch).Gap(2)
@@ -562,7 +574,7 @@ func (a *app) terminalHeader(c *ui.Context, ch chrome) {
 				add.Background(ch.hover)
 			}
 			add.Children(func() {
-				ui.Text(c, "+").FontSize(15).TextColor(ch.muted)
+				ui.Text(c, "+").FontSize(uiFontSize(c, 2)).TextColor(ch.muted)
 			})
 		})
 		a.terminalHeaderButtons(c, ch)
@@ -576,7 +588,7 @@ func (a *app) terminalTabItem(c *ui.Context, i int, tab *termTab, active bool) {
 	ch := a.shell(c)
 	bg, fg := ch.bg, ch.muted
 	row := ui.Row(c.Key(key(tab))).Bind(&tab.tabHandle).AlignItems(ui.Center).Gap(6).Padding(0, 6, 0, 8).
-		MinWidth(termTabMinW).MaxWidth(termTabMaxW).Shrink(1).Height(24).AlignSelf(ui.Center).Radius(5).
+		MinWidth(termTabMinW).MaxWidth(termTabMaxW).Shrink(1).Height(max(24, uiFontSize(c, -1)+12)).AlignSelf(ui.Center).Radius(5).
 		Transition(colorFade).Label(tab.name()).OnClick(func() { a.selectTerminal(i) }).
 		HandleInput(func(ev ui.InputEvent) bool {
 			if ev.Button != 2 {
@@ -604,14 +616,14 @@ func (a *app) terminalTabItem(c *ui.Context, i int, tab *termTab, active bool) {
 	row.Background(bg)
 	row.Children(func() {
 		ui.Icon(c, terminalIcon).Size(12, 12).TextColor(fg).Shrink(0)
-		ui.Text(c, tab.name()).FontSize(12).TextColor(fg).SingleLine().Ellipsis("…").Grow(1).Shrink(1).MinWidth(0)
+		ui.Text(c, tab.name()).FontSize(uiFontSize(c, -1)).TextColor(fg).SingleLine().Ellipsis("…").Grow(1).Shrink(1).MinWidth(0)
 		btn := ui.Box(c).Width(16).Height(16).Radius(4).Center().Transition(colorFade).
 			Label(locales.TabClose(tab.name())).OnClick(func() { a.closeTerminalTab(tab) })
 		if btn.Hovered() {
 			btn.Background(ch.muted.Alpha(0.2))
 		}
 		btn.Children(func() {
-			ui.Text(c, "×").FontSize(12).TextColor(fg)
+			ui.Text(c, "×").FontSize(uiFontSize(c, -1)).TextColor(fg)
 		})
 	})
 }
@@ -652,11 +664,12 @@ func (a *app) terminalHeaderButtons(c *ui.Context, ch chrome) {
 func (a *app) terminalFindBar(c *ui.Context) {
 	ch := a.scheme.chrome()
 	t := a.term.current()
-	ui.Row(c.Key("terminal_find")).FillWidth().Height(32).Shrink(0).Padding(0, 8).Gap(6).
+	small := uiFontSize(c, -1)
+	ui.Row(c.Key("terminal_find")).FillWidth().Height(max(32, small+20)).Shrink(0).Padding(0, 8).Gap(6).
 		AlignItems(ui.Center).Background(ch.panel).Children(func() {
-		in := ui.TextInputBase(c, &a.term.findQuery).Bind(&a.term.findHandle).Width(220).Height(22).
+		in := ui.TextInputBase(c, &a.term.findQuery).Bind(&a.term.findHandle).Width(220).Height(max(22, small+10)).
 			Padding(0, 6).Radius(4).Background(a.scheme.bg).Border(1, ch.line).TextColor(ch.text).
-			FontSize(12).Placeholder(locales.Find()).Label(locales.Find()).
+			FontSize(small).Placeholder(locales.Find()).Label(locales.Find()).
 			OnSubmit(a.terminalFindNext).
 			OnShortcut(ui.Shift, ui.KeyEnter, a.terminalFindPrev).
 			OnShortcut(0, ui.KeyEscape, func() { a.endTerminalFind(true) })
@@ -678,7 +691,7 @@ func (a *app) terminalFindBar(c *ui.Context) {
 			if a.term.findStatus.Total > 0 {
 				status = fmt.Sprintf("%d/%d", a.term.findStatus.Selected, a.term.findStatus.Total)
 			}
-			ui.Text(c, status).FontSize(11).TextColor(ch.muted).SingleLine().Shrink(0)
+			ui.Text(c, status).FontSize(uiFontSize(c, -2)).TextColor(ch.muted).SingleLine().Shrink(0)
 		}
 		a.smallButton(c, locales.FindPrevious(), false, a.terminalFindPrev)
 		a.smallButton(c, locales.Find(), false, a.terminalFindNext)

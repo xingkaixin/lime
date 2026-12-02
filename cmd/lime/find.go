@@ -170,12 +170,14 @@ func (a *app) findBar(c *ui.Context, bar ui.Element, f *editor.FindBar, d *doc) 
 		motion.Position, motion.Size = true, true
 	}
 	bar.Transition(motion)
+	rowH := max(float32(24), c.Theme().FontSize+11)
+	small := uiFontSize(c, -1)
 	field := func(value *string, label string) ui.Element {
-		return ui.TextInputBase(c, value).Grow(1).MinWidth(findQueryW).Height(24).Padding(0, 8).Placeholder(label).Label(label).
-			FontSize(13).Background(sc.bg).Border(1, ch.line).Radius(3)
+		return ui.TextInputBase(c, value).Grow(1).MinWidth(findQueryW).Height(rowH).Padding(0, 8).Placeholder(label).Label(label).
+			Background(sc.bg).Border(1, ch.line).Radius(3)
 	}
 	toggle := func(on *bool, label, tip string) {
-		b := ui.ToggleBase(c, on).Width(findToggleW).Height(24).Center().Radius(3).Transition(colorFade).Label(tip).Tooltip(tip).KeepFocus()
+		b := ui.ToggleBase(c, on).Width(findToggleW).Height(rowH).Center().Radius(3).Transition(colorFade).Label(tip).Tooltip(tip).KeepFocus()
 		fg := ch.muted
 		switch {
 		case *on:
@@ -184,24 +186,24 @@ func (a *app) findBar(c *ui.Context, bar ui.Element, f *editor.FindBar, d *doc) 
 		case b.Hovered():
 			b.Background(ch.hover)
 		}
-		b.Children(func() { ui.Text(c, label).FontSize(12).TextColor(fg) })
+		b.Children(func() { ui.Text(c, label).FontSize(small).TextColor(fg) })
 	}
 	slot := func(e ui.Element) ui.Element { return e.Width(findSlotW).Shrink(1).MinWidth(findSlotMin) }
 	button := func(label string, run func()) {
-		b := slot(ui.ButtonBase(c)).Height(24).Center().Radius(3).Background(ch.panel).Border(1, ch.line).
+		b := slot(ui.ButtonBase(c)).Height(rowH).Center().Radius(3).Background(ch.panel).Border(1, ch.line).
 			Transition(colorFade).Label(label).KeepFocus().OnClick(run)
 		if b.Hovered() {
 			b.Background(ch.hover)
 		}
-		b.Children(func() { ui.Text(c, label).FontSize(12).TextColor(ch.text).SingleLine().Ellipsis("…") })
+		b.Children(func() { ui.Text(c, label).FontSize(small).TextColor(ch.text).SingleLine().Ellipsis("…") })
 	}
 	closeBtn := func() {
-		b := ui.ButtonBase(c).Width(24).Height(24).Shrink(0).Center().Radius(3).Transition(colorFade).
+		b := ui.ButtonBase(c).Width(rowH).Height(rowH).Shrink(0).Center().Radius(3).Transition(colorFade).
 			Label(locales.SettingsClose()).Tooltip(locales.SettingsClose()).KeepFocus().OnClick(f.Close)
 		if b.Hovered() {
 			b.Background(ch.hover)
 		}
-		b.Children(func() { ui.Text(c, "×").FontSize(14).TextColor(ch.muted) })
+		b.Children(func() { ui.Text(c, "×").FontSize(uiFontSize(c, 1)).TextColor(ch.muted) })
 	}
 	row := func(fill func()) ui.Element { return ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(fill) }
 
@@ -214,7 +216,7 @@ func (a *app) findBar(c *ui.Context, bar ui.Element, f *editor.FindBar, d *doc) 
 				toggle(f.InSelection(), "[ ]", locales.FindInSelection())
 			})
 			f.QueryInput(field(f.Query(), locales.Find()))
-			slot(ui.Text(c, f.Status())).FontSize(12).TextColor(ch.muted).FontFeatures("tnum").
+			slot(ui.Text(c, f.Status())).FontSize(small).TextColor(ch.muted).FontFeatures("tnum").
 				SingleLine().Ellipsis("…").Role(ui.RoleStatus)
 			button(locales.Find(), f.Next)
 			button(locales.FindPrevious(), f.Previous)

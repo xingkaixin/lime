@@ -560,7 +560,7 @@ type codeStyle struct {
 
 func (a *app) codeStyle(c *ui.Context) *codeStyle {
 	th := a.scheme.editorTheme()
-	st := &codeStyle{font: a.codeFont(), features: a.set.font().Features, size: a.set.FontSize, theme: th, tab: strings.Repeat(" ", max(a.set.TabSize, 1))}
+	st := &codeStyle{font: a.codeFont(), features: a.set.font().Features, size: a.set.fontSize(), theme: th, tab: strings.Repeat(" ", max(a.set.TabSize, 1))}
 	st.line = float32(math.Round(float64(st.size * a.set.lineHeight())))
 	w, _ := c.MeasureText(0, ui.Span{Text: "0000000000", Font: st.font, Size: st.size - 1})
 	st.digit = w / 10
@@ -628,7 +628,7 @@ func (a *app) diffRow(c *ui.Context, cv *commitView, r diffRow, st *codeStyle) {
 	case rowHeader:
 		a.fileHeader(c, cv, f)
 	case rowNote:
-		ui.Text(c, locales.PreviewBinary()).FontSize(12).TextColor(a.scheme.chrome().muted).Padding(10, 16).Unselectable()
+		ui.Text(c, locales.PreviewBinary()).FontSize(uiFontSize(c, -1)).TextColor(a.scheme.chrome().muted).Padding(10, 16).Unselectable()
 	case rowGap:
 		a.gapRow(c, cv, f, r)
 	case rowHunk:
@@ -697,8 +697,9 @@ func (a *app) code(c *ui.Context, t *fileText, n int, st *codeStyle) {
 
 func (a *app) gapRow(c *ui.Context, cv *commitView, f *commitFile, r diffRow) {
 	ch := a.scheme.chrome()
+	small := uiFontSize(c, -1)
 	label := locales.CommitUnchangedLines(r.count)
-	row := ui.Row(c).FillWidth().Height(28).Padding(0, 12).Gap(8).AlignItems(ui.Center).Background(a.scheme.bg.Mix(a.scheme.fg, 0.04)).
+	row := ui.Row(c).FillWidth().Height(max(28, small+16)).Padding(0, 12).Gap(8).AlignItems(ui.Center).Background(a.scheme.bg.Mix(a.scheme.fg, 0.04)).
 		Role(ui.RoleButton).Label(label).Unselectable().OnClick(func() {
 		if f.shown == nil {
 			f.shown = map[int]bool{}
@@ -710,9 +711,9 @@ func (a *app) gapRow(c *ui.Context, cv *commitView, f *commitFile, r diffRow) {
 	}
 	row.Children(func() {
 		ui.Icon(c, unfoldAllIcon).Size(14, 14).Shrink(0).TextColor(ch.muted)
-		ui.Text(c, label).FontSize(12).TextColor(ch.muted).Shrink(0)
+		ui.Text(c, label).FontSize(small).TextColor(ch.muted).Shrink(0)
 		if r.gap < len(f.hunks) && f.hunks[r.gap].Section != "" {
-			ui.Text(c, f.hunks[r.gap].Section).Font(a.codeFont()).FontSize(12).TextColor(ch.muted).
+			ui.Text(c, f.hunks[r.gap].Section).Font(a.codeFont()).FontSize(small).TextColor(ch.muted).
 				SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
 		}
 	})
@@ -720,20 +721,21 @@ func (a *app) gapRow(c *ui.Context, cv *commitView, f *commitFile, r diffRow) {
 
 func (a *app) hunkRow(c *ui.Context, cv *commitView, f *commitFile, i int) {
 	ch := a.scheme.chrome()
+	small := uiFontSize(c, -1)
 	unstage := cv.hash == stagedChanges
 	label := locales.ChangesStage()
 	if unstage {
 		label = locales.ChangesUnstage()
 	}
 	button := func(label string, onClick func()) {
-		btn := ui.ButtonBase(c).Height(20).Padding(0, 8).Radius(4).Shrink(0).Border(1, ch.line).Transition(colorFade).
+		btn := ui.ButtonBase(c).Height(max(20, small+8)).Padding(0, 8).Radius(4).Shrink(0).Border(1, ch.line).Transition(colorFade).
 			Label(label).OnClick(onClick)
 		if btn.Hovered() {
 			btn.Background(ch.hover)
 		}
-		btn.Children(func() { ui.Text(c, label).FontSize(12).TextColor(ch.muted) })
+		btn.Children(func() { ui.Text(c, label).FontSize(small).TextColor(ch.muted) })
 	}
-	ui.Row(c).FillWidth().Height(28).Padding(0, 12).Gap(6).AlignItems(ui.Center).Background(a.scheme.bg).Unselectable().Children(func() {
+	ui.Row(c).FillWidth().Height(max(28, small+16)).Padding(0, 12).Gap(6).AlignItems(ui.Center).Background(a.scheme.bg).Unselectable().Children(func() {
 		ui.Box(c).Grow(1)
 		if !unstage {
 			button(locales.ButtonDiscard(), func() {
@@ -810,7 +812,7 @@ func (a *app) commitBar(c *ui.Context, cv *commitView) {
 		added, deleted = added+max(f.added, 0), deleted+max(f.deleted, 0)
 		open = open || !f.folded
 	}
-	ui.Row(c).FillWidth().Height(30).Shrink(0).Padding(0, 8).Gap(2).AlignItems(ui.Center).Background(ch.bg).
+	ui.Row(c).FillWidth().Height(max(30, uiFontSize(c, -1)+18)).Shrink(0).Padding(0, 8).Gap(2).AlignItems(ui.Center).Background(ch.bg).
 		BorderWidth(0, 0, 1, 0).BorderColor(ch.line).Children(func() {
 		if open {
 			a.barButton(c, foldAllIcon, locales.CommitCollapseAll(), false, func() { cv.foldAll(true) })
@@ -855,8 +857,9 @@ func (a *app) barButton(c *ui.Context, icon *ui.SVG, label string, on bool, onCl
 }
 
 func (a *app) counts(c *ui.Context, added, deleted int) {
-	ui.Text(c, "+"+strconv.Itoa(added)).FontSize(12).TextColor(a.scheme.tokens[editor.TokenInserted].Color).Shrink(0)
-	ui.Text(c, "−"+strconv.Itoa(deleted)).FontSize(12).TextColor(a.scheme.danger()).Shrink(0)
+	small := uiFontSize(c, -1)
+	ui.Text(c, "+"+strconv.Itoa(added)).FontSize(small).TextColor(a.scheme.tokens[editor.TokenInserted].Color).Shrink(0)
+	ui.Text(c, "−"+strconv.Itoa(deleted)).FontSize(small).TextColor(a.scheme.danger()).Shrink(0)
 }
 
 func (a *app) moreButton(c *ui.Context, cv *commitView) {
@@ -889,26 +892,28 @@ func (a *app) commitMessage(c *ui.Context, cv *commitView) {
 		ui.Column(c).Grow(1).MinWidth(0).Gap(4).Children(func() {
 			body := strings.TrimSpace(cv.body)
 			ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, cv.author).FontSize(13).Bold().TextColor(ch.text)
+				ui.Text(c, cv.author).Bold().TextColor(ch.text)
 				if strings.Contains(body, "\n") {
 					a.moreButton(c, cv)
 				}
 			})
-			ui.Text(c, cv.when.Format("2006-01-02 15:04")+" · "+cv.email).FontSize(12).TextColor(ch.muted).SingleLine().Ellipsis("…")
+			small := uiFontSize(c, -1)
+			ui.Text(c, cv.when.Format("2006-01-02 15:04")+" · "+cv.email).FontSize(small).TextColor(ch.muted).SingleLine().Ellipsis("…")
 			message := cv.subject
 			if cv.more {
 				message = body
 			}
-			ui.Text(c, message).FontSize(13).TextColor(ch.text).Margin(6, 0, 0, 0)
+			ui.Text(c, message).TextColor(ch.text).Margin(6, 0, 0, 0)
 		})
+		small := uiFontSize(c, -1)
 		button := func(label, tooltip string, click func()) {
-			btn := ui.ButtonBase(c).Height(22).Padding(0, 8).Radius(4).Shrink(0).Transition(colorFade).
+			btn := ui.ButtonBase(c).Height(max(22, small+10)).Padding(0, 8).Radius(4).Shrink(0).Transition(colorFade).
 				Label(label).Tooltip(tooltip)
 			if btn.Hovered() {
 				btn.Background(ch.hover)
 			}
 			btn.OnClick(click)
-			btn.Children(func() { ui.Text(c, label).FontSize(12).TextColor(ch.muted) })
+			btn.Children(func() { ui.Text(c, label).FontSize(small).TextColor(ch.muted) })
 		}
 		ui.Row(c).Gap(4).Shrink(0).Children(func() {
 			if cv.github != "" {
@@ -926,7 +931,7 @@ func (a *app) commitMessage(c *ui.Context, cv *commitView) {
 
 func (a *app) fileHeader(c *ui.Context, cv *commitView, f *commitFile) {
 	ch := a.scheme.chrome()
-	row := ui.Row(c).FillWidth().Height(32).Padding(0, 12).Gap(8).AlignItems(ui.Center).Background(ch.bg).
+	row := ui.Row(c).FillWidth().Height(max(32, c.Theme().FontSize+19)).Padding(0, 12).Gap(8).AlignItems(ui.Center).Background(ch.bg).
 		BorderWidth(1, 0, 1, 0).BorderColor(ch.line).Role(ui.RoleButton).Label(f.path).Expanded(!f.folded).Unselectable().
 		OnClick(func() { f.folded, cv.dirty = !f.folded, true })
 	row.Children(func() {
@@ -937,9 +942,9 @@ func (a *app) fileHeader(c *ui.Context, cv *commitView, f *commitFile) {
 		ic := a.fileIcon(f.path)
 		ic.view(c, treeIcon, ic.tint(ch.muted))
 		name, dir := filepath.Base(f.path), filepath.Dir(filepath.FromSlash(f.path))
-		ui.Text(c, name).FontSize(13).TextColor(ch.text).SingleLine().Shrink(0).MaxWidth(320).Ellipsis("…")
+		ui.Text(c, name).TextColor(ch.text).SingleLine().Shrink(0).MaxWidth(320).Ellipsis("…")
 		if dir != "." {
-			ui.Text(c, dir).FontSize(12).TextColor(ch.muted).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
+			ui.Text(c, dir).FontSize(uiFontSize(c, -1)).TextColor(ch.muted).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
 		}
 		ui.Box(c).Grow(1)
 		if !f.binary {

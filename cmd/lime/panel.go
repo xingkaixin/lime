@@ -824,11 +824,22 @@ func goToLine(d *doc, line, col int) {
 
 func (a *app) showCommandPalette() {
 	tx, en := locales.In(i18n.Locale()), locales.In("en")
+	termTarget := a.termPanelFocused
 	var items []item
 	for i := range commands {
 		c := &commands[i]
 		if c.caption != nil && (c.enabled == nil || c.enabled(a)) {
-			items = append(items, item{label: c.caption(tx), alias: c.caption(en), hint: a.l.keys.text(c.id), pick: func() { c.run(a) }})
+			pick := func() { c.run(a) }
+			switch c.id {
+			case "increase_font_size", "decrease_font_size", "reset_font_size":
+				pick = func() {
+					prev := a.termPanelFocused
+					a.termPanelFocused = termTarget
+					c.run(a)
+					a.termPanelFocused = prev
+				}
+			}
+			items = append(items, item{label: c.caption(tx), alias: c.caption(en), hint: a.l.keys.text(c.id), pick: pick})
 		}
 	}
 	for _, l := range syntaxes() {
@@ -917,7 +928,7 @@ func (a *app) panelView(c *ui.Context) {
 		box.OnShortcut(0, ui.KeyDown, func() { a.movePanel(1) })
 		box.Children(func() {
 			if p.submit != nil {
-				ui.Text(c, p.prompt).FontSize(12).TextColor(ch.muted).Padding(0, 2)
+				ui.Text(c, p.prompt).FontSize(uiFontSize(c, -1)).TextColor(ch.muted).Padding(0, 2)
 			}
 			ui.TextInput(c, &p.query).AutoFocus().Placeholder(p.placeholder).FillWidth().Label(locales.PanelLabel()).
 				OnSubmit(a.pickPanel)
@@ -926,7 +937,7 @@ func (a *app) panelView(c *ui.Context) {
 			}
 			p.refresh()
 			if len(p.shown) == 0 {
-				ui.Text(c, locales.PanelNoMatches()).FontSize(12).TextColor(ch.muted).Padding(6, 10)
+				ui.Text(c, locales.PanelNoMatches()).FontSize(uiFontSize(c, -1)).TextColor(ch.muted).Padding(6, 10)
 				return
 			}
 			ui.Scroll(c).FillWidth().MaxHeight(440).Children(func() {
@@ -944,13 +955,13 @@ func (a *app) panelView(c *ui.Context) {
 					}
 					row.Children(func() {
 						ui.Row(c).FillWidth().Gap(12).AlignItems(ui.Center).Children(func() {
-							ui.Text(c, it.label).FontSize(13).TextColor(ch.text).SingleLine().Ellipsis("…").Grow(1).Shrink(1).MinWidth(0)
+							ui.Text(c, it.label).TextColor(ch.text).SingleLine().Ellipsis("…").Grow(1).Shrink(1).MinWidth(0)
 							if it.hint != "" {
-								ui.Text(c, it.hint).FontSize(12).TextColor(ch.muted).Shrink(0)
+								ui.Text(c, it.hint).FontSize(uiFontSize(c, -1)).TextColor(ch.muted).Shrink(0)
 							}
 						})
 						if it.detail != "" {
-							ui.Text(c, it.detail).FontSize(11).TextColor(ch.muted).SingleLine().Ellipsis("…")
+							ui.Text(c, it.detail).FontSize(uiFontSize(c, -2)).TextColor(ch.muted).SingleLine().Ellipsis("…")
 						}
 					})
 				}

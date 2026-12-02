@@ -53,6 +53,11 @@ func newNativeTermSession(o termSessionOpts) (termSession, error) {
 			})
 		}
 	}
+	if o.onZoom != nil {
+		opts.OnZoom = func(z terminal.Zoom) bool {
+			return o.onZoom(z.Steps, z.Reset)
+		}
+	}
 	t, err := terminal.New(opts)
 	if err != nil {
 		return nil, err
@@ -62,8 +67,8 @@ func newNativeTermSession(o termSessionOpts) (termSession, error) {
 		scheme: o.scheme,
 	}
 	if o.set != nil {
-		s.fontFam = o.set.ContentFont
-		s.fontSize = o.set.FontSize
+		s.fontFam = o.set.TerminalFont
+		s.fontSize = o.set.terminalFontSize()
 		s.fontOpts = slices.Clone(o.set.FontOptions)
 	}
 	return s, nil
@@ -79,9 +84,9 @@ func (s *nativeTermSession) syncAppearance(sc *scheme, set *settings) {
 		th := terminalTheme(sc)
 		s.term.SetTheme(th, th)
 	}
-	if set != nil && (set.ContentFont != s.fontFam || set.FontSize != s.fontSize || !slices.Equal(set.FontOptions, s.fontOpts)) {
-		s.fontFam = set.ContentFont
-		s.fontSize = set.FontSize
+	if set != nil && (set.TerminalFont != s.fontFam || set.terminalFontSize() != s.fontSize || !slices.Equal(set.FontOptions, s.fontOpts)) {
+		s.fontFam = set.TerminalFont
+		s.fontSize = set.terminalFontSize()
 		s.fontOpts = slices.Clone(set.FontOptions)
 		s.term.SetFont(terminalFont(set))
 	}
@@ -97,7 +102,7 @@ func (s *nativeTermSession) close() error        { return s.term.Close() }
 
 func terminalFont(set *settings) terminal.Font {
 	if set == nil {
-		return terminal.Font{Size: defaultFontSize}
+		return terminal.Font{Size: defaultTerminalFontSize}
 	}
 	var features []string
 	for _, o := range set.FontOptions {
@@ -107,8 +112,8 @@ func terminalFont(set *settings) terminal.Font {
 		}
 	}
 	return terminal.Font{
-		Family:   set.ContentFont,
-		Size:     set.FontSize,
+		Family:   set.TerminalFont,
+		Size:     set.terminalFontSize(),
 		Features: features,
 	}
 }

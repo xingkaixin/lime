@@ -1402,12 +1402,14 @@ func (a *app) findInFilesBar(c *ui.Context) {
 		return
 	}
 	sc, ch := a.scheme, a.scheme.chrome()
+	rowH := max(float32(24), c.Theme().FontSize+11)
+	small := uiFontSize(c, -1)
 	field := func(value *string, label string, submit func()) ui.Element {
-		return ui.TextInputBase(c, value).Grow(1).MinWidth(findQueryW).Height(24).Padding(0, 8).Placeholder(label).Label(label).
-			FontSize(13).Background(sc.bg).Border(1, ch.line).Radius(3).OnSubmit(submit)
+		return ui.TextInputBase(c, value).Grow(1).MinWidth(findQueryW).Height(rowH).Padding(0, 8).Placeholder(label).Label(label).
+			Background(sc.bg).Border(1, ch.line).Radius(3).OnSubmit(submit)
 	}
 	toggle := func(on *bool, label, tip string) {
-		b := ui.ToggleBase(c, on).Width(findToggleW).Height(24).Center().Radius(3).Transition(colorFade).Label(tip).Tooltip(tip).KeepFocus()
+		b := ui.ToggleBase(c, on).Width(findToggleW).Height(rowH).Center().Radius(3).Transition(colorFade).Label(tip).Tooltip(tip).KeepFocus()
 		fg := ch.muted
 		switch {
 		case *on:
@@ -1416,15 +1418,15 @@ func (a *app) findInFilesBar(c *ui.Context) {
 		case b.Hovered():
 			b.Background(ch.hover)
 		}
-		b.Children(func() { ui.Text(c, label).FontSize(12).TextColor(fg) })
+		b.Children(func() { ui.Text(c, label).FontSize(small).TextColor(fg) })
 	}
 	button := func(label string, run func()) {
-		b := ui.ButtonBase(c).Width(findSlotW).Height(24).Center().Radius(3).Background(ch.panel).Border(1, ch.line).
+		b := ui.ButtonBase(c).Width(findSlotW).Height(rowH).Center().Radius(3).Background(ch.panel).Border(1, ch.line).
 			Transition(colorFade).Label(label).KeepFocus().OnClick(run)
 		if b.Hovered() {
 			b.Background(ch.hover)
 		}
-		b.Children(func() { ui.Text(c, label).FontSize(12).TextColor(ch.text) })
+		b.Children(func() { ui.Text(c, label).FontSize(small).TextColor(ch.text) })
 	}
 	row := func(fill func()) { ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(fill) }
 	gap := func() { ui.Box(c).Width(3*findToggleW + 2*2).Shrink(0) }
@@ -1449,7 +1451,7 @@ func (a *app) findInFilesBar(c *ui.Context) {
 			if f.replacing.running() {
 				status = locales.FindSearching()
 			}
-			ui.Text(c, status).Width(findSlotW).Shrink(0).FontSize(12).TextColor(ch.muted).SingleLine().Ellipsis("…").Role(ui.RoleStatus)
+			ui.Text(c, status).Width(findSlotW).Shrink(0).FontSize(small).TextColor(ch.muted).SingleLine().Ellipsis("…").Role(ui.RoleStatus)
 		})
 		row(func() {
 			gap()

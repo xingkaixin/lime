@@ -219,7 +219,7 @@ func (a *app) shortcutsBar(c *ui.Context) {
 		ui.Row(c).FillWidth().Gap(8).Padding(6, 8, 6, 12).Radius(8).Border(1, danger.Alpha(0.3)).Background(danger.Alpha(0.06)).
 			AlignItems(ui.Center).Children(func() {
 			ui.Icon(c, warningIcon).Size(14, 14).TextColor(danger).Shrink(0)
-			ui.Text(c, locales.SettingsShortcutsConflicts(len(conflicts))).FontSize(13).Grow(1).MinWidth(0)
+			ui.Text(c, locales.SettingsShortcutsConflicts(len(conflicts))).Grow(1).MinWidth(0)
 			a.smallButton(c, label, false, func() { p.conflicts = !p.conflicts })
 		})
 	})
@@ -265,7 +265,7 @@ func (a *app) shortcutList(c *ui.Context) {
 		})
 	}
 	if !found {
-		ui.Text(c, locales.SettingsShortcutsNone()).FontSize(13).TextColor(a.scheme.chrome().muted)
+		ui.Text(c, locales.SettingsShortcutsNone()).TextColor(a.scheme.chrome().muted)
 	}
 }
 
@@ -277,7 +277,7 @@ func (a *app) conflictList(c *ui.Context) {
 		ui.Column(c.Key(k.spec())).FillWidth().Gap(10).Children(func() {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 				a.keyChip(c, "", k, false)
-				ui.Text(c, locales.SettingsShortcutsCommands(len(km.users[k]))).FontSize(12).TextColor(ch.muted)
+				ui.Text(c, locales.SettingsShortcutsCommands(len(km.users[k]))).FontSize(uiFontSize(c, -1)).TextColor(ch.muted)
 			})
 			a.settingsGroup(c, func() {
 				for _, id := range km.users[k] {
@@ -287,7 +287,7 @@ func (a *app) conflictList(c *ui.Context) {
 			})
 		})
 	}
-	ui.Text(c, locales.SettingsShortcutsResolve()).FontSize(12).TextColor(ch.muted)
+	ui.Text(c, locales.SettingsShortcutsResolve()).FontSize(uiFontSize(c, -1)).TextColor(ch.muted)
 }
 
 func (a *app) conflictKeys() []appKey {
@@ -325,9 +325,9 @@ func (a *app) shortcutRow(c *ui.Context, id, name, group string) {
 	row.Children(func() {
 		ui.Row(c).FillWidth().MinHeight(22).Gap(12).AlignItems(ui.Center).Children(func() {
 			ui.Row(c).Grow(1).MinWidth(0).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, name).FontSize(13).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
+				ui.Text(c, name).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
 				if group != "" {
-					ui.Text(c, group).FontSize(12).TextColor(ch.muted).SingleLine().Shrink(0)
+					ui.Text(c, group).FontSize(uiFontSize(c, -1)).TextColor(ch.muted).SingleLine().Shrink(0)
 				}
 				if km.changed[id] {
 					a.tag(c, locales.SettingsShortcutModified())
@@ -366,12 +366,13 @@ func (a *app) keyChip(c *ui.Context, id string, k appKey, removable bool) {
 	if removable {
 		end = 3
 	}
-	ui.Row(c.Key(k.spec())).Height(22).Padding(0, end, 0, 7).Gap(4).Radius(5).Border(1, line).Background(bg).
+	small := uiFontSize(c, -1)
+	ui.Row(c.Key(k.spec())).Height(max(22, small+10)).Padding(0, end, 0, 7).Gap(4).Radius(5).Border(1, line).Background(bg).
 		AlignItems(ui.Center).Shrink(0).Children(func() {
 		if conflict {
 			ui.Icon(c, warningIcon).Size(11, 11).TextColor(fg)
 		}
-		ui.Text(c, k.String()).FontSize(12).TextColor(fg).SingleLine()
+		ui.Text(c, k.String()).FontSize(small).TextColor(fg).SingleLine()
 		if !removable {
 			return
 		}
@@ -396,7 +397,8 @@ func (a *app) recorder(c *ui.Context, id, name string) {
 	case r.chord:
 		text, fg = shortcutText(ui.Cmd, ui.KeyK)+" …", ch.text
 	}
-	field := ui.Row(c.Key("recorder")).Height(22).MinWidth(112).Padding(0, 8).Gap(4).Radius(5).Border(1, line).
+	small := uiFontSize(c, -1)
+	field := ui.Row(c.Key("recorder")).Height(max(22, small+10)).MinWidth(112).Padding(0, 8).Gap(4).Radius(5).Border(1, line).
 		Background(ch.panel).Shadow(0, 0, 0, 3, line.Alpha(0.2)).AlignItems(ui.Center).Focusable().FocusRing(false).AutoFocus().
 		Label(locales.SettingsShortcutRecord(name)).HandleInput(func(ev ui.InputEvent) bool { return a.record(id, ev) })
 	if field.Focused() {
@@ -409,22 +411,23 @@ func (a *app) recorder(c *ui.Context, id, name string) {
 		if conflict {
 			ui.Icon(c, warningIcon).Size(11, 11).TextColor(fg)
 		}
-		ui.Text(c, text).FontSize(12).TextColor(fg).SingleLine()
+		ui.Text(c, text).FontSize(small).TextColor(fg).SingleLine()
 	})
 }
 
 func (a *app) recordingDetail(c *ui.Context, id string) {
 	r := &a.prefs.rec
 	muted := a.scheme.chrome().muted
+	small := uiFontSize(c, -1)
 	switch {
 	case r.pending != appKey{}:
 		a.conflictPanel(c, id)
 	case r.notice != "":
-		ui.Text(c, r.notice).FontSize(12).TextColor(a.scheme.danger())
+		ui.Text(c, r.notice).FontSize(small).TextColor(a.scheme.danger())
 	case r.chord:
-		ui.Text(c, locales.SettingsShortcutChordHint()).FontSize(12).TextColor(muted)
+		ui.Text(c, locales.SettingsShortcutChordHint()).FontSize(small).TextColor(muted)
 	default:
-		ui.Text(c, locales.SettingsShortcutRecordHint(shortcutText(ui.Cmd, ui.KeyK))).FontSize(12).TextColor(muted)
+		ui.Text(c, locales.SettingsShortcutRecordHint(shortcutText(ui.Cmd, ui.KeyK))).FontSize(small).TextColor(muted)
 	}
 }
 
@@ -439,19 +442,20 @@ func (a *app) conflictPanel(c *ui.Context, id string) {
 		hint = locales.SettingsShortcutReplaceOne(k.String(), s.name(tx))
 	}
 	d := a.scheme.danger()
+	small := uiFontSize(c, -1)
 	ui.Column(c).FillWidth().Gap(8).Padding(10, 12).Radius(6).Border(1, d.Alpha(0.3)).Background(d.Alpha(0.05)).Children(func() {
-		ui.Text(c, locales.SettingsShortcutTaken(k.String())).FontSize(12).Bold().TextColor(d)
+		ui.Text(c, locales.SettingsShortcutTaken(k.String())).FontSize(small).Bold().TextColor(d)
 		ui.Column(c).FillWidth().Gap(4).Children(func() {
 			for _, o := range others {
 				s, g := shortcutNamed(o)
 				ui.Row(c.Key(o)).FillWidth().Gap(12).Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, s.name(tx)).FontSize(13)
-					ui.Text(c, g.title(tx)).FontSize(12).TextColor(ch.muted)
+					ui.Text(c, s.name(tx))
+					ui.Text(c, g.title(tx)).FontSize(small).TextColor(ch.muted)
 				})
 			}
 		})
 		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, hint).FontSize(12).TextColor(ch.muted).Grow(1).MinWidth(0)
+			ui.Text(c, hint).FontSize(small).TextColor(ch.muted).Grow(1).MinWidth(0)
 			a.smallButton(c, locales.ButtonCancel(), false, a.stopRecording)
 			a.smallButton(c, locales.SettingsShortcutKeepBoth(), false, func() { a.addKey(id, k, nil) })
 			a.smallButton(c, locales.SettingsShortcutReplace(), true, func() { a.addKey(id, k, others) })
@@ -557,12 +561,13 @@ func (a *app) smallButton(c *ui.Context, label string, primary bool, click func(
 	if primary {
 		bg, fg, line = a.scheme.accent, textOn(a.scheme.accent), a.scheme.accent
 	}
-	btn := ui.ButtonBase(c).Height(24).Padding(0, 10).Shrink(0).Radius(6).Border(1, line).Background(bg).KeepFocus().
+	small := uiFontSize(c, -1)
+	btn := ui.ButtonBase(c).Height(max(24, small+12)).Padding(0, 10).Shrink(0).Radius(6).Border(1, line).Background(bg).KeepFocus().
 		Transition(colorFade).Label(label).OnClick(click)
 	if btn.Hovered() {
 		btn.Background(bg.Mix(fg, 0.08))
 	}
-	btn.Children(func() { ui.Text(c, label).FontSize(12).TextColor(fg) })
+	btn.Children(func() { ui.Text(c, label).FontSize(small).TextColor(fg) })
 }
 
 func (a *app) iconButton(c *ui.Context, icon *ui.SVG, label string, click func()) {

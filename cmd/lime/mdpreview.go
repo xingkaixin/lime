@@ -201,7 +201,11 @@ func (a *app) previewOptions(c *ui.Context, p *mdPreview) *markdown.Options {
 		}
 	}
 	// The default theme's spacing spaces the parts.
-	p.theme = *markdown.DefaultTheme(c.Theme())
+	th := *c.Theme()
+	if a.uiThemeBase != nil {
+		th.FontSize = a.uiThemeBase.FontSize
+	}
+	p.theme = *markdown.DefaultTheme(&th)
 	p.theme.CodeFont, p.theme.CodeColors = a.set.ContentFont, a.scheme.editorTheme()
 	p.opts.Theme = &p.theme
 	services := c.Services()

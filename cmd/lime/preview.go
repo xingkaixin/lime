@@ -82,7 +82,7 @@ func (a *app) preview(c *ui.Context, gi int, d *doc) {
 	box.Children(func() {
 		switch {
 		case d.kind == binaryDoc:
-			ui.Text(c, locales.PreviewBinary()).FontSize(13).TextColor(s.chrome().muted)
+			ui.Text(c, locales.PreviewBinary()).TextColor(s.chrome().muted)
 		case d.img != nil:
 			ui.Image(c, d.img).Fill().Fit(ui.ScaleDown)
 		default:

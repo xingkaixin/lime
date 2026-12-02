@@ -28,10 +28,12 @@ func (a *app) view(c *ui.Context) {
 	}
 	a.scheme = s
 	base := c.Theme()
-	if a.uiThemeCached == nil || a.uiThemeScheme != s || a.uiThemeFont != a.set.UIFont || a.uiThemeBase != base {
+	uiSize := a.set.uiFontSize()
+	if a.uiThemeCached == nil || a.uiThemeScheme != s || a.uiThemeFont != a.set.UIFont || a.uiThemeFontSize != uiSize || a.uiThemeBase != base {
 		th := s.uiTheme(base)
 		th.Font = a.set.UIFont
-		a.uiThemeScheme, a.uiThemeFont, a.uiThemeBase, a.uiThemeCached = s, a.set.UIFont, base, th
+		th.FontSize = uiSize
+		a.uiThemeScheme, a.uiThemeFont, a.uiThemeFontSize, a.uiThemeBase, a.uiThemeCached = s, a.set.UIFont, uiSize, base, th
 	}
 	c.SetTheme(a.uiThemeCached)
 	a.syncFocus(c.Modifiers()&ui.Ctrl != 0)
@@ -128,9 +130,13 @@ const cardGap, cardRadius = 6, 8
 // titleBand is the height of the band along the window's top that the
 // window controls sit in, over the side bar and the top groups' tab bars;
 // zero where the window has its own title bar, or in full screen.
+func uiTabBarHeight(c *ui.Context) float32 {
+	return max(float32(tabBarHeight), uiFontSize(c, -1)+22)
+}
+
 func titleBand(c *ui.Context) float32 {
 	if h := c.TitleBar().Height; h > 0 {
-		return max(h, tabBarHeight)
+		return max(h, uiTabBarHeight(c))
 	}
 	return 0
 }
@@ -307,7 +313,7 @@ func (a *app) tabBar(c *ui.Context, g *group, gi int) {
 	if gi < a.layout.cols {
 		band = titleBand(c)
 	}
-	row := ui.Row(c).FillWidth().Height(max(band, tabBarHeight)).Shrink(0).AlignItems(ui.Stretch).Background(a.shell(c).bg)
+	row := ui.Row(c).FillWidth().Height(max(band, uiTabBarHeight(c))).Shrink(0).AlignItems(ui.Stretch).Background(a.shell(c).bg)
 	// The tab shown meets the card under it, whose rounded corner would
 	// leave a notch under a tab over it.
 	if a.comfortable() {
@@ -501,14 +507,14 @@ func (a *app) tabSwitcherView(c *ui.Context) {
 							fg = ch.text
 						}
 						a.tabIcon(c, d, fg)
-						ui.Text(c, d.name()).FontSize(13).TextColor(ch.text).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
+						ui.Text(c, d.name()).TextColor(ch.text).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
 						if dir := a.tabDirLabel(d); dir != "" {
-							ui.Text(c, dir).FontSize(12).TextColor(ch.muted).SingleLine().Ellipsis("…").Grow(1).Shrink(1).MinWidth(0)
+							ui.Text(c, dir).FontSize(uiFontSize(c, -1)).TextColor(ch.muted).SingleLine().Ellipsis("…").Grow(1).Shrink(1).MinWidth(0)
 						} else {
 							ui.Box(c).Grow(1)
 						}
 						if d.dirty() {
-							ui.Text(c, "●").FontSize(10).TextColor(ch.muted).Shrink(0)
+							ui.Text(c, "●").FontSize(uiFontSize(c, -3)).TextColor(ch.muted).Shrink(0)
 						}
 					})
 				}
@@ -572,7 +578,7 @@ func (a *app) newTabButton(c *ui.Context, gi int) {
 		btn.Background(ch.hover)
 	}
 	btn.Children(func() {
-		ui.Text(c, "+").FontSize(16).TextColor(ch.muted)
+		ui.Text(c, "+").FontSize(uiFontSize(c, 3)).TextColor(ch.muted)
 	})
 }
 
@@ -642,18 +648,19 @@ func (a *app) tab(c *ui.Context, g *group, i int, d *doc, dir string, active, fo
 			btn.Background(ch.muted.Alpha(0.2))
 		}
 		btn.Children(func() {
-			ui.Text(c, glyph).FontSize(12).TextColor(fg).ContentTransition(ui.ContentTransition{})
+			ui.Text(c, glyph).FontSize(uiFontSize(c, -1)).TextColor(fg).ContentTransition(ui.ContentTransition{})
 		})
 	})
 }
 
 func tabTitle(c *ui.Context, d *doc, dir string, fg ui.Color) {
-	name := ui.Text(c, d.name()).FontSize(12).TextColor(fg).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
+	small := uiFontSize(c, -1)
+	name := ui.Text(c, d.name()).FontSize(small).TextColor(fg).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
 	if dir == "" {
 		name.Grow(1)
 		return
 	}
-	ui.Text(c, dir).FontSize(12).TextColor(fg.Alpha(0.6)).SingleLine().Ellipsis("…").Basis(0).Grow(1).MinWidth(0)
+	ui.Text(c, dir).FontSize(small).TextColor(fg.Alpha(0.6)).SingleLine().Ellipsis("…").Basis(0).Grow(1).MinWidth(0)
 }
 
 func (a *app) tabIcon(c *ui.Context, d *doc, fg ui.Color) {
@@ -689,17 +696,18 @@ func (a *app) statusBar(c *ui.Context) {
 		}
 		sel = d.selectionStatus(st, sels)
 	}
-	ui.Row(c).FillWidth().Height(24).Shrink(0).Padding(0, 6).Gap(8).AlignItems(ui.Center).Background(ch.bg).Children(func() {
+	small := uiFontSize(c, -1)
+	ui.Row(c).FillWidth().Height(max(24, small+12)).Shrink(0).Padding(0, 6).Gap(8).AlignItems(ui.Center).Background(ch.bg).Children(func() {
 		a.panelButtons(c)
-		ui.Text(c, left).FontSize(12).TextColor(ch.muted).SingleLine().Shrink(0)
+		ui.Text(c, left).FontSize(small).TextColor(ch.muted).SingleLine().Shrink(0)
 		if sel != "" {
-			ui.Text(c, sel).FontSize(12).TextColor(ch.muted).SingleLine().Shrink(0)
+			ui.Text(c, sel).FontSize(small).TextColor(ch.muted).SingleLine().Shrink(0)
 		}
 		if a.chord {
-			ui.Text(c, shortcutText(ui.Cmd, ui.KeyK)+"…").FontSize(12).TextColor(a.scheme.accent).SingleLine().Shrink(0)
+			ui.Text(c, shortcutText(ui.Cmd, ui.KeyK)+"…").FontSize(small).TextColor(a.scheme.accent).SingleLine().Shrink(0)
 		}
 		if a.remote != "" {
-			ui.Text(c, a.remote).FontSize(12).TextColor(ch.muted).SingleLine().Shrink(0)
+			ui.Text(c, a.remote).FontSize(small).TextColor(ch.muted).SingleLine().Shrink(0)
 		}
 		if d != nil && d.cmp != nil {
 			a.diffCounts(c, d.cmp)
@@ -713,7 +721,7 @@ func (a *app) statusBar(c *ui.Context) {
 				if a.notice.err {
 					ui.Icon(c, warningIcon).Size(12, 12).TextColor(fg).Shrink(0)
 				}
-				ui.Text(c, a.notice.text).FontSize(12).TextColor(fg).SingleLine().Ellipsis("…")
+				ui.Text(c, a.notice.text).FontSize(small).TextColor(fg).SingleLine().Ellipsis("…")
 			})
 		}
 		ui.Box(c).Grow(1)
@@ -776,13 +784,14 @@ func (a *app) syntaxButton(c *ui.Context, d *doc) {
 
 func (a *app) statusMenu(c *ui.Context, text, label string, menu func(m *ui.Menu)) ui.Element {
 	ch := a.shell(c)
-	btn := ui.ButtonBase(c).Height(20).Padding(0, 8).Radius(4).Transition(colorFade).Label(label)
+	small := uiFontSize(c, -1)
+	btn := ui.ButtonBase(c).Height(max(20, small+8)).Padding(0, 8).Radius(4).Transition(colorFade).Label(label)
 	if btn.Hovered() {
 		btn.Background(ch.hover)
 	}
 	btn.Menu(menu)
 	btn.Children(func() {
-		ui.Text(c, text).FontSize(12).TextColor(ch.muted).SingleLine().Ellipsis("…").MinWidth(0)
+		ui.Text(c, text).FontSize(small).TextColor(ch.muted).SingleLine().Ellipsis("…").MinWidth(0)
 	})
 	return btn
 }

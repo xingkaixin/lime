@@ -22,7 +22,7 @@ func (a *app) sideBar(c *ui.Context) {
 		switch {
 		case a.side == gitPanel && a.git.root == "":
 			ui.Column(c).Grow(1).FillWidth().Padding(16).Center().Children(func() {
-				ui.Text(c, locales.SideBarNoRepository()).FontSize(12).TextColor(ch.muted).TextAlign(ui.Center)
+				ui.Text(c, locales.SideBarNoRepository()).FontSize(uiFontSize(c, -1)).TextColor(ch.muted).TextAlign(ui.Center)
 			})
 		case a.side == gitPanel:
 			a.gitTabs(c)
@@ -89,7 +89,7 @@ func (a *app) sideBarTitle(c *ui.Context) {
 		}
 		return
 	}
-	ui.Row(c).FillWidth().Height(max(band, tabBarHeight)).Shrink(0).Gap(2).AlignItems(ui.Stretch).Children(func() {
+	ui.Row(c).FillWidth().Height(max(band, uiTabBarHeight(c))).Shrink(0).Gap(2).AlignItems(ui.Stretch).Children(func() {
 		lead := ui.Box(c).Width(c.TitleBar().Left + controlsGap/2).Shrink(0)
 		// The branch gives way first: the work tree's name is most often main.
 		a.gitButton(c, worktreeIcon, a.git.tree, locales.GitSwitchWorktree(), a.showWorktrees).Shrink(0).MaxWidth(120)
@@ -113,7 +113,7 @@ func (a *app) sideBarEmpty(c *ui.Context) {
 		area.Border(1, a.scheme.accent).Background(a.scheme.accent.Alpha(0.08))
 	}
 	area.Children(func() {
-		ui.Text(c, locales.SideBarDropFolder()).FontSize(12).TextColor(ch.muted).TextAlign(ui.Center)
+		ui.Text(c, locales.SideBarDropFolder()).FontSize(uiFontSize(c, -1)).TextColor(ch.muted).TextAlign(ui.Center)
 		a.button(c, locales.MenuOpenFolder(), a.promptAddFolder)
 	})
 }
@@ -179,7 +179,8 @@ var (
 
 func (a *app) gitButton(c *ui.Context, icon *ui.SVG, text, label string, onClick func()) ui.Element {
 	ch := a.shell(c)
-	btn := ui.ButtonBase(c.Key(label)).Height(22).AlignSelf(ui.Center).Padding(0, 6).Gap(5).Radius(4).AlignItems(ui.Center).
+	small := uiFontSize(c, -1)
+	btn := ui.ButtonBase(c.Key(label)).Height(max(22, small+10)).AlignSelf(ui.Center).Padding(0, 6).Gap(5).Radius(4).AlignItems(ui.Center).
 		Shrink(1).MinWidth(0).ClipX().Transition(colorFade).Label(label).Tooltip(label).OnClick(onClick)
 	if btn.Hovered() {
 		btn.Background(ch.hover)
@@ -188,7 +189,7 @@ func (a *app) gitButton(c *ui.Context, icon *ui.SVG, text, label string, onClick
 		if icon != nil {
 			ui.Icon(c, icon).Size(14, 14).Shrink(0).TextColor(ch.muted)
 		}
-		ui.Text(c, text).FontSize(12).TextColor(ch.muted).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
+		ui.Text(c, text).FontSize(small).TextColor(ch.muted).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
 	})
 	return btn
 }
@@ -318,7 +319,7 @@ func (a *app) treeInput(c *ui.Context, cr *creation, depth int) {
 		ic = a.folderIcon(false)
 	}
 	tint := ic.tint(a.scheme.chrome().muted)
-	ui.Row(c.Key(cr)).FillWidth().Height(t.Space(7)).Gap(treeGap).AlignItems(ui.Center).
+	ui.Row(c.Key(cr)).FillWidth().Height(max(t.Space(7), t.FontSize+14)).Gap(treeGap).AlignItems(ui.Center).
 		Padding(0, t.Space(2)).PaddingStart(t.Space(2) + (treeIcon+treeGap)*float32(depth)).Transition(treeMotion).
 		Children(func() {
 			ic.view(c, treeIcon, tint)
@@ -342,7 +343,7 @@ func (a *app) treeInput(c *ui.Context, cr *creation, depth int) {
 
 func (a *app) treeRow(c *ui.Context, path, name string, depth int, ic rowIcon, selected, hovered bool) ui.Element {
 	t := c.Theme()
-	row := ui.Row(c).FillWidth().Height(t.Space(7)).Gap(treeGap).AlignItems(ui.Center).
+	row := ui.Row(c).FillWidth().Height(max(t.Space(7), t.FontSize+14)).Gap(treeGap).AlignItems(ui.Center).
 		Padding(0, t.Space(2)).PaddingStart(t.Space(2) + (treeIcon+treeGap)*float32(depth)).Radius(t.Radius).
 		Role(ui.RoleTreeItem).Level(depth + 1).Label(name).Selected(selected)
 	tint, text := ic.tint(a.scheme.chrome().muted), t.Text

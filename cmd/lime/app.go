@@ -404,10 +404,11 @@ type app struct {
 	messageDialog func(mygo.MessageOptions) (mygo.MessageResult, error)
 	saveDialog    func(mygo.SaveDialogOptions) (string, error)
 
-	uiThemeScheme *scheme
-	uiThemeFont   string
-	uiThemeBase   *ui.Theme
-	uiThemeCached *ui.Theme
+	uiThemeScheme   *scheme
+	uiThemeFont     string
+	uiThemeFontSize float32
+	uiThemeBase     *ui.Theme
+	uiThemeCached   *ui.Theme
 
 	boundKM        *keymap
 	boundKeys      []boundShortcut

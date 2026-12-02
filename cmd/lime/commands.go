@@ -195,7 +195,29 @@ func convertCase(id string, caption func(locales.Messages) string, cmd editor.Co
 }
 
 func (a *app) setFontSize(size float32) {
-	a.set.FontSize = max(8, min(size, 48))
+	next := clampFontSize(size)
+	if next == a.set.FontSize {
+		return
+	}
+	a.set.FontSize = next
+	a.l.saveSettings()
+}
+
+func (a *app) setUIFontSize(size float32) {
+	next := clampUIFontSize(size)
+	if next == a.set.UIFontSize {
+		return
+	}
+	a.set.UIFontSize = next
+	a.l.saveSettings()
+}
+
+func (a *app) setTerminalFontSize(size float32) {
+	next := clampFontSize(size)
+	if next == a.set.TerminalFontSize {
+		return
+	}
+	a.set.TerminalFontSize = next
 	a.l.saveSettings()
 }
 
@@ -320,9 +342,27 @@ func makeCommands() []command {
 			}
 			a.l.saveSettings()
 		}},
-		{id: "increase_font_size", caption: locales.Messages.CmdIncreaseFontSize, run: func(a *app) { a.setFontSize(a.set.FontSize + 1) }},
-		{id: "decrease_font_size", caption: locales.Messages.CmdDecreaseFontSize, run: func(a *app) { a.setFontSize(a.set.FontSize - 1) }},
-		{id: "reset_font_size", caption: locales.Messages.CmdResetFontSize, run: func(a *app) { a.setFontSize(defaultFontSize) }},
+		{id: "increase_font_size", caption: locales.Messages.CmdIncreaseFontSize, run: func(a *app) {
+			if a.termPanelFocused {
+				a.setTerminalFontSize(a.set.terminalFontSize() + 1)
+				return
+			}
+			a.setFontSize(a.set.fontSize() + 1)
+		}},
+		{id: "decrease_font_size", caption: locales.Messages.CmdDecreaseFontSize, run: func(a *app) {
+			if a.termPanelFocused {
+				a.setTerminalFontSize(a.set.terminalFontSize() - 1)
+				return
+			}
+			a.setFontSize(a.set.fontSize() - 1)
+		}},
+		{id: "reset_font_size", caption: locales.Messages.CmdResetFontSize, run: func(a *app) {
+			if a.termPanelFocused {
+				a.setTerminalFontSize(defaultTerminalFontSize)
+				return
+			}
+			a.setFontSize(defaultFontSize)
+		}},
 		{id: "show_settings", caption: locales.Messages.CmdSettings, run: (*app).showSettings},
 		{id: "install_cli", caption: realCLI(locales.Messages.CmdInstallCLI), run: (*app).installCLI},
 		{id: "select_color_scheme", caption: locales.Messages.CmdSelectColorScheme, run: (*app).showSchemes},

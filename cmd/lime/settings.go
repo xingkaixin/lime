@@ -21,8 +21,11 @@ type settings struct {
 	LightTheme        string     `json:"light_theme"`
 	DarkTheme         string     `json:"dark_theme"`
 	UIFont            string     `json:"ui_font"`
+	UIFontSize        float32    `json:"ui_font_size"`
 	ContentFont       string     `json:"content_font"`
 	FontSize          float32    `json:"font_size"`
+	TerminalFont      string     `json:"terminal_font"`
+	TerminalFontSize  float32    `json:"terminal_font_size"`
 	WordWrap          bool       `json:"word_wrap"`
 	SideBar           bool       `json:"side_bar"`
 	SideBarWidth      float32    `json:"side_bar_width"`
@@ -77,7 +80,17 @@ const (
 	darkMode     = "dark"
 )
 
-const defaultFontSize = 13
+const (
+	defaultUIFontSize       = 13
+	defaultFontSize         = 13
+	defaultTerminalFontSize = 13
+
+	minUIFontSize, maxUIFontSize = 10, 24
+	minFontSize, maxFontSize     = 8, 48
+)
+
+func clampUIFontSize(size float32) float32 { return max(minUIFontSize, min(size, maxUIFontSize)) }
+func clampFontSize(size float32) float32   { return max(minFontSize, min(size, maxFontSize)) }
 
 func dataDir() string {
 	dir, err := mygo.App.Path(mygo.PathUserData)
@@ -92,7 +105,8 @@ func settingsPath(dir string) string { return filepath.Join(dir, "settings.json"
 func loadSettings(dir string) (settings, error) {
 	s := settings{
 		Language: followSystem, Appearance: followSystem, LightTheme: "GitHub Light", DarkTheme: "GitHub Dark",
-		FontSize: defaultFontSize, WordWrap: true, SideBar: true, SideBarWidth: 220, TerminalSplit: defaultTerminalSplit, LayoutStyle: compactLayout, FileIcons: fileIconsDefault, TabSize: 4, AutoComplete: true,
+		UIFontSize: defaultUIFontSize, FontSize: defaultFontSize, TerminalFontSize: defaultTerminalFontSize,
+		WordWrap: true, SideBar: true, SideBarWidth: 220, TerminalSplit: defaultTerminalSplit, LayoutStyle: compactLayout, FileIcons: fileIconsDefault, TabSize: 4, AutoComplete: true,
 		GitDiffTarget: "index", DetectIndentation: true, FallbackEncoding: defaultFallback,
 		Rulers: rulers{}, DrawWhiteSpace: whiteSpace{"selection"}, LineNumbers: true, DrawIndentGuides: true,
 		ScrollPastEnd: true, FontOptions: []string{}, InlineBlame: true, CursorStyle: "bar",
@@ -102,6 +116,17 @@ func loadSettings(dir string) (settings, error) {
 	if dir != "" {
 		if b, rerr := os.ReadFile(settingsPath(dir)); rerr == nil {
 			err = json.Unmarshal(b, &s)
+			if err == nil {
+				var raw map[string]json.RawMessage
+				if json.Unmarshal(b, &raw) == nil {
+					if _, ok := raw["terminal_font"]; !ok {
+						s.TerminalFont = s.ContentFont
+					}
+					if _, ok := raw["terminal_font_size"]; !ok {
+						s.TerminalFontSize = s.FontSize
+					}
+				}
+			}
 		}
 	}
 	s.migrate()
@@ -112,6 +137,15 @@ func loadSettings(dir string) (settings, error) {
 // and the themes: "Auto" followed the system with GitHub's schemes, and
 // any other scheme showed whatever the system's appearance.
 func (s *settings) migrate() {
+	if s.UIFontSize <= 0 {
+		s.UIFontSize = defaultUIFontSize
+	}
+	if s.FontSize <= 0 {
+		s.FontSize = defaultFontSize
+	}
+	if s.TerminalFontSize <= 0 {
+		s.TerminalFontSize = defaultTerminalFontSize
+	}
 	if s.TerminalSplit < 20 || s.TerminalSplit > 85 {
 		s.TerminalSplit = defaultTerminalSplit
 	}
@@ -226,9 +260,35 @@ func (p *pastEnd) UnmarshalJSON(b []byte) error {
 	return nil
 }
 
+func (s *settings) uiFontSize() float32 {
+	if s == nil || s.UIFontSize <= 0 {
+		return defaultUIFontSize
+	}
+	return s.UIFontSize
+}
+
+func (s *settings) fontSize() float32 {
+	if s == nil || s.FontSize <= 0 {
+		return defaultFontSize
+	}
+	return s.FontSize
+}
+
+func (s *settings) terminalFontSize() float32 {
+	if s == nil || s.TerminalFontSize <= 0 {
+		return defaultTerminalFontSize
+	}
+	return s.TerminalFontSize
+}
+
+func uiFontSize(c *ui.Context, delta float32) float32 {
+	return max(8, c.Theme().FontSize+delta)
+}
+
 func (s *settings) font() ui.Font {
+	size := s.fontSize()
 	if len(s.FontOptions) == 0 {
-		return ui.Font{Family: s.ContentFont, Size: s.FontSize}
+		return ui.Font{Family: s.ContentFont, Size: size}
 	}
 	var off []string
 	for _, o := range s.FontOptions {
@@ -237,15 +297,13 @@ func (s *settings) font() ui.Font {
 			off = append(off, strings.TrimPrefix(o, "no_")+"=0")
 		}
 	}
-	return ui.Font{Family: s.ContentFont, Size: s.FontSize, Features: strings.Join(off, ",")}
+	return ui.Font{Family: s.ContentFont, Size: size, Features: strings.Join(off, ",")}
 }
 
 func (s *settings) lineHeight() float32 {
-	if s.FontSize <= 0 {
-		return 0
-	}
+	size := s.fontSize()
 	// 1.5 is the editor's own line height.
-	return 1.5 + (s.LinePaddingTop+s.LinePaddingBottom)/s.FontSize
+	return 1.5 + (s.LinePaddingTop+s.LinePaddingBottom)/size
 }
 
 // whiteSpace is draw_white_space: Sublime Text's options of where white

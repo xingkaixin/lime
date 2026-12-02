@@ -163,26 +163,27 @@ func (a *app) diffHeader(c *ui.Context, cmp *comparison) {
 		oldName, newName = locales.CompareOnDisk(oldName), locales.CompareEdited(newName)
 		oldPath, newPath = "", ""
 	}
+	small := uiFontSize(c, -1)
 	side := func(name, path string, editable bool) {
-		ui.Text(c, name).FontSize(12).TextColor(ch.text).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
+		ui.Text(c, name).FontSize(small).TextColor(ch.text).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
 		if path != "" {
-			ui.Text(c, a.proj.rel(path)).FontSize(11).TextColor(ch.muted).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
+			ui.Text(c, a.proj.rel(path)).FontSize(uiFontSize(c, -2)).TextColor(ch.muted).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
 		}
 		if editable {
 			ui.Box(c).Padding(1, 6).Radius(4).Shrink(0).Background(a.scheme.accent.Alpha(0.15)).Children(func() {
-				ui.Text(c, locales.CompareEditable()).FontSize(10).TextColor(a.scheme.accent)
+				ui.Text(c, locales.CompareEditable()).FontSize(uiFontSize(c, -3)).TextColor(a.scheme.accent)
 			})
 		}
 	}
 	pane := func(fill func()) ui.Element {
 		return ui.Row(c).Padding(0, 12).Gap(8).AlignItems(ui.Center).MinWidth(0).Children(fill)
 	}
-	ui.Row(c).FillWidth().Height(30).Shrink(0).AlignItems(ui.Stretch).Background(ch.bg).
+	ui.Row(c).FillWidth().Height(max(30, small+18)).Shrink(0).AlignItems(ui.Stretch).Background(ch.bg).
 		BorderWidth(0, 0, 1, 0).BorderColor(ch.line).Children(func() {
 		if cmp.diff.Layout == editor.DiffUnified {
 			pane(func() {
 				side(oldName, oldPath, false)
-				ui.Text(c, "→").FontSize(12).TextColor(ch.muted).Shrink(0)
+				ui.Text(c, "→").FontSize(small).TextColor(ch.muted).Shrink(0)
 				side(newName, newPath, true)
 			}).Grow(1)
 			return
@@ -199,9 +200,10 @@ func (a *app) diffHeader(c *ui.Context, cmp *comparison) {
 func (a *app) revertAction(c *ui.Context, bar ui.Element, h *editor.DiffHunkActions) {
 	t := c.Theme()
 	bar.Children(func() {
-		btn := ui.ButtonBase(c).Padding(0, t.Space(2)).Height(a.set.FontSize*a.set.lineHeight()-4).Radius(t.Radius-2).
+		btnH := a.set.fontSize()*a.set.lineHeight() - 4
+		btn := ui.ButtonBase(c).Padding(0, t.Space(2)).Height(btnH).Radius(t.Radius-2).
 			Background(t.Surface).Border(1, t.Border).Label(locales.CompareRevert())
-		btn.Children(func() { ui.Text(c, locales.CompareRevert()).FontSize(max(11, t.FontSize-2)) })
+		btn.Children(func() { ui.Text(c, locales.CompareRevert()).FontSize(min(uiFontSize(c, -2), max(8, btnH-4))) })
 		if btn.Clicked() {
 			h.Revert()
 		}
@@ -215,9 +217,10 @@ func (a *app) diffCounts(c *ui.Context, cmp *comparison) {
 		text = locales.StatusChanges(n)
 	}
 	added, deleted := cmp.diff.Stats()
-	ui.Text(c, text).FontSize(12).TextColor(a.shell(c).muted)
-	ui.Text(c, "+"+strconv.Itoa(added)).FontSize(12).TextColor(a.scheme.tokens[editor.TokenInserted].Color)
-	ui.Text(c, "−"+strconv.Itoa(deleted)).FontSize(12).TextColor(a.scheme.danger())
+	small := uiFontSize(c, -1)
+	ui.Text(c, text).FontSize(small).TextColor(a.shell(c).muted)
+	ui.Text(c, "+"+strconv.Itoa(added)).FontSize(small).TextColor(a.scheme.tokens[editor.TokenInserted].Color)
+	ui.Text(c, "−"+strconv.Itoa(deleted)).FontSize(small).TextColor(a.scheme.danger())
 }
 
 func (a *app) diffLayoutButton(c *ui.Context, cmp *comparison) {
