@@ -100,50 +100,6 @@ if (parent !== window && touchOnly) {
   }, true)
 }
 
-if (parent !== window) {
-  let frame = null, id = 0, requested = false, busy = false, pageUntil = 0
-  const raf = requestAnimationFrame.bind(window), caf = cancelAnimationFrame.bind(window)
-  window.requestAnimationFrame = (fn) => {
-    requested = true
-    frame = fn
-    return id = raf((t) => {
-      frame = null
-      fn(t)
-    })
-  }
-  window.cancelAnimationFrame = (n) => {
-    if (n === id) frame = null
-    caf(n)
-  }
-  const latch = () => { pageUntil = performance.now() + 300 }
-  const toPage = (e) => {
-    latch()
-    const dy = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaMode === 2 ? e.deltaY * innerHeight : e.deltaY
-    parent.scrollBy({ top: dy, behavior: "instant" })
-  }
-  try { parent.addEventListener("wheel", latch, { passive: true }) } catch {}
-  addEventListener("wheel", (e) => {
-    if (e.ctrlKey) return
-    if (performance.now() < pageUntil) {
-      e.stopPropagation()
-      e.preventDefault()
-      toPage(e)
-      return
-    }
-    if (frame) {
-      const fn = frame
-      frame = null
-      caf(id)
-      fn(performance.now())
-    }
-    busy = frame !== null
-    requested = false
-  }, { capture: true, passive: false })
-  addEventListener("wheel", (e) => {
-    if (!e.ctrlKey && !busy && !requested && Math.abs(e.deltaY) > Math.abs(e.deltaX)) toPage(e)
-  }, { passive: true })
-}
-
 async function compileWasm(resPromise) {
   const res = await resPromise
   if (!res.ok) throw new Error(`${WASM_URL}: ${res.status}`)
