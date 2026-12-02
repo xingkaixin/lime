@@ -219,7 +219,7 @@ func TestTerminalRealSessionFontZoomAndIndependence(t *testing.T) {
 	}
 	a := newApp("")
 	a.add("", "hello\n")
-	tab := a.openTerminalInDir(t.TempDir())
+	tab := a.openTerminalInDir("")
 	if tab == nil || tab.sess == nil {
 		t.Fatalf("failed to start real terminal session: notice=%q", a.notice.text)
 	}
