@@ -4,7 +4,6 @@ import (
 	"reflect"
 	"runtime"
 	"slices"
-	"strings"
 	"unsafe"
 
 	"github.com/egoist/mygo/ui"
@@ -115,13 +114,10 @@ var (
 
 // input takes the input of the editor element e of d, as Sublime Text's
 // mousemap has it, and ends a chord whose second key is not one.
-func (a *app) input(e ui.Element, d *doc, services ui.Services) {
+func (a *app) input(e ui.Element, d *doc) {
 	st := d.st
 	ed := unsafe.Add(unsafe.Pointer(st), editorOffset)
 	e.HandleInput(func(ev ui.InputEvent) bool {
-		if pastes(st, ev) {
-			splitPaste(st, services)
-		}
 		switch ev.Kind {
 		case ui.InputKeyDown:
 			// A modifier pressed alone, as Cmd pressed again for Cmd+K Cmd+U,
@@ -149,9 +145,6 @@ func (a *app) input(e ui.Element, d *doc, services ui.Services) {
 			}
 		}
 		ok := editorInput(ed, ev)
-		if ev.Kind == ui.InputPointerDown && ev.Button == 1 {
-			splitPaste(st, services)
-		}
 		if trimEditorClip() {
 			scheduleRelease()
 		}
@@ -179,41 +172,12 @@ func init() {
 	}
 }
 
-func pastes(st *editor.State, ev ui.InputEvent) bool {
-	switch ev.Kind {
-	case ui.InputCommand:
-		return ev.Text == "paste" || ev.Text == "pasteAndMatchStyle"
-	case ui.InputKeyDown:
-		return slices.Contains(st.Bindings, bind(ev.Mods, ev.Key, editor.Paste))
-	}
-	return false
-}
-
 func trimEditorClip() bool {
 	if len(editorClip.text) <= largeFile {
 		return false
 	}
 	editorClip.text, editorClip.pieces, editorClip.lines = "", nil, nil
 	return true
-}
-
-func splitPaste(st *editor.State, services ui.Services) {
-	n := len(st.Selections())
-	if n < 2 {
-		return
-	}
-	text := strings.ReplaceAll(services.ReadClipboard(), "\r\n", "\n")
-	if len(text) > largeFile {
-		return
-	}
-	if text == editorClip.text && len(editorClip.pieces) == n {
-		return
-	}
-	lines := strings.Split(strings.TrimSuffix(text, "\n"), "\n")
-	if len(lines) != n {
-		return
-	}
-	editorClip.text, editorClip.pieces, editorClip.lines = text, lines, make([]bool, n)
 }
 
 // subtract takes away the selection under the press ev, as Sublime
