@@ -111,22 +111,42 @@ type treeRowItem struct {
 	create *creation
 }
 
+type treeOpenSnap struct {
+	ptr *bool
+	val bool
+}
+
 type project struct {
-	path       string
-	folders    []string
-	meta       map[string]json.RawMessage
-	folderMeta map[string]map[string]json.RawMessage
-	open       map[string]*bool
-	dirs       map[string][]os.DirEntry
-	dirItems   map[string][]dirItem
-	watches    map[string]context.CancelFunc
-	watchBatch *projWatchBatch
-	shown      map[string]bool
-	files      []string
-	gen        int
-	create     *creation
-	listState  ui.ListState
-	treeRows   []treeRowItem
+	path           string
+	folders        []string
+	meta           map[string]json.RawMessage
+	folderMeta     map[string]map[string]json.RawMessage
+	open           map[string]*bool
+	dirs           map[string][]os.DirEntry
+	dirItems       map[string][]dirItem
+	watches        map[string]context.CancelFunc
+	watchBatch     *projWatchBatch
+	shown          map[string]bool
+	files          []string
+	filesGen       int
+	gen            int
+	create         *creation
+	listState      ui.ListState
+	treeRows       []treeRowItem
+	treeGen        int
+	treeBuiltGen   int
+	treeValid      bool
+	treeFolders    []string
+	treeCreate     *creation
+	treeCreateDir  string
+	treeOpen       []treeOpenSnap
+	treeFolderExcl []string
+	treeFileExcl   []string
+	gotoGen        int
+	gotoFilesLen   int
+	gotoFilesPtr   *string
+	gotoFolders    []string
+	gotoEntries    []gotoFile
 	// jump has the side bar show the next frame without motion: another
 	// project or a rename replaced the rows' paths, not their places.
 	jump bool
@@ -135,11 +155,13 @@ type project struct {
 func (p *project) clearDirs() {
 	p.dirs = nil
 	p.dirItems = nil
+	p.treeGen++
 }
 
 func (p *project) deleteDir(dir string) {
 	delete(p.dirs, dir)
 	delete(p.dirItems, dir)
+	p.treeGen++
 }
 
 type projectFolder struct {
@@ -156,6 +178,21 @@ type projectFile struct {
 
 func (p *project) rel(path string) string {
 	for _, f := range p.folders {
+		if len(path) > len(f) && path[len(f)] == filepath.Separator && strings.HasPrefix(path, f) {
+			parent := filepath.Dir(f)
+			if len(parent) < len(f) {
+				if parent[len(parent)-1] == filepath.Separator {
+					return path[len(parent):]
+				}
+				if f[len(parent)] == filepath.Separator {
+					return path[len(parent)+1:]
+				}
+			}
+		} else if path == f {
+			if base := filepath.Base(f); base != "." && base != string(filepath.Separator) {
+				return base
+			}
+		}
 		if r, err := filepath.Rel(filepath.Dir(f), path); err == nil && !strings.HasPrefix(r, "..") {
 			return r
 		}
@@ -431,7 +468,8 @@ func (p *project) forgetHidden() {
 	}
 	for dir := range p.dirs {
 		if !p.shown[dir] {
-			p.deleteDir(dir)
+			delete(p.dirs, dir)
+			delete(p.dirItems, dir)
 		}
 	}
 	clear(p.shown)
@@ -730,6 +768,7 @@ func (a *app) indexFolders() {
 	folderExcl, fileExcl := slices.Clone(a.set.folderExcludes()), slices.Clone(a.set.indexFileExcludes())
 	if a.win == nil {
 		a.proj.files = walkFoldersWith(folders, folderExcl, fileExcl)
+		a.proj.filesGen++
 		return
 	}
 	go func() {
@@ -737,6 +776,7 @@ func (a *app) indexFolders() {
 		a.win.Update(func() {
 			if gen == a.proj.gen {
 				a.proj.files = files
+				a.proj.filesGen++
 				if a.panel != nil {
 					a.panel.stale = true
 				}

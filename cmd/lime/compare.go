@@ -31,8 +31,10 @@ func (a *app) showCompare(src *doc) {
 	a.indexFolders()
 	browse := item{label: locales.PanelBrowseFiles(), detail: locales.PanelBrowseFilesDetail(), pick: func() { a.promptCompare(src) }}
 	a.openPanel(&panel{placeholder: locales.PanelCompareWith(src.name()), list: func(q string) []item {
-		var items []item
-		seen := map[string]bool{src.path: true}
+		base := a.proj.cachedGotoFiles()
+		seen := make(map[string]bool, len(a.mru)+1)
+		seen[src.path] = true
+		entries := make([]gotoFile, 0, len(a.mru)+len(base))
 		for _, d := range a.mru {
 			if d == src || d.kind != textDoc {
 				continue
@@ -42,14 +44,44 @@ func (a *app) showCompare(src *doc) {
 				seen[d.path] = true
 				detail = a.proj.rel(d.path)
 			}
-			items = append(items, item{label: d.name(), detail: detail, hint: locales.PanelOpenTab(), pick: func() { a.compareDocs(src, d) }})
+			lbl := d.name()
+			lm, la := asciiMaskInfo(lbl)
+			dm, da := asciiMaskInfo(detail)
+			entries = append(entries, gotoFile{
+				tab:         d,
+				label:       lbl,
+				detail:      detail,
+				labelMask:   lm,
+				detailMask:  dm,
+				labelASCII:  la,
+				detailASCII: da,
+			})
 		}
-		for _, p := range a.proj.files {
-			if !seen[p] {
-				items = append(items, item{label: filepath.Base(p), detail: a.proj.rel(p), pick: func() { a.compareFile(src, p) }})
+		for _, f := range base {
+			if seen[f.path] {
+				continue
+			}
+			entries = append(entries, f)
+		}
+		var top []gotoFile
+		if q == "" {
+			top = entries[:min(len(entries), maxShown)]
+		} else {
+			fq := prepareFuzzyQuery(q)
+			top = rankTopPruned(entries, maxShown, func(f *gotoFile, minScore int) (int, bool) {
+				return scoreGotoFile(&fq, f, minScore)
+			})
+		}
+		items := make([]item, len(top))
+		for i, f := range top {
+			if f.tab != nil {
+				d := f.tab
+				items[i] = item{label: f.label, detail: f.detail, hint: locales.PanelOpenTab(), pick: func() { a.compareDocs(src, d) }}
+			} else {
+				p := f.path
+				items[i] = item{label: f.label, detail: f.detail, pick: func() { a.compareFile(src, p) }}
 			}
 		}
-		items = ranked(items, byName(q))
 		// Enter takes the best match of a query, not the dialog.
 		if q != "" {
 			return append(items, browse)

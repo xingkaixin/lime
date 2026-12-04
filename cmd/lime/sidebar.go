@@ -27,7 +27,7 @@ func (a *app) sideBar(c *ui.Context) {
 		case a.side == gitPanel:
 			a.gitTabs(c)
 			if a.gitTab == historyTab {
-				if a.hist.root != a.git.root {
+				if a.hist.root != a.git.root || a.hist.stale {
 					a.readHistory()
 				}
 				a.historyView(c)
@@ -44,9 +44,13 @@ func (a *app) sideBar(c *ui.Context) {
 				a.readMarks()
 			}
 			a.filesTree(c, cur)
+			return
+		}
+		if len(a.proj.watches) > 0 || len(a.proj.dirs) > 0 || a.proj.treeValid {
+			a.proj.forgetHidden()
+			a.proj.treeValid = false
 		}
 	})
-	a.proj.forgetHidden()
 }
 
 type sidePanel int
@@ -70,7 +74,11 @@ func (a *app) togglePanel(p sidePanel) {
 // the side bar as it is now.
 func (a *app) showPanel(p sidePanel) {
 	if p == gitPanel && a.side != gitPanel {
-		a.readHistory()
+		if a.gitTab == historyTab {
+			a.readHistory()
+		} else {
+			a.hist.stale = true
+		}
 		a.readChanges()
 	}
 	a.side = p
@@ -211,18 +219,47 @@ var copyMods = func() ui.Modifiers {
 	return ui.Ctrl
 }()
 
+func (a *app) treeCacheFresh() bool {
+	p := &a.proj
+	if !p.treeValid || p.treeBuiltGen != p.treeGen {
+		return false
+	}
+	if p.treeCreate != p.create || (p.create != nil && p.treeCreateDir != p.create.dir) {
+		return false
+	}
+	if !slices.Equal(p.treeFolders, p.folders) {
+		return false
+	}
+	if !slices.Equal(p.treeFolderExcl, a.set.folderExcludes()) || !slices.Equal(p.treeFileExcl, a.set.fileExcludes()) {
+		return false
+	}
+	for _, o := range p.treeOpen {
+		if *o.ptr != o.val {
+			return false
+		}
+	}
+	return true
+}
+
 func (a *app) flattenTree() []treeRowItem {
-	rows := a.proj.treeRows[:0]
+	if a.treeCacheFresh() {
+		return a.proj.treeRows
+	}
+	p := &a.proj
+	rows := p.treeRows[:0]
+	opens := p.treeOpen[:0]
 	var walk func(root int, dir, name string, depth int)
 	walk = func(root int, dir, name string, depth int) {
-		open := a.proj.isOpen(dir, depth == 0)
+		open := p.isOpen(dir, depth == 0)
+		isOpen := *open
+		opens = append(opens, treeOpenSnap{ptr: open, val: isOpen})
 		rows = append(rows, treeRowItem{
 			root: root, path: dir, name: name, parent: dir, depth: depth, isDir: true, open: open,
 		})
-		if !*open {
+		if !isOpen {
 			return
 		}
-		if cr := a.proj.create; cr != nil && cr.dir == dir {
+		if cr := p.create; cr != nil && cr.dir == dir {
 			rows = append(rows, treeRowItem{
 				root: root, path: dir + "\x00create", parent: dir, depth: depth + 1, create: cr,
 			})
@@ -237,10 +274,23 @@ func (a *app) flattenTree() []treeRowItem {
 			})
 		}
 	}
-	for i, f := range a.proj.folders {
+	for i, f := range p.folders {
 		walk(i, f, filepath.Base(f), 0)
 	}
-	a.proj.treeRows = rows
+	p.treeRows = rows
+	p.treeOpen = opens
+	p.treeBuiltGen = p.treeGen
+	p.treeValid = true
+	p.treeFolders = append(p.treeFolders[:0], p.folders...)
+	p.treeCreate = p.create
+	if p.create != nil {
+		p.treeCreateDir = p.create.dir
+	} else {
+		p.treeCreateDir = ""
+	}
+	p.treeFolderExcl = append(p.treeFolderExcl[:0], a.set.folderExcludes()...)
+	p.treeFileExcl = append(p.treeFileExcl[:0], a.set.fileExcludes()...)
+	p.forgetHidden()
 	return rows
 }
 

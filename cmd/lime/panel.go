@@ -2,6 +2,7 @@ package main
 
 import (
 	"cmp"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -192,6 +193,50 @@ const (
 // fuzzy scores s for the letters of q in order, as Sublime Text matches
 // them: more for runs and for the starts of words. Spaces in q match
 // anything.
+type fuzzyQuery struct {
+	raw   string
+	qb    []byte
+	mask  uint64
+	ascii bool
+}
+
+func prepareFuzzyQuery(q string) fuzzyQuery {
+	fq := fuzzyQuery{raw: q, ascii: true}
+	qb := make([]byte, 0, len(q))
+	var mask uint64
+	for i := 0; i < len(q); i++ {
+		c := q[i]
+		if c >= utf8.RuneSelf {
+			fq.ascii = false
+			return fq
+		}
+		if c == ' ' {
+			continue
+		}
+		lc := lower(c)
+		qb = append(qb, lc)
+		mask |= asciiHintBit(lc)
+	}
+	fq.qb = qb
+	fq.mask = mask
+	return fq
+}
+
+func (fq *fuzzyQuery) upperBound(n int) int {
+	m := len(fq.qb)
+	if m == 0 {
+		return -n
+	}
+	return (5*m-1)*100 - n
+}
+
+func (fq *fuzzyQuery) match(s string) (int, bool) {
+	if !fq.ascii {
+		return fuzzyRunes(fq.raw, s)
+	}
+	return fuzzyBytes(fq.raw, fq.qb, s)
+}
+
 func fuzzy(q, s string) (int, bool) {
 	var qStack [64]byte
 	qb := qStack[:0]
@@ -205,6 +250,10 @@ func fuzzy(q, s string) (int, bool) {
 		}
 		qb = append(qb, lower(c))
 	}
+	return fuzzyBytes(q, qb, s)
+}
+
+func fuzzyBytes(q string, qb []byte, s string) (int, bool) {
 	m := len(qb)
 	if m == 0 {
 		if !isASCII(s) {
@@ -213,6 +262,27 @@ func fuzzy(q, s string) (int, bool) {
 		return -len(s), true
 	}
 	n := len(s)
+	if m == 1 {
+		q0 := qb[0]
+		best := 0
+		for i := 0; i < n; i++ {
+			c := s[i]
+			if c >= utf8.RuneSelf {
+				return fuzzyRunes(q, s)
+			}
+			if lower(c) == q0 {
+				if isBoundaryByte(s, i) {
+					best = 4
+				} else if best == 0 {
+					best = 1
+				}
+			}
+		}
+		if best == 0 {
+			return 0, false
+		}
+		return best*100 - n, true
+	}
 	lo, qi := -1, 0
 	for i := 0; i < n; i++ {
 		c := s[i]
@@ -459,13 +529,18 @@ func siftDownHit(h []rankedHit, i int) {
 }
 
 func rankTop[T any](items []T, limit int, score func(*T) (int, bool)) []T {
+	return rankTopPruned(items, limit, func(it *T, _ int) (int, bool) { return score(it) })
+}
+
+func rankTopPruned[T any](items []T, limit int, score func(it *T, minScore int) (int, bool)) []T {
 	if limit <= 0 || len(items) == 0 {
 		return nil
 	}
 	var top []rankedHit
 	heapified := false
+	minScore := math.MinInt
 	for i := range items {
-		s, ok := score(&items[i])
+		s, ok := score(&items[i], minScore)
 		if !ok {
 			continue
 		}
@@ -474,6 +549,13 @@ func rankTop[T any](items []T, limit int, score func(*T) (int, bool)) []T {
 				top = make([]rankedHit, 0, min(len(items), limit))
 			}
 			top = append(top, rankedHit{idx: i, score: s})
+			if len(top) == limit {
+				for k := len(top)/2 - 1; k >= 0; k-- {
+					siftDownHit(top, k)
+				}
+				heapified = true
+				minScore = top[0].score
+			}
 			continue
 		}
 		if !heapified {
@@ -481,11 +563,13 @@ func rankTop[T any](items []T, limit int, score func(*T) (int, bool)) []T {
 				siftDownHit(top, k)
 			}
 			heapified = true
+			minScore = top[0].score
 		}
 		// Since i > top[0].idx always holds, only a strictly higher score beats top[0].
 		if s > top[0].score {
 			top[0] = rankedHit{idx: i, score: s}
 			siftDownHit(top, 0)
+			minScore = top[0].score
 		}
 	}
 	slices.SortFunc(top, func(x, y rankedHit) int {
@@ -519,14 +603,72 @@ func byLabel(q string) func(it *item) (int, bool) {
 }
 
 type gotoFile struct {
-	tab    *doc
-	path   string
-	label  string
-	detail string
+	tab         *doc
+	path        string
+	label       string
+	detail      string
+	labelMask   uint64
+	detailMask  uint64
+	labelASCII  bool
+	detailASCII bool
+}
+
+func asciiMaskInfo(s string) (uint64, bool) {
+	var m uint64
+	allASCII := true
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= utf8.RuneSelf {
+			allASCII = false
+			continue
+		}
+		m |= asciiHintBit(c)
+	}
+	return m, allASCII
+}
+
+func fastBase(p string) string {
+	if i := strings.LastIndexByte(p, filepath.Separator); i >= 0 && i+1 < len(p) {
+		return p[i+1:]
+	}
+	return filepath.Base(p)
+}
+
+func (p *project) cachedGotoFiles() []gotoFile {
+	var ptr *string
+	if len(p.files) > 0 {
+		ptr = &p.files[0]
+	}
+	if p.gotoEntries != nil && p.gotoGen == p.filesGen && p.gotoFilesLen == len(p.files) && p.gotoFilesPtr == ptr && slices.Equal(p.gotoFolders, p.folders) {
+		return p.gotoEntries
+	}
+	entries := make([]gotoFile, len(p.files))
+	for i, path := range p.files {
+		lbl := fastBase(path)
+		det := p.rel(path)
+		lm, la := asciiMaskInfo(lbl)
+		dm, da := asciiMaskInfo(det)
+		entries[i] = gotoFile{
+			path:        path,
+			label:       lbl,
+			detail:      det,
+			labelMask:   lm,
+			detailMask:  dm,
+			labelASCII:  la,
+			detailASCII: da,
+		}
+	}
+	p.gotoGen = p.filesGen
+	p.gotoFilesLen = len(p.files)
+	p.gotoFilesPtr = ptr
+	p.gotoFolders = append(p.gotoFolders[:0], p.folders...)
+	p.gotoEntries = entries
+	return entries
 }
 
 type gotoCache struct {
 	valid    bool
+	rev      int
 	gen      int
 	filesLen int
 	filesPtr *string
@@ -538,10 +680,20 @@ func (c *gotoCache) list(a *app) []gotoFile {
 	if len(a.proj.files) > 0 {
 		ptr = &a.proj.files[0]
 	}
-	if c.valid && c.gen == a.proj.gen && c.filesLen == len(a.proj.files) && c.filesPtr == ptr {
+	if c.valid && c.gen == a.proj.filesGen && c.filesLen == len(a.proj.files) && c.filesPtr == ptr {
 		return c.entries
 	}
-	entries := make([]gotoFile, 0, len(a.mru)+len(a.proj.files))
+	base := a.proj.cachedGotoFiles()
+	c.rev++
+	if len(a.mru) == 0 {
+		c.valid = true
+		c.gen = a.proj.filesGen
+		c.filesLen = len(a.proj.files)
+		c.filesPtr = ptr
+		c.entries = base
+		return base
+	}
+	entries := make([]gotoFile, 0, len(a.mru)+len(base))
 	seen := make(map[string]bool, len(a.mru))
 	for _, d := range a.mru {
 		detail := d.path
@@ -549,20 +701,58 @@ func (c *gotoCache) list(a *app) []gotoFile {
 			seen[d.path] = true
 			detail = a.proj.rel(d.path)
 		}
-		entries = append(entries, gotoFile{tab: d, label: d.name(), detail: detail})
+		lbl := d.name()
+		lm, la := asciiMaskInfo(lbl)
+		dm, da := asciiMaskInfo(detail)
+		entries = append(entries, gotoFile{
+			tab:         d,
+			label:       lbl,
+			detail:      detail,
+			labelMask:   lm,
+			detailMask:  dm,
+			labelASCII:  la,
+			detailASCII: da,
+		})
 	}
-	for _, p := range a.proj.files {
-		if seen[p] {
+	for _, f := range base {
+		if seen[f.path] {
 			continue
 		}
-		entries = append(entries, gotoFile{path: p, label: filepath.Base(p), detail: a.proj.rel(p)})
+		entries = append(entries, f)
 	}
 	c.valid = true
-	c.gen = a.proj.gen
+	c.gen = a.proj.filesGen
 	c.filesLen = len(a.proj.files)
 	c.filesPtr = ptr
 	c.entries = entries
 	return entries
+}
+
+func scoreGotoFile(fq *fuzzyQuery, f *gotoFile, minScore int) (int, bool) {
+	if fq.raw == "" {
+		return 0, true
+	}
+	if fq.ascii {
+		if f.labelASCII {
+			if (f.labelMask&fq.mask) == fq.mask && fq.upperBound(len(f.label))+nameMatchBonus > minScore {
+				if s, ok := fq.match(f.label); ok {
+					return s + nameMatchBonus, true
+				}
+			}
+		} else if s, ok := fq.match(f.label); ok {
+			return s + nameMatchBonus, true
+		}
+		if f.detailASCII {
+			if (f.detailMask&fq.mask) != fq.mask || fq.upperBound(len(f.detail)) <= minScore {
+				return 0, false
+			}
+		}
+		return fq.match(f.detail)
+	}
+	if s, ok := fq.match(f.label); ok {
+		return s + nameMatchBonus, true
+	}
+	return fq.match(f.detail)
 }
 
 func parseGotoInt(s string) (int, bool) {
@@ -645,8 +835,9 @@ func (a *app) gotoList(query string, syms *symbolFile, cache *gotoCache) []item 
 	if name == "" {
 		top = entries[:min(len(entries), maxShown)]
 	} else {
-		top = rankTop(entries, maxShown, func(f *gotoFile) (int, bool) {
-			return scoreByName(name, f.label, f.detail)
+		fq := prepareFuzzyQuery(name)
+		top = rankTopPruned(entries, maxShown, func(f *gotoFile, minScore int) (int, bool) {
+			return scoreGotoFile(&fq, f, minScore)
 		})
 	}
 	items := make([]item, len(top))
@@ -674,12 +865,17 @@ func (a *app) gotoItem(f gotoFile, line, col int) item {
 }
 
 type symbolFile struct {
-	d       *doc
-	path    string
-	buf     *editor.Buffer
-	syms    []symbol
-	gen     int
-	loading bool
+	d            *doc
+	path         string
+	buf          *editor.Buffer
+	syms         []symbol
+	gen          int
+	loading      bool
+	resolvedName string
+	resolvedRev  int
+	resolvedD    *doc
+	resolvedPath string
+	resolvedHit  bool
 }
 
 // symbolList lists for Goto Symbol the symbols of the current tab, or of
@@ -689,13 +885,20 @@ func (a *app) symbolList(name, query string, f *symbolFile, cache *gotoCache) []
 	cur := a.current()
 	d, path := cur, ""
 	if name != "" {
-		top := rankTop(cache.list(a), 1, func(g *gotoFile) (int, bool) {
-			return scoreByName(name, g.label, g.detail)
-		})
-		if len(top) == 0 {
-			return nil
+		entries := cache.list(a)
+		if !f.resolvedHit || f.resolvedName != name || f.resolvedRev != cache.rev {
+			fq := prepareFuzzyQuery(name)
+			top := rankTopPruned(entries, 1, func(g *gotoFile, minScore int) (int, bool) {
+				return scoreGotoFile(&fq, g, minScore)
+			})
+			f.resolvedName, f.resolvedRev = name, cache.rev
+			if len(top) == 0 {
+				f.resolvedHit, f.resolvedD, f.resolvedPath = false, nil, ""
+				return nil
+			}
+			f.resolvedHit, f.resolvedD, f.resolvedPath = true, top[0].tab, top[0].path
 		}
-		d, path = top[0].tab, top[0].path
+		d, path = f.resolvedD, f.resolvedPath
 	}
 	if d != nil && !d.plain() {
 		return nil
@@ -742,8 +945,25 @@ func (a *app) symbolList(name, query string, f *symbolFile, cache *gotoCache) []
 	if buf == nil {
 		return nil
 	}
-	items := make([]item, 0, len(syms))
-	for _, s := range syms {
+	var topSyms []symbol
+	fq := prepareFuzzyQuery(query)
+	if query == "" || (fq.ascii && len(fq.qb) == 0) {
+		topSyms = syms[:min(len(syms), maxShown)]
+	} else {
+		topSyms = rankTopPruned(syms, maxShown, func(s *symbol, minScore int) (int, bool) {
+			pad := max(s.level-1, 0) * 2
+			if fq.ascii && isASCII(s.name) && fq.upperBound(len(s.name)+pad) <= minScore {
+				return 0, false
+			}
+			score, ok := fq.match(s.name)
+			if !ok {
+				return 0, false
+			}
+			return score - pad, true
+		})
+	}
+	items := make([]item, len(topSyms))
+	for i, s := range topSyms {
 		pos, n := buf.Pos(s.at), len(s.name)
 		it := item{label: strings.Repeat("  ", max(s.level-1, 0)) + s.name, pick: func() {
 			o := d
@@ -764,9 +984,9 @@ func (a *app) symbolList(name, query string, f *symbolFile, cache *gotoCache) []
 				selectSymbol(d, pos, n)
 			}
 		}
-		items = append(items, it)
+		items[i] = it
 	}
-	return ranked(items, byLabel(query))
+	return items
 }
 
 func readSymbols(path string) *editor.Buffer {
