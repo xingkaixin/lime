@@ -85,27 +85,73 @@ const guessLines = 10000
 func guessIndent(t editor.Snapshot) (size int, style editor.IndentStyle) {
 	var steps [9]int
 	tabs, spaced, prev := 0, 0, 0
-	for i := range min(t.LineCount(), guessLines) {
-		line := t.Line(i)
-		body := strings.TrimLeft(line, " \t")
-		if body == "" {
-			continue
+	lineIdx := 0
+	inLead := true
+	leadFirst := byte(0)
+	leadSpaces := 0
+	inSpaces := true
+	t.Chunks(0, t.Len(), func(chunk string) bool {
+		for i := 0; i < len(chunk); {
+			if !inLead {
+				nl := strings.IndexByte(chunk[i:], '\n')
+				if nl < 0 {
+					return true
+				}
+				i += nl + 1
+				lineIdx++
+				if lineIdx >= guessLines {
+					return false
+				}
+				inLead = true
+				leadFirst = 0
+				leadSpaces = 0
+				inSpaces = true
+				continue
+			}
+			c := chunk[i]
+			if c == ' ' || c == '\t' {
+				if leadFirst == 0 {
+					leadFirst = c
+				}
+				if inSpaces {
+					if c == ' ' {
+						leadSpaces++
+					} else {
+						inSpaces = false
+					}
+				}
+				i++
+				continue
+			}
+			if c == '\n' {
+				i++
+				lineIdx++
+				if lineIdx >= guessLines {
+					return false
+				}
+				leadFirst = 0
+				leadSpaces = 0
+				inSpaces = true
+				continue
+			}
+			// First non-whitespace byte on this line.
+			if leadFirst == '\t' {
+				tabs++
+			} else {
+				// One space is a block comment's " * " more often than indentation.
+				if leadSpaces > 1 {
+					spaced++
+				}
+				if step := leadSpaces - prev; step > 1 && step < len(steps) {
+					steps[step]++
+				}
+				prev = leadSpaces
+			}
+			inLead = false
+			i++
 		}
-		lead := line[:len(line)-len(body)]
-		if strings.HasPrefix(lead, "\t") {
-			tabs++
-			continue
-		}
-		n := len(lead) - len(strings.TrimLeft(lead, " "))
-		// One space is a block comment's " * " more often than indentation.
-		if n > 1 {
-			spaced++
-		}
-		if step := n - prev; step > 1 && step < len(steps) {
-			steps[step]++
-		}
-		prev = n
-	}
+		return true
+	})
 	switch {
 	case tabs == 0 && spaced == 0:
 		return 0, editor.IndentAuto
@@ -135,25 +181,92 @@ func (a *app) convertIndent(d *doc, spaces bool) {
 	size, _ := a.indentOf(d)
 	t := d.st.Buffer.Snapshot()
 	var edits []editor.Edit
-	for i := range t.LineCount() {
-		line := t.Line(i)
-		lead := line[:len(line)-len(strings.TrimLeft(line, " \t"))]
+	lineStart := 0
+	off := 0
+	inLead := true
+	var lead []byte
+	flushLine := func() {
+		if len(lead) == 0 {
+			return
+		}
 		col := 0
-		for _, c := range []byte(lead) {
+		needEdit := false
+		for _, c := range lead {
 			if c == '\t' {
 				col += size - col%size
+				if spaces {
+					needEdit = true
+				}
 			} else {
 				col++
 			}
 		}
-		to := strings.Repeat(" ", col)
 		if !spaces {
-			to = strings.Repeat("\t", col/size) + strings.Repeat(" ", col%size)
+			wantTabs, wantSpaces := col/size, col%size
+			if len(lead) != wantTabs+wantSpaces {
+				needEdit = true
+			} else {
+				for i := range wantTabs {
+					if lead[i] != '\t' {
+						needEdit = true
+						break
+					}
+				}
+				if !needEdit {
+					for i := wantTabs; i < len(lead); i++ {
+						if lead[i] != ' ' {
+							needEdit = true
+							break
+						}
+					}
+				}
+			}
 		}
-		if to != lead {
-			start := t.LineStart(i)
-			edits = append(edits, editor.Edit{Start: start, End: start + len(lead), Text: to})
+		if needEdit {
+			to := strings.Repeat(" ", col)
+			if !spaces {
+				to = strings.Repeat("\t", col/size) + strings.Repeat(" ", col%size)
+			}
+			edits = append(edits, editor.Edit{Start: lineStart, End: lineStart + len(lead), Text: to})
 		}
+		lead = lead[:0]
+	}
+	t.Chunks(0, t.Len(), func(chunk string) bool {
+		for i := 0; i < len(chunk); {
+			if !inLead {
+				nl := strings.IndexByte(chunk[i:], '\n')
+				if nl < 0 {
+					off += len(chunk) - i
+					return true
+				}
+				off += nl + 1
+				i += nl + 1
+				lineStart = off
+				inLead = true
+				continue
+			}
+			c := chunk[i]
+			if c == ' ' || c == '\t' {
+				lead = append(lead, c)
+				i++
+				off++
+				continue
+			}
+			flushLine()
+			if c == '\n' {
+				i++
+				off++
+				lineStart = off
+				continue
+			}
+			inLead = false
+			i++
+			off++
+		}
+		return true
+	})
+	if inLead {
+		flushLine()
 	}
 	d.st.Buffer.Edit(edits...)
 	d.indent = editor.IndentTabs

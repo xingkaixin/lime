@@ -234,7 +234,9 @@ func (a *app) gotoDefinition(d *doc, off int) {
 	if l := d.st.Buffer.Language(); l != nil {
 		chars = l.WordChars
 	}
-	name := wordAt(d.st.Buffer.String(), off, chars)
+	b := d.st.Buffer
+	p := b.Pos(off)
+	name := wordAt(b.Line(p.Line), p.Col, chars)
 	if name == "" {
 		return
 	}

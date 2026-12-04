@@ -41,34 +41,165 @@ func (w *wordList) has(word, exclude string) bool {
 
 var noWords wordList
 
+func makeASCIIWordTable(chars string) (tbl [256]bool) {
+	for c := byte('a'); c <= 'z'; c++ {
+		tbl[c] = true
+	}
+	for c := byte('A'); c <= 'Z'; c++ {
+		tbl[c] = true
+	}
+	for c := byte('0'); c <= '9'; c++ {
+		tbl[c] = true
+	}
+	tbl['_'] = true
+	for i := 0; i < len(chars); i++ {
+		if chars[i] < utf8.RuneSelf {
+			tbl[chars[i]] = true
+		}
+	}
+	return tbl
+}
+
+func (w *wordList) addWord(word string) {
+	if idx, ok := w.index[word]; ok {
+		w.counts[idx]++
+		return
+	}
+	cloned := strings.Clone(word)
+	w.index[cloned] = len(w.words)
+	w.words = append(w.words, cloned)
+	w.counts = append(w.counts, 1)
+}
+
+func scanWordsText(w *wordList, text, chars string, tbl *[256]bool) {
+	n := len(text)
+	for i := 0; i < n; {
+		b := text[i]
+		if b < utf8.RuneSelf {
+			if !tbl[b] {
+				i++
+				continue
+			}
+			j := i + 1
+			for j < n {
+				c := text[j]
+				if c < utf8.RuneSelf {
+					if !tbl[c] {
+						break
+					}
+					j++
+				} else {
+					r, rw := utf8.DecodeRuneInString(text[j:])
+					if !isWordRune(r, chars) {
+						break
+					}
+					j += rw
+				}
+			}
+			// A word of one character completes nothing, and numbers, which
+			// typing would otherwise complete, take Enter from a new line.
+			if j > i+1 && (b < '0' || b > '9') {
+				w.addWord(text[i:j])
+			}
+			i = j
+			continue
+		}
+		r, rw := utf8.DecodeRuneInString(text[i:])
+		if !isWordRune(r, chars) {
+			i += rw
+			continue
+		}
+		j := i + rw
+		for j < n {
+			c := text[j]
+			if c < utf8.RuneSelf {
+				if !tbl[c] {
+					break
+				}
+				j++
+			} else {
+				r2, rw2 := utf8.DecodeRuneInString(text[j:])
+				if !isWordRune(r2, chars) {
+					break
+				}
+				j += rw2
+			}
+		}
+		if j > i+rw && !unicode.IsDigit(r) {
+			w.addWord(text[i:j])
+		}
+		i = j
+	}
+}
+
+func scanWordsRange(w *wordList, s editor.Snapshot, start, end int, chars string, tbl *[256]bool) {
+	var carry []byte
+	s.Chunks(start, end, func(chunk string) bool {
+		if len(carry) > 0 {
+			// Finish any word that started at the end of a previous chunk.
+			j := 0
+			for j < len(chunk) {
+				c := chunk[j]
+				if c < utf8.RuneSelf {
+					if !tbl[c] {
+						break
+					}
+					j++
+				} else {
+					r, rw := utf8.DecodeRuneInString(chunk[j:])
+					if !isWordRune(r, chars) {
+						break
+					}
+					j += rw
+				}
+			}
+			carry = append(carry, chunk[:j]...)
+			if j == len(chunk) {
+				return true
+			}
+			scanWordsText(w, string(carry), chars, tbl)
+			carry = carry[:0]
+			chunk = chunk[j:]
+		}
+		if len(chunk) == 0 {
+			return true
+		}
+		// If the chunk ends mid-word, hold the tail until the next chunk or EOF.
+		cut := len(chunk)
+		for cut > 0 {
+			if chunk[cut-1] < utf8.RuneSelf {
+				if !tbl[chunk[cut-1]] {
+					break
+				}
+				cut--
+			} else {
+				r, rw := utf8.DecodeLastRuneInString(chunk[:cut])
+				if !isWordRune(r, chars) {
+					break
+				}
+				cut -= rw
+			}
+		}
+		if cut > 0 {
+			scanWordsText(w, chunk[:cut], chars, tbl)
+		}
+		if cut < len(chunk) {
+			carry = append(carry[:0], chunk[cut:]...)
+		}
+		return true
+	})
+	if len(carry) > 0 {
+		scanWordsText(w, string(carry), chars, tbl)
+	}
+}
+
 func scanWords(s editor.Snapshot, chars string) *wordList {
 	w := &wordList{version: s.Version(), chars: chars, index: make(map[string]int)}
 	if s.Len() > completeSizeLimit {
 		return w
 	}
-	text := s.String()
-	for i := 0; i < len(text); {
-		r, n := utf8.DecodeRuneInString(text[i:])
-		if !isWordRune(r, chars) {
-			i += n
-			continue
-		}
-		e := wordEnd(text, i, chars)
-		// A word of one character completes nothing, and numbers, which
-		// typing would otherwise complete, take Enter from a new line.
-		if e > i+n && !unicode.IsDigit(r) {
-			word := text[i:e]
-			if idx, ok := w.index[word]; ok {
-				w.counts[idx]++
-			} else {
-				word = strings.Clone(word)
-				w.index[word] = len(w.words)
-				w.words = append(w.words, word)
-				w.counts = append(w.counts, 1)
-			}
-		}
-		i = e
-	}
+	tbl := makeASCIIWordTable(chars)
+	scanWordsRange(w, s, 0, s.Len(), chars, &tbl)
 	return w
 }
 
@@ -152,17 +283,26 @@ func matchesPrefix(prefix, s string) bool {
 	if prefix == "" {
 		return true
 	}
-	if isASCII(prefix) && isASCII(s) {
-		pi := 0
-		for i := 0; i < len(s); i++ {
-			if lower(s[i]) == lower(prefix[pi]) {
-				pi++
-				if pi == len(prefix) {
-					return true
-				}
+	pi := 0
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		p := prefix[pi]
+		if c >= utf8.RuneSelf || p >= utf8.RuneSelf {
+			return matchesPrefixUnicode(prefix[pi:], s[i:])
+		}
+		if lower(c) == lower(p) {
+			pi++
+			if pi == len(prefix) {
+				return true
 			}
 		}
-		return false
+	}
+	return false
+}
+
+func matchesPrefixUnicode(prefix, s string) bool {
+	if prefix == "" {
+		return true
 	}
 	pi := 0
 	pr, pn := utf8.DecodeRuneInString(prefix)
@@ -209,8 +349,9 @@ func (a *app) complete(d *doc, r editor.CompletionRequest) {
 	if r.Prefix == "" {
 		items = make([]editor.Completion, 0, len(own.words)+len(others.words))
 	}
-	for _, w := range own.words {
-		if !own.has(w, exclude) {
+	for i, w := range own.words {
+		c := own.counts[i]
+		if c <= 0 || (exclude != "" && w == exclude && c <= 1) {
 			continue
 		}
 		if r.Prefix == "" || matchesPrefix(r.Prefix, w) {
@@ -218,12 +359,13 @@ func (a *app) complete(d *doc, r editor.CompletionRequest) {
 		}
 	}
 	for _, w := range others.words {
+		if r.Prefix != "" && !matchesPrefix(r.Prefix, w) {
+			continue
+		}
 		if own.has(w, exclude) {
 			continue
 		}
-		if r.Prefix == "" || matchesPrefix(r.Prefix, w) {
-			items = append(items, editor.Completion{Label: w})
-		}
+		items = append(items, editor.Completion{Label: w})
 	}
 	d.st.ShowCompletions(r.Offset-len(r.Prefix), items)
 }
@@ -281,17 +423,141 @@ func (c *lexCache) stateAt(snap editor.Snapshot, l *editor.Language, line int) u
 		c.snap = snap
 		c.states = append(c.states[:0], 0)
 	} else if c.snap.Version() != snap.Version() {
-		limit := snap.LineStart(min(line, len(c.states)-1))
-		valid := snap.LineOf(commonPrefix(c.snap, snap, limit)) + 1
-		if valid < len(c.states) {
-			c.states = c.states[:valid]
-		}
+		oldSnap := c.snap
+		oldStates := c.states
+		limit := snap.LineStart(min(line, len(oldStates)-1))
+		cp := commonPrefix(oldSnap, snap, limit)
+		valid := snap.LineOf(cp) + 1
 		c.snap = snap
+		if valid < len(oldStates) {
+			if line-(valid-1) <= 64 {
+				c.states = oldStates[:valid]
+			} else {
+				cs := commonSuffix(oldSnap, snap, cp)
+				lineDelta := snap.LineCount() - oldSnap.LineCount()
+				newEditEnd := snap.Len() - cs
+				suffixLine := snap.LineOf(newEditEnd) + 1
+				// Preserve the old tail shifted by lineDelta so we can stop as soon as
+				// lexer state converges back to the previously cached state.
+				if suffixLine <= line && suffixLine-lineDelta < len(oldStates) {
+					oldTailStart := max(suffixLine-lineDelta, 0)
+					oldTailLen := len(oldStates) - oldTailStart
+					newTotal := suffixLine + oldTailLen
+					if newTotal > len(oldStates) {
+						oldStates = slices.Grow(oldStates, newTotal-len(oldStates))[:newTotal]
+					}
+					copy(oldStates[suffixLine:newTotal], oldStates[oldTailStart:oldTailStart+oldTailLen])
+					oldStates = oldStates[:newTotal]
+					c.states = oldStates
+					from := valid - 1
+					state := c.states[from]
+					converged := false
+					var toks []editor.Token
+					for i := from; i < line; {
+						step := 256
+						if i < suffixLine+4 {
+							step = min(256, max(suffixLine-i+2, 2))
+						}
+						end := min(i+step, line)
+						text := snap.Slice(snap.LineStart(i), snap.LineStart(end))
+						for ; i < end; i++ {
+							nl := strings.IndexByte(text, '\n')
+							var ln string
+							if nl >= 0 {
+								ln, text = text[:nl], text[nl+1:]
+							} else {
+								ln, text = text, ""
+							}
+							if len(ln) <= maxTokenizeLine {
+								toks, state = l.Tokenizer.Tokenize(ln, state, toks[:0])
+							}
+							nextLine := i + 1
+							if nextLine >= suffixLine && nextLine < len(c.states) && c.states[nextLine] == state {
+								converged = true
+								break
+							}
+							if nextLine < len(c.states) {
+								c.states[nextLine] = state
+							} else {
+								c.states = append(c.states, state)
+							}
+						}
+						if converged {
+							break
+						}
+					}
+					if !converged && len(c.states) > line+1 {
+						c.states = c.states[:line+1]
+					}
+					if line < len(c.states) {
+						return c.states[line]
+					}
+				} else {
+					c.states = oldStates[:valid]
+				}
+			}
+		}
 	}
 	if from := len(c.states) - 1; from < line {
 		c.states, _ = propagateLineStates(c.states, snap, l.Tokenizer, from, line, true)
 	}
 	return c.states[line]
+}
+
+// commonSuffix returns the length in bytes of the longest identical suffix of
+// a and b that does not overlap the common prefix cp.
+func commonSuffix(a, b editor.Snapshot, cp int) int {
+	la, lb := a.Len(), b.Len()
+	maxLen := min(la-cp, lb-cp)
+	if maxLen <= 0 {
+		return 0
+	}
+	// Check chunks from the end in doubling blocks using zero-alloc Chunks comparison.
+	matched := 0
+	step := 4096
+	for matched < maxLen {
+		n := min(step, maxLen-matched)
+		aStart, aEnd := la-matched-n, la-matched
+		bStart := lb - matched - n
+		if sameSnapshotSlice(a, aStart, aEnd, b, bStart) {
+			matched += n
+			if step < 1<<20 {
+				step *= 2
+			}
+			continue
+		}
+		// Narrow down to the exact byte inside this block.
+		lo, hi := 0, n
+		for lo < hi {
+			mid := (lo + hi + 1) / 2
+			if sameSnapshotSlice(a, aEnd-mid, aEnd, b, lb-matched-mid) {
+				lo = mid
+			} else {
+				hi = mid - 1
+			}
+		}
+		matched += lo
+		break
+	}
+	return matched
+}
+
+func sameSnapshotSlice(a editor.Snapshot, aStart, aEnd int, b editor.Snapshot, bStart int) bool {
+	same := true
+	bOff := bStart
+	a.Chunks(aStart, aEnd, func(s string) bool {
+		b.Chunks(bOff, bOff+len(s), func(t string) bool {
+			if s[:len(t)] != t {
+				same = false
+				return false
+			}
+			bOff += len(t)
+			s = s[len(t):]
+			return true
+		})
+		return same
+	})
+	return same
 }
 
 func commonPrefix(a, b editor.Snapshot, limit int) int {

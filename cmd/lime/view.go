@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"path/filepath"
+	"slices"
 	"time"
 	"unicode/utf8"
 
@@ -685,11 +686,22 @@ func (a *app) statusBar(c *ui.Context) {
 			left = locales.StatusSelections(n)
 		} else {
 			pos := st.CursorPos()
-			line := st.Buffer.Line(pos.Line)
-			col := utf8.RuneCountInString(line[:min(pos.Col, len(line))]) + 1
+			ver := st.Buffer.Version()
 			loc := i18n.Locale()
-			if a.posText == "" || a.posLine != pos.Line+1 || a.posCol != col || a.posLocale != loc {
-				a.posLine, a.posCol, a.posLocale = pos.Line+1, col, loc
+			if a.posText == "" || a.posDoc != d || a.posVer != ver || a.posLine != pos.Line+1 || a.posByteCol != pos.Col {
+				snap := st.Buffer.Snapshot()
+				start := snap.LineStart(pos.Line)
+				end := min(start+pos.Col, snap.Len())
+				col := 1
+				snap.Chunks(start, end, func(chunk string) bool {
+					col += utf8.RuneCountInString(chunk)
+					return true
+				})
+				a.posDoc, a.posVer, a.posLine, a.posByteCol = d, ver, pos.Line+1, pos.Col
+				a.posCol, a.posLocale = col, loc
+				a.posText = locales.StatusPosition(a.posLine, a.posCol)
+			} else if a.posLocale != loc {
+				a.posLocale = loc
 				a.posText = locales.StatusPosition(a.posLine, a.posCol)
 			}
 			left = a.posText
@@ -844,27 +856,24 @@ func selectionCounts(st *editor.State, sels []editor.Selection) (chars, lines in
 }
 
 func (d *doc) selectionStatus(st *editor.State, sels []editor.Selection) string {
-	if len(sels) == 1 {
-		s := sels[0]
-		if s.Anchor == s.Head {
-			d.selStatValid = false
-			return ""
-		}
-		ver := st.Buffer.Version()
-		loc := i18n.Locale()
-		if !d.selStatValid || d.selStatVer != ver || d.selStatAnchor != s.Anchor || d.selStatHead != s.Head {
-			d.selStatVer, d.selStatAnchor, d.selStatHead, d.selStatValid = ver, s.Anchor, s.Head, true
-			d.selStatChars, d.selStatLines = selectionCounts(st, sels)
-			d.selStatLocale = loc
-			d.selStatText = formatSelectionStatus(d.selStatChars, d.selStatLines)
-		} else if d.selStatLocale != loc {
-			d.selStatLocale = loc
-			d.selStatText = formatSelectionStatus(d.selStatChars, d.selStatLines)
-		}
-		return d.selStatText
+	if len(sels) == 0 || (len(sels) == 1 && sels[0].Anchor == sels[0].Head) {
+		d.selStatValid = false
+		return ""
 	}
-	d.selStatValid = false
-	return selectionStatus(st, sels)
+	ver := st.Buffer.Version()
+	loc := i18n.Locale()
+	if !d.selStatValid || d.selStatVer != ver || !slices.Equal(d.selStatSels, sels) {
+		d.selStatVer = ver
+		d.selStatSels = append(d.selStatSels[:0], sels...)
+		d.selStatValid = true
+		d.selStatChars, d.selStatLines = selectionCounts(st, sels)
+		d.selStatLocale = loc
+		d.selStatText = formatSelectionStatus(d.selStatChars, d.selStatLines)
+	} else if d.selStatLocale != loc {
+		d.selStatLocale = loc
+		d.selStatText = formatSelectionStatus(d.selStatChars, d.selStatLines)
+	}
+	return d.selStatText
 }
 
 func selectionStatus(st *editor.State, sels []editor.Selection) string {

@@ -4,6 +4,7 @@ import (
 	"math"
 	"math/rand/v2"
 	"slices"
+	"sort"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -23,11 +24,38 @@ func caretRects(st *editor.State, box ui.Rect) []ui.Rect {
 	if st.Buffer == nil {
 		return nil
 	}
+	sels := st.Selections()
+	if len(sels) == 0 {
+		return nil
+	}
 	left := box.X + st.TextX() - 1
 	first, last := st.VisibleLines()
+	snap := st.Buffer.Snapshot()
+	lines := snap.LineCount()
+	if first >= lines {
+		return nil
+	}
+	if last >= lines {
+		last = lines - 1
+	}
+	firstOff := snap.LineStart(first)
+	lastOff := snap.Len() + 1
+	if last+1 < lines {
+		lastOff = snap.LineStart(last + 1)
+	}
+	startIdx := 0
+	if len(sels) > 8 {
+		startIdx = sort.Search(len(sels), func(i int) bool {
+			return max(sels[i].Anchor, sels[i].Head) >= firstOff
+		})
+	}
 	var out []ui.Rect
-	for _, s := range st.Selections() {
-		if l := st.Buffer.Pos(s.Head).Line; l < first || l > last {
+	for i := startIdx; i < len(sels); i++ {
+		s := sels[i]
+		if min(s.Anchor, s.Head) >= lastOff {
+			break
+		}
+		if s.Head < firstOff || s.Head >= lastOff {
 			continue
 		}
 		cr, ok := st.Rect(s.Head)
@@ -131,8 +159,9 @@ func (fx *caretFx) spark(p *ui.Painter, st *editor.State, box ui.Rect, c ui.Colo
 	fx.sparks = live
 	// New sparks start where the carets are: after a pause, dt is the
 	// pause's, not theirs.
-	moved := !slices.Equal(relative(rs, o), fx.seen)
-	fx.seen = relative(rs, o)
+	rel := relative(rs, o)
+	moved := !slices.Equal(rel, fx.seen)
+	fx.seen = rel
 	if moved && !fx.last.IsZero() {
 		for _, r := range rs {
 			for range 5 {

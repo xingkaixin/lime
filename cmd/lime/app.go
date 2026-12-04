@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"crypto/rand"
 	"io"
-	"iter"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -15,6 +14,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/i18n"
@@ -42,6 +43,7 @@ type doc struct {
 	// text with saved once a version.
 	checked  uint64
 	modified bool
+	diffAt   int
 	tabSize  int
 	indent   editor.IndentStyle
 	// savedEnding is the line ending on disk, which the buffer changes
@@ -69,8 +71,7 @@ type doc struct {
 	prompting bool
 
 	selStatVer    uint64
-	selStatAnchor int
-	selStatHead   int
+	selStatSels   []editor.Selection
 	selStatChars  int
 	selStatLines  int
 	selStatLocale string
@@ -149,36 +150,66 @@ func (d *doc) dirty() bool {
 		return false
 	}
 	if s.Version() != d.checked {
-		d.checked, d.modified = s.Version(), !sameText(s, d.saved)
+		same, at := sameTextDiff(s, d.saved, d.diffAt)
+		d.checked, d.modified, d.diffAt = s.Version(), !same, at
 	}
 	return d.modified
 }
 
 // sameText compares a and b a chunk at a time, without copying them.
 func sameText(a, b editor.Snapshot) bool {
-	if a.Len() != b.Len() {
-		return false
+	same, _ := sameTextDiff(a, b, 0)
+	return same
+}
+
+// sameTextDiff compares a and b a chunk at a time, probing hint first in O(log N)
+// and returning the byte offset of the first detected mismatch.
+func sameTextDiff(a, b editor.Snapshot, hint int) (bool, int) {
+	n := a.Len()
+	if n != b.Len() {
+		return false, 0
 	}
-	next, stop := iter.Pull(func(yield func(string) bool) { b.Chunks(0, b.Len(), yield) })
-	defer stop()
-	same, rest := true, ""
-	a.Chunks(0, a.Len(), func(s string) bool {
-		for len(s) > 0 {
-			for rest == "" {
-				var ok bool
-				if rest, ok = next(); !ok {
-					same = false
-					return false
-				}
+	if hint > 0 && hint < n {
+		end := min(hint+64, n)
+		if !sameRange(a, b, hint, end) {
+			return false, hint
+		}
+	}
+	same, off := true, 0
+	a.Chunks(0, n, func(s string) bool {
+		b.Chunks(off, off+len(s), func(t string) bool {
+			if s[:len(t)] == t {
+				off += len(t)
+				s = s[len(t):]
+				return true
 			}
-			n := min(len(s), len(rest))
-			if s[:n] != rest[:n] {
+			for i := 0; i < len(t) && s[i] == t[i]; i++ {
+				off++
+			}
+			same = false
+			return false
+		})
+		return same
+	})
+	if same {
+		return true, 0
+	}
+	return false, off
+}
+
+func sameRange(a, b editor.Snapshot, start, end int) bool {
+	same, off := true, start
+	a.Chunks(start, end, func(s string) bool {
+		b.Chunks(off, off+len(s), func(t string) bool {
+			if s[:len(t)] != t {
 				same = false
 				return false
 			}
-			s, rest = s[n:], rest[n:]
-		}
-		return true
+			off += len(t)
+			s = s[len(t):]
+			return true
+		})
+		return same
 	})
 	return same
 }
@@ -419,10 +450,13 @@ type app struct {
 	titleName  string
 	titleDirty bool
 
-	posLine   int
-	posCol    int
-	posLocale string
-	posText   string
+	posDoc     *doc
+	posVer     uint64
+	posLine    int
+	posByteCol int
+	posCol     int
+	posLocale  string
+	posText    string
 }
 
 type boundShortcut struct {
@@ -809,7 +843,67 @@ func (a *app) add(path, text string) *doc {
 	return a.addDoc(newDoc(path, text))
 }
 
+// foldBucketKey maps s to a canonical bucket key whose equality matches
+// strings.EqualFold (including Unicode fold classes like Σ/σ/ς, k/K/K, s/S/ſ).
+func foldBucketKey(s string) string {
+	var buf [128]byte
+	allASCII := true
+	hasLower := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= utf8.RuneSelf {
+			allASCII = false
+			break
+		}
+		if c >= 'a' && c <= 'z' {
+			hasLower = true
+		}
+	}
+	if allASCII {
+		if !hasLower {
+			return s
+		}
+		if len(s) <= len(buf) {
+			for i := 0; i < len(s); i++ {
+				c := s[i]
+				if c >= 'a' && c <= 'z' {
+					c -= 'a' - 'A'
+				}
+				buf[i] = c
+			}
+			return string(buf[:len(s)])
+		}
+		b := make([]byte, len(s))
+		for i := 0; i < len(s); i++ {
+			c := s[i]
+			if c >= 'a' && c <= 'z' {
+				c -= 'a' - 'A'
+			}
+			b[i] = c
+		}
+		return string(b)
+	}
+	var sb strings.Builder
+	sb.Grow(len(s))
+	for _, r := range s {
+		minR := r
+		for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
+			if f < minR {
+				minR = f
+			}
+		}
+		sb.WriteRune(minR)
+	}
+	return sb.String()
+}
+
 func (a *app) addDoc(d *doc) *doc {
+	a.addDocNoWatch(d)
+	a.l.syncDocWatches()
+	return d
+}
+
+func (a *app) addDocNoWatch(d *doc) *doc {
 	g := a.group()
 	// An empty untitled tab that was never touched gives way to the file.
 	if cur := g.current(); d.path != "" && cur != nil && cur.kind == textDoc && cur.path == "" && cur.st.Buffer.Len() == 0 && !cur.dirty() {
@@ -821,7 +915,6 @@ func (a *app) addDoc(d *doc) *doc {
 		g.docs = append(g.docs, d)
 	}
 	a.show(d)
-	a.l.syncDocWatches()
 	return d
 }
 
@@ -830,6 +923,7 @@ func (a *app) newFile() { a.add("", "") }
 func (a *app) open(paths []string) {
 	type prepared struct {
 		path  string
+		canon string
 		isDir bool
 		exist *doc
 		kind  docKind
@@ -838,7 +932,50 @@ func (a *app) open(paths []string) {
 		disk  stamp
 		err   error
 	}
+	type canonDoc struct {
+		canon string
+		d     *doc
+	}
 	items := make([]prepared, len(paths))
+	var openExact map[string]*doc
+	var openFold map[string][]canonDoc
+	if len(paths) > 1 {
+		for _, g := range a.groups {
+			for _, d := range g.docs {
+				if d.path == "" {
+					continue
+				}
+				if openExact == nil {
+					openExact = make(map[string]*doc)
+					openFold = make(map[string][]canonDoc)
+				}
+				if _, exists := openExact[d.path]; !exists {
+					openExact[d.path] = d
+				}
+				ck := openedPathKey(d.path)
+				fk := foldBucketKey(ck)
+				openFold[fk] = append(openFold[fk], canonDoc{ck, d})
+			}
+		}
+	}
+	findOpen := func(p string) (*doc, string) {
+		if openExact == nil {
+			if len(paths) > 1 {
+				return nil, ""
+			}
+			return a.docAt(p), ""
+		}
+		if d := openExact[p]; d != nil {
+			return d, ""
+		}
+		keyP := openedPathKey(p)
+		for _, e := range openFold[foldBucketKey(keyP)] {
+			if sameOpenedKeys(e.canon, keyP) {
+				return e.d, keyP
+			}
+		}
+		return nil, keyP
+	}
 	var toRead []int
 	for i, p := range paths {
 		p, _ = filepath.Abs(p)
@@ -851,9 +988,11 @@ func (a *app) open(paths []string) {
 		if err == nil {
 			items[i].disk = stamp{fi.ModTime(), fi.Size()}
 		}
-		if d := a.docAt(p); d != nil {
+		if d, ck := findOpen(p); d != nil {
 			items[i].exist = d
 			continue
+		} else {
+			items[i].canon = ck
 		}
 		toRead = append(toRead, i)
 	}
@@ -886,10 +1025,11 @@ func (a *app) open(paths []string) {
 	var files, folders []string
 	var added []*doc
 	seen := make(map[string]*doc, len(items))
-	var seenCanon map[string]*doc
+	var seenCanon map[string][]canonDoc
 	if len(items) > 1 {
-		seenCanon = make(map[string]*doc, len(items))
+		seenCanon = make(map[string][]canonDoc, len(items))
 	}
+	watchesDirty := false
 	for _, it := range items {
 		if it.isDir {
 			a.addFolder(it.path)
@@ -904,17 +1044,17 @@ func (a *app) open(paths []string) {
 			a.show(d)
 			continue
 		}
-		var keyP string
+		var keyP, foldKey string
 		if seenCanon != nil {
-			keyP = openedPathKey(it.path)
-			if d := seenCanon[keyP]; d != nil {
-				a.show(d)
-				continue
+			keyP = it.canon
+			if keyP == "" {
+				keyP = openedPathKey(it.path)
 			}
+			foldKey = foldBucketKey(keyP)
 			var match *doc
-			for k, d := range seenCanon {
-				if sameOpenedKeys(k, keyP) {
-					match = d
+			for _, e := range seenCanon[foldKey] {
+				if sameOpenedKeys(e.canon, keyP) {
+					match = e.d
 					break
 				}
 			}
@@ -930,25 +1070,31 @@ func (a *app) open(paths []string) {
 		if it.kind != textDoc {
 			d := newDocWithStamp(it.path, "", it.disk)
 			d.kind = it.kind
-			a.addDoc(d)
+			a.addDocNoWatch(d)
+			watchesDirty = true
 			seen[it.path] = d
 			if seenCanon != nil {
-				seenCanon[keyP] = d
+				seenCanon[foldKey] = append(seenCanon[foldKey], canonDoc{keyP, d})
 			}
 			files = append(files, it.path)
 			continue
 		}
-		d := a.addDoc(newDocWithStamp(it.path, it.text, it.disk))
+		d := newDocWithStamp(it.path, it.text, it.disk)
+		a.addDocNoWatch(d)
+		watchesDirty = true
 		d.enc = it.enc
 		if a.set.DetectIndentation {
 			d.guessIndent()
 		}
 		seen[it.path] = d
 		if seenCanon != nil {
-			seenCanon[keyP] = d
+			seenCanon[foldKey] = append(seenCanon[foldKey], canonDoc{keyP, d})
 		}
 		added = append(added, d)
 		files = append(files, it.path)
+	}
+	if watchesDirty {
+		a.l.syncDocWatches()
 	}
 	// A window not made yet reads them as it comes to the front, rather
 	// than hold up the launch.
