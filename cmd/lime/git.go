@@ -92,8 +92,10 @@ func (a *app) readGit() {
 		return
 	}
 	refresh := func() {
-		if a.side == gitPanel {
+		if a.side == gitPanel && a.gitTab == historyTab {
 			a.readHistory()
+		} else {
+			a.hist.stale = true
 		}
 		a.readWorktree()
 	}

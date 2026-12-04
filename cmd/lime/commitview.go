@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"fmt"
 	"io"
 	"math"
@@ -229,18 +228,22 @@ func readCommit(root, hash, fallback string) (string, []*commitFile) {
 		if ch.oldPath != "" {
 			old = ch.oldPath
 		}
-		specs = append(specs, oldRev+":"+old, newRev+":"+ch.path)
+		if hash == unstagedChanges {
+			specs = append(specs, oldRev+":"+old)
+		} else {
+			specs = append(specs, oldRev+":"+old, newRev+":"+ch.path)
+		}
 	}
 	texts := catFiles(root, specs)
 	for _, f := range files {
 		if _, ok := byPath[f.path]; !ok || f.binary || oversized[f.path] {
 			continue
 		}
-		oldText, newText := texts[0], texts[1]
-		texts = texts[2:]
+		var oldText, newText string
 		// The work tree's text is on disk, not in git.
 		if hash == unstagedChanges {
-			newText = ""
+			oldText = texts[0]
+			texts = texts[1:]
 			if f.status != 'D' {
 				raw, oversized := readBoundedText(filepath.Join(root, filepath.FromSlash(f.path)), largeFile)
 				if oversized {
@@ -250,6 +253,8 @@ func readCommit(root, hash, fallback string) (string, []*commitFile) {
 				newText, _ = openText(raw, fallback)
 			}
 		} else {
+			oldText, newText = texts[0], texts[1]
+			texts = texts[2:]
 			newText, _ = openText(newText, fallback)
 		}
 		oldText, _ = openText(oldText, fallback)
@@ -366,8 +371,10 @@ func splitText(text, name string) fileText {
 	if lines[len(lines)-1] == "" {
 		lines = lines[:len(lines)-1]
 	}
-	for i, l := range lines {
-		lines[i] = strings.TrimSuffix(l, "\r")
+	if strings.IndexByte(text, '\r') >= 0 {
+		for i, l := range lines {
+			lines[i] = strings.TrimSuffix(l, "\r")
+		}
 	}
 	t := fileText{lines: lines}
 	lang := editor.LanguageFor(name)
@@ -486,6 +493,9 @@ type object struct{ id, text string }
 
 func catObjects(dir string, specs []string) []object {
 	objs := make([]object, len(specs))
+	if len(specs) == 0 {
+		return objs
+	}
 	var in strings.Builder
 	for _, s := range specs {
 		in.WriteString(s)
@@ -495,25 +505,33 @@ func catObjects(dir string, specs []string) []object {
 	if err != nil {
 		return objs
 	}
-	b := []byte(out)
 	for i := range specs {
-		nl := bytes.IndexByte(b, '\n')
+		nl := strings.IndexByte(out, '\n')
 		if nl < 0 {
 			break
 		}
-		line := string(b[:nl])
-		b = b[nl+1:]
+		line := out[:nl]
+		out = out[nl+1:]
 		// The name of a missing object may hold spaces, as a path does.
-		head := strings.Fields(line)
-		if strings.HasSuffix(line, " missing") || len(head) != 3 {
+		if strings.HasSuffix(line, " missing") {
 			continue
 		}
-		size, err := strconv.Atoi(head[2])
-		if err != nil || size > len(b) {
+		sp1 := strings.IndexByte(line, ' ')
+		if sp1 < 0 {
+			continue
+		}
+		id := line[:sp1]
+		rest := line[sp1+1:]
+		sp2 := strings.IndexByte(rest, ' ')
+		if sp2 < 0 || strings.IndexByte(rest[sp2+1:], ' ') >= 0 {
+			continue
+		}
+		size, err := strconv.Atoi(rest[sp2+1:])
+		if err != nil || size < 0 || size > len(out) {
 			break
 		}
-		objs[i] = object{head[0], string(b[:size])}
-		b = b[min(size+1, len(b)):]
+		objs[i] = object{strings.Clone(id), strings.Clone(out[:size])}
+		out = out[min(size+1, len(out)):]
 	}
 	return objs
 }

@@ -102,11 +102,14 @@ func readStatus(root string) [3][]change {
 // statusField is field n of a line of git status, from 0: the last, a
 // path, may hold spaces.
 func statusField(line string, n int) string {
-	f := strings.SplitN(line, " ", n+1)
-	if len(f) <= n {
-		return ""
+	for range n {
+		i := strings.IndexByte(line, ' ')
+		if i < 0 {
+			return ""
+		}
+		line = line[i+1:]
 	}
-	return f[n]
+	return line
 }
 
 // statusKind is the letter the tab shows: a copy shows as a rename, and
@@ -182,20 +185,73 @@ func (w *changes) layRows(tree bool) {
 			order[i] = i
 		}
 		slices.SortFunc(order, func(i, j int) int { return treeCompare(files[i].path, files[j].path) })
-		var last []string
+		lastDir := ""
+		closedPrefix := ""
 		for _, i := range order {
-			dirs := strings.Split(files[i].path, "/")
-			dirs = dirs[:len(dirs)-1]
-			same := 0
-			for same < len(dirs) && same < len(last) && dirs[same] == last[same] {
-				same++
+			p := files[i].path
+			if closedPrefix != "" {
+				if strings.HasPrefix(p, closedPrefix) {
+					continue
+				}
+				closedPrefix = ""
 			}
-			for d := same; d < len(dirs); d++ {
-				dir := strings.Join(dirs[:d+1], "/")
-				w.addRow(changeRow{key: changeKey{sec, dir + "/"}, dir: dir, depth: d})
+			lastSlash := strings.LastIndexByte(p, '/')
+			dir := ""
+			if lastSlash >= 0 {
+				dir = p[:lastSlash]
 			}
-			last = dirs
-			w.addRow(changeRow{key: changeKey{sec, files[i].path}, file: &files[i], depth: len(dirs)})
+			// Find the end of the shared directory prefix between dir and lastDir.
+			commonEnd := 0
+			depth := 0
+			if dir != "" && lastDir != "" {
+				n := min(len(dir), len(lastDir))
+				k := 0
+				for k < n && dir[k] == lastDir[k] {
+					if dir[k] == '/' {
+						commonEnd = k + 1
+						depth++
+					}
+					k++
+				}
+				if k == len(dir) && (k == len(lastDir) || lastDir[k] == '/') {
+					commonEnd = len(dir)
+					depth++
+				} else if k == len(lastDir) && dir[k] == '/' {
+					commonEnd = len(lastDir) + 1
+					depth++
+				}
+			}
+			// Emit directory rows for segments in dir after commonEnd.
+			if dir != "" && commonEnd < len(dir) {
+				pos := commonEnd
+				for {
+					next := strings.IndexByte(dir[pos:], '/')
+					var end int
+					if next < 0 {
+						end = len(dir)
+					} else {
+						end = pos + next
+					}
+					sub := dir[:end]
+					key := changeKey{sec, p[:end+1]}
+					w.rows = append(w.rows, changeRow{key: key, dir: sub, depth: depth})
+					depth++
+					if w.closed[key] {
+						closedPrefix = p[:end+1]
+						lastDir = sub
+						break
+					}
+					if next < 0 {
+						break
+					}
+					pos = end + 1
+				}
+				if closedPrefix != "" {
+					continue
+				}
+			}
+			lastDir = dir
+			w.rows = append(w.rows, changeRow{key: changeKey{sec, p}, file: &files[i], depth: depth})
 		}
 	}
 	if w.dataGen == 0 {
@@ -204,40 +260,46 @@ func (w *changes) layRows(tree bool) {
 	w.rowsGen, w.rowsTree = w.dataGen, tree
 }
 
-func (w *changes) addRow(r changeRow) {
-	p := r.dir
-	if r.file != nil {
-		p = r.file.path
-	}
-	for d := path.Dir(p); d != "."; d = path.Dir(d) {
-		if w.closed[changeKey{r.key.sec, d + "/"}] {
-			return
-		}
-	}
-	w.rows = append(w.rows, r)
-}
-
 func treeCompare(a, b string) int {
-	as, bs := strings.Split(a, "/"), strings.Split(b, "/")
-	for i := 0; i < len(as) && i < len(bs); i++ {
-		if as[i] == bs[i] {
+	for {
+		ia := strings.IndexByte(a, '/')
+		ib := strings.IndexByte(b, '/')
+		aDir, bDir := ia >= 0, ib >= 0
+		sa, sb := a, b
+		if aDir {
+			sa = a[:ia]
+		}
+		if bDir {
+			sb = b[:ib]
+		}
+		if sa == sb {
+			if !aDir && !bDir {
+				return 0
+			}
+			if !aDir {
+				return -1
+			}
+			if !bDir {
+				return 1
+			}
+			a, b = a[ia+1:], b[ib+1:]
 			continue
 		}
-		if aDir, bDir := i < len(as)-1, i < len(bs)-1; aDir != bDir {
+		if aDir != bDir {
 			if aDir {
 				return -1
 			}
 			return 1
 		}
-		return strings.Compare(as[i], bs[i])
+		return strings.Compare(sa, sb)
 	}
-	return len(as) - len(bs)
 }
 
 func (w *changes) under(sec section, dir string) []change {
+	prefix := dir + "/"
 	var files []change
 	for _, f := range w.files[sec] {
-		if strings.HasPrefix(f.path, dir+"/") {
+		if strings.HasPrefix(f.path, prefix) {
 			files = append(files, f)
 		}
 	}
@@ -689,7 +751,7 @@ func (a *app) commitBox(c *ui.Context) {
 	})
 }
 
-func (a *app) stageBox(c *ui.Context, sec section, files []change, all bool) {
+func (a *app) stageBox(c *ui.Context, sec section, files func() []change, all bool) {
 	on := sec == staged
 	var label string
 	switch {
@@ -702,7 +764,7 @@ func (a *app) stageBox(c *ui.Context, sec section, files []change, all bool) {
 	default:
 		label = locales.ChangesStage()
 	}
-	ui.Checkbox(c, &on, "").Shrink(0).Label(label).Tooltip(label).OnClick(func() { a.stageFiles(files, sec == staged) })
+	ui.Checkbox(c, &on, "").Shrink(0).Label(label).Tooltip(label).OnClick(func() { a.stageFiles(files(), sec == staged) })
 }
 
 func (a *app) changeRow(c *ui.Context, r changeRow, emphasized bool, added, deleted, modified ui.Color) {
@@ -715,7 +777,8 @@ func (a *app) changeRow(c *ui.Context, r changeRow, emphasized bool, added, dele
 			ui.Text(c, label).FontSize(uiFontSize(c, -2)).Bold().TextColor(ch.muted).SingleLine()
 			ui.Box(c).Grow(1)
 			if r.key.sec != conflicted {
-				a.stageBox(c, r.key.sec, a.changes.files[r.key.sec], true)
+				sec := r.key.sec
+				a.stageBox(c, sec, func() []change { return a.changes.files[sec] }, true)
 			}
 		})
 		return
@@ -731,12 +794,13 @@ func (a *app) changeRow(c *ui.Context, r changeRow, emphasized bool, added, dele
 		if emphasized {
 			ic.color = text
 		}
+		sec, dir := r.key.sec, r.dir
 		ui.Row(c).FillWidth().Height(rowH).Gap(treeGap).Padding(0, th.Space(3)).PaddingStart(indent).AlignItems(ui.Center).
 			Expanded(open).OnClick(func() { a.changes.toggle(r.key, !open) }).ContextMenu(a.changeMenu).Children(func() {
 			ic.view(c, treeIcon, ic.tint(muted))
-			ui.Text(c, path.Base(r.dir)).TextColor(text).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
+			ui.Text(c, path.Base(dir)).TextColor(text).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
 			ui.Box(c).Grow(1)
-			a.stageBox(c, r.key.sec, a.changes.under(r.key.sec, r.dir), false)
+			a.stageBox(c, sec, func() []change { return a.changes.under(sec, dir) }, false)
 		})
 		return
 	}
@@ -751,6 +815,7 @@ func (a *app) changeRow(c *ui.Context, r changeRow, emphasized bool, added, dele
 		tint = th.AccentText
 	}
 	p := r.file.path
+	file := *r.file
 	ui.Row(c).FillWidth().Height(rowH).Gap(treeGap).Padding(0, th.Space(3)).PaddingStart(indent).AlignItems(ui.Center).
 		ContextMenu(a.changeMenu).Children(func() {
 		ic := a.fileIcon(p)
@@ -766,6 +831,6 @@ func (a *app) changeRow(c *ui.Context, r changeRow, emphasized bool, added, dele
 		}
 		ui.Box(c).Grow(1)
 		ui.Text(c, string(r.file.status)).Font(a.codeFont()).FontSize(small).TextColor(tint).Shrink(0)
-		a.stageBox(c, r.key.sec, []change{*r.file}, false)
+		a.stageBox(c, r.key.sec, func() []change { return []change{file} }, false)
 	})
 }

@@ -133,10 +133,18 @@ type treeStatus struct {
 // many. It blocks, so call it off the main thread.
 func readTreeStatus(top string) treeStatus {
 	out, _ := runGit(top, "status", "--porcelain=v2", "-z", "--untracked-files=all", "--ignored=matching")
+	return parseTreeStatus(out)
+}
+
+func parseTreeStatus(out string) treeStatus {
 	s := treeStatus{marks: map[string]gitMark{}}
-	f := strings.Split(nfcString(out), "\x00")
-	for i := 0; i < len(f); i++ {
-		line := f[i]
+	for len(out) > 0 {
+		var line string
+		if z := strings.IndexByte(out, '\x00'); z >= 0 {
+			line, out = out[:z], out[z+1:]
+		} else {
+			line, out = out, ""
+		}
 		if len(line) < 3 {
 			continue
 		}
@@ -145,27 +153,33 @@ func readTreeStatus(top string) treeStatus {
 		switch line[0] {
 		case '!':
 			// It marks no folder it is in.
-			p = strings.TrimSuffix(line[2:], "/")
+			p = nfcString(strings.TrimSuffix(line[2:], "/"))
 			s.marks[p] = max(s.marks[p], gitIgnored)
 			continue
 		case '?':
-			p, m = line[2:], gitAdded
+			p, m = nfcString(line[2:]), gitAdded
 			// With all untracked files listed, a folder is a repository.
 			if strings.HasSuffix(p, "/") {
 				p = p[:len(p)-1]
 				s.repos = append(s.repos, p)
 			}
 		case 'u':
-			p, m = statusField(line, 10), gitConflict
+			p, m = nfcString(statusField(line, 10)), gitConflict
 		case '1', '2':
 			if len(line) < 9 {
 				continue
 			}
 			n := 8
 			if line[0] == '2' {
-				n, i = 9, i+1 // past the path it had
+				n = 9
+				// Skip past the original path entry that follows a rename/copy.
+				if z := strings.IndexByte(out, '\x00'); z >= 0 {
+					out = out[z+1:]
+				} else {
+					out = ""
+				}
 			}
-			p, m = statusField(line, n), max(changeMark(line[2]), changeMark(line[3]))
+			p, m = nfcString(statusField(line, n)), max(changeMark(line[2]), changeMark(line[3]))
 			// A submodule, S, whose tracked files changed, M, or that has
 			// untracked files, U.
 			if line[5] == 'S' && (line[7] == 'M' || line[8] == 'U') {

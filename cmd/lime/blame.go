@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -32,7 +33,8 @@ const uncommitted = "0000000000000000000000000000000000000000"
 
 type blamed struct {
 	commit
-	path string
+	path  string
+	label string
 }
 
 type blaming struct {
@@ -156,7 +158,7 @@ func blameFile(path string, saved editor.Snapshot, enc *fileEncoding) (string, [
 	var topErr error
 	var wg sync.WaitGroup
 	wg.Go(func() { top, topErr = runGit(dir, "rev-parse", "--show-toplevel") })
-	out, err := gitWith(dir, string(raw), "-c", "core.quotePath=false", "blame", "--porcelain", "--contents", "-", "--", name)
+	out, err := gitWith(dir, string(raw), "-c", "core.quotePath=false", "blame", "--incremental", "--contents", "-", "--", name)
 	wg.Wait()
 	if topErr != nil || err != nil {
 		return "", nil
@@ -168,20 +170,43 @@ func blameFile(path string, saved editor.Snapshot, enc *fileEncoding) (string, [
 	return filepath.Clean(strings.TrimSpace(top)), lines
 }
 
-// parseBlame reads the commit of each line from git blame --porcelain,
-// which tells a commit's author and summary at its first line alone.
+// parseBlame reads the commit of each line from git blame --incremental or
+// --porcelain, which tells a commit's author and summary at its first entry.
 func parseBlame(out string) []*blamed {
 	commits := map[string]*blamed{}
 	var lines []*blamed
 	var cur *blamed
-	for line := range strings.Lines(out) {
-		line = strings.TrimSuffix(line, "\n")
-		if strings.HasPrefix(line, "\t") {
+	for len(out) > 0 {
+		var line string
+		if nl := strings.IndexByte(out, '\n'); nl >= 0 {
+			line, out = out[:nl], out[nl+1:]
+		} else {
+			line, out = out, ""
+		}
+		if len(line) == 0 || line[0] == '\t' {
 			continue
 		}
-		key, val, _ := strings.Cut(line, " ")
-		if f := strings.Fields(line); len(f) >= 3 && isHash(key) {
-			final, err := strconv.Atoi(f[2])
+		sp := strings.IndexByte(line, ' ')
+		if sp < 0 {
+			continue
+		}
+		key, val := line[:sp], line[sp+1:]
+		if (len(key) == 40 || len(key) == 64) && isHash(key) {
+			// Format: <hash> <orig-line> <final-line> [<num-lines>]
+			sp1 := strings.IndexByte(val, ' ')
+			if sp1 < 0 {
+				continue
+			}
+			rest := val[sp1+1:]
+			finalStr := rest
+			count := 1
+			if sp2 := strings.IndexByte(rest, ' '); sp2 >= 0 {
+				finalStr = rest[:sp2]
+				if n, err := strconv.Atoi(rest[sp2+1:]); err == nil && n > 1 {
+					count = n
+				}
+			}
+			final, err := strconv.Atoi(finalStr)
 			if err != nil || final < 1 {
 				continue
 			}
@@ -190,10 +215,19 @@ func parseBlame(out string) []*blamed {
 				cur = &blamed{commit: commit{hash: key, short: key[:7]}}
 				commits[key] = cur
 			}
-			for len(lines) < final {
-				lines = append(lines, nil)
+			end := final - 1 + count
+			if end > len(lines) {
+				if end > cap(lines) {
+					grown := make([]*blamed, end, max(end, cap(lines)*2))
+					copy(grown, lines)
+					lines = grown
+				} else {
+					lines = lines[:end]
+				}
 			}
-			lines[final-1] = cur
+			for i := final - 1; i < end; i++ {
+				lines[i] = cur
+			}
 			continue
 		}
 		if cur == nil {
@@ -253,16 +287,18 @@ func (b *blaming) lineOf(d *doc, line int) *blamed {
 		return nil
 	}
 	s := line
-	for _, h := range b.hunks {
-		if line < h.NewStart {
-			break
+	if n := len(b.hunks); n > 0 {
+		// Find first hunk with NewStart > line.
+		idx := sort.Search(n, func(i int) bool { return b.hunks[i].NewStart > line })
+		if idx > 0 {
+			h := b.hunks[idx-1]
+			if line < h.NewEnd {
+				return nil
+			}
+			s = line - h.NewEnd + h.OldEnd
 		}
-		if line < h.NewEnd {
-			return nil
-		}
-		s = line - h.NewEnd + h.OldEnd
 	}
-	if s >= len(b.lines) {
+	if s < 0 || s >= len(b.lines) {
 		return nil
 	}
 	return b.lines[s]
@@ -335,11 +371,15 @@ func blameLabel(bl *blamed) string {
 	if bl.hash == uncommitted {
 		return locales.BlameNotCommitted()
 	}
+	if bl.label != "" {
+		return bl.label
+	}
 	author := []rune(bl.author)
 	if len(author) > blameAuthor {
 		author = append(author[:blameAuthor-1], '…')
 	}
-	return bl.short + " " + string(author) + strings.Repeat(" ", blameAuthor-len(author)) + " " + bl.when.Format("2006-01-02")
+	bl.label = bl.short + " " + string(author) + strings.Repeat(" ", blameAuthor-len(author)) + " " + bl.when.Format("2006-01-02")
+	return bl.label
 }
 
 // withBlame builds d's editor with view, after the column of its blame

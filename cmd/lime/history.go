@@ -32,6 +32,7 @@ type history struct {
 	root    string
 	file    string // relative to root, with slashes; "" for all the commits
 	github  bool   // a remote is on GitHub, which has its authors' avatars
+	stale   bool
 	commits []commit
 	paths   []string // file's path in each commit, as renames left it
 	list    ui.ListState
@@ -121,6 +122,7 @@ func (a *app) readHistory() {
 	if root == "" {
 		return
 	}
+	a.hist.stale = false
 	a.hist.gen++
 	gen, file := a.hist.gen, a.hist.file
 	a.background(func() func() {

@@ -2,6 +2,8 @@ package main
 
 import (
 	"path/filepath"
+	"runtime"
+	"strings"
 	"sync"
 
 	"github.com/egoist/mygo/ui/editor"
@@ -23,6 +25,8 @@ func (a *app) readBases(docs ...*doc) {
 	var ds []*doc
 	var paths []string
 	var gens []int
+	var bases []string
+	var encs []*fileEncoding
 	for _, d := range docs {
 		// What changes the texts in git may change the commits of lines.
 		if d.blame != nil {
@@ -30,70 +34,157 @@ func (a *app) readBases(docs ...*doc) {
 		}
 		d.baseGen++
 		if d.path != "" && d.saved.Len() <= largeFile {
-			ds, paths, gens = append(ds, d), append(paths, d.path), append(gens, d.baseGen)
+			ds = append(ds, d)
+			paths = append(paths, d.path)
+			gens = append(gens, d.baseGen)
+			bases = append(bases, d.base)
+			encs = append(encs, d.encoding())
 		}
 	}
 	if len(ds) == 0 {
 		return
 	}
 	rev := a.set.diffRev()
+	type decodedBase struct {
+		id        string
+		text      string
+		unchanged bool
+		decodeOK  bool
+	}
 	a.background(func() func() {
-		objs := gitTexts(paths, rev)
+		objs, unchanged := gitTexts(paths, rev, bases)
+		res := make([]decodedBase, len(ds))
+		for i, o := range objs {
+			if unchanged[i] {
+				res[i] = decodedBase{id: o.id, unchanged: true}
+				continue
+			}
+			if o.id == "" {
+				continue
+			}
+			text, ok := encs[i].decode(o.text)
+			if !ok {
+				res[i] = decodedBase{id: o.id, decodeOK: false}
+				continue
+			}
+			text, _ = splitLines(text)
+			res[i] = decodedBase{id: o.id, text: text, decodeOK: true}
+		}
 		return func() {
 			for i, d := range ds {
-				switch o := objs[i]; {
-				case d.path != paths[i] || d.baseGen != gens[i] || o.id == d.base:
-				case o.id == "":
+				r := res[i]
+				switch {
+				case d.path != paths[i] || d.baseGen != gens[i] || r.unchanged || r.id == d.base:
+				case r.id == "":
+					d.diffDisk()
+				case !r.decodeOK:
+					// Text the file's encoding can't read back would mark
+					// lines that may not have changed.
 					d.diffDisk()
 				default:
-					text, ok := d.encoding().decode(o.text)
-					if !ok {
-						// Text the file's encoding can't read back would mark
-						// lines that may not have changed.
-						d.diffDisk()
-						break
-					}
-					text, _ = splitLines(text)
-					d.setDiffBase(o.id, text)
+					d.setDiffBase(r.id, r.text)
 				}
 			}
 		}
 	})
 }
 
+func catObjectIDs(dir string, specs []string) []string {
+	ids := make([]string, len(specs))
+	if len(specs) == 0 {
+		return ids
+	}
+	var in strings.Builder
+	for _, s := range specs {
+		in.WriteString(s)
+		in.WriteByte('\n')
+	}
+	out, err := gitWith(dir, in.String(), "cat-file", "--batch-check=%(objectname)")
+	if err != nil {
+		return ids
+	}
+	for i := range specs {
+		nl := strings.IndexByte(out, '\n')
+		var line string
+		if nl >= 0 {
+			line, out = out[:nl], out[nl+1:]
+		} else {
+			line, out = out, ""
+		}
+		if line == "" || strings.HasSuffix(line, " missing") || strings.IndexByte(line, ' ') >= 0 {
+			continue
+		}
+		ids[i] = strings.Clone(line)
+	}
+	return ids
+}
+
 // gitTexts reads the files at paths as rev has them, with one git for
 // the files of a folder, which finds the repository of each. It blocks,
 // so call it off the main thread.
-func gitTexts(paths []string, rev string) []object {
+func gitTexts(paths []string, rev string, knownBases []string) ([]object, []bool) {
 	objs := make([]object, len(paths))
-	byDir := map[string][]int{}
-	files := make([]string, len(paths))
+	unchanged := make([]bool, len(paths))
+	type req struct {
+		idx  int
+		spec string
+	}
+	byDir := map[string][]req{}
 	for i, p := range paths {
 		// git keeps a link's target path, not the text the tab shows.
 		if r, err := filepath.EvalSymlinks(p); err == nil {
 			p = r
 		}
-		files[i] = p
 		dir := filepath.Dir(p)
-		byDir[dir] = append(byDir[dir], i)
+		byDir[dir] = append(byDir[dir], req{idx: i, spec: rev + ":./" + filepath.Base(p)})
 	}
 	var wg sync.WaitGroup
 	slots := make(chan struct{}, 8)
-	for dir, at := range byDir {
+	for dir, reqs := range byDir {
 		wg.Go(func() {
 			slots <- struct{}{}
 			defer func() { <-slots }()
-			specs := make([]string, len(at))
-			for k, i := range at {
-				specs[k] = rev + ":./" + filepath.Base(files[i])
+			specs := make([]string, len(reqs))
+			hasKnown := false
+			for k, r := range reqs {
+				specs[k] = r.spec
+				if len(knownBases) > r.idx && knownBases[r.idx] != "" {
+					hasKnown = true
+				}
+			}
+			// Check OIDs first on native platforms so saving a tracked file does not
+			// re-read and discard its entire unchanged git blob.
+			if hasKnown && runtime.GOOS != "js" {
+				ids := catObjectIDs(dir, specs)
+				var fetchReqs []req
+				var fetchSpecs []string
+				for k, r := range reqs {
+					id := ids[k]
+					if id == "" {
+						continue
+					}
+					if len(knownBases) > r.idx && knownBases[r.idx] == id {
+						objs[r.idx] = object{id: id}
+						unchanged[r.idx] = true
+						continue
+					}
+					fetchReqs = append(fetchReqs, r)
+					fetchSpecs = append(fetchSpecs, r.spec)
+				}
+				if len(fetchSpecs) > 0 {
+					for k, o := range catObjects(dir, fetchSpecs) {
+						objs[fetchReqs[k].idx] = o
+					}
+				}
+				return
 			}
 			for k, o := range catObjects(dir, specs) {
-				objs[at[k]] = o
+				objs[reqs[k].idx] = o
 			}
 		})
 	}
 	wg.Wait()
-	return objs
+	return objs, unchanged
 }
 
 func (d *doc) diffDisk() {
