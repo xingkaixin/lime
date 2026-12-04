@@ -108,9 +108,53 @@ type iconLitEntry struct {
 	raw string // original literal (only checked when cs is true)
 }
 
+type iconHint struct {
+	sub  string
+	mask uint64
+}
+
 type iconRegexEntry struct {
 	idx   int
-	hints []string // lowercased ASCII substrings; at least one must appear in any match
+	pat   string     // optional narrowed pattern when some branches were indexed in exact/ext
+	hints []iconHint // lowercased ASCII substrings; at least one must appear in any match
+}
+
+func asciiHintBit(c byte) uint64 {
+	c = lower(c)
+	switch {
+	case c >= 'a' && c <= 'z':
+		return 1 << (c - 'a')
+	case c >= '0' && c <= '9':
+		return 1 << (26 + c - '0')
+	case c == '.':
+		return 1 << 36
+	case c == '-':
+		return 1 << 37
+	case c == '_':
+		return 1 << 38
+	case c == '/':
+		return 1 << 39
+	}
+	return 0
+}
+
+func asciiHintMask(s string) uint64 {
+	var m uint64
+	for i := 0; i < len(s); i++ {
+		m |= asciiHintBit(s[i])
+	}
+	return m
+}
+
+func compileIconHints(raw []string) []iconHint {
+	if len(raw) == 0 {
+		return nil
+	}
+	out := make([]iconHint, len(raw))
+	for i, s := range raw {
+		out[i] = iconHint{sub: s, mask: asciiHintMask(s)}
+	}
+	return out
 }
 
 type iconIndex struct {
@@ -120,6 +164,7 @@ type iconIndex struct {
 	nameRules   []iconRegexEntry
 	compiledMu  sync.RWMutex
 	compiled    []*regexp.Regexp
+	partialRe   map[int]*regexp.Regexp
 }
 
 func (ix *iconIndex) regex(i int) *regexp.Regexp {
@@ -136,6 +181,26 @@ func (ix *iconIndex) regex(i int) *regexp.Regexp {
 	return re
 }
 
+func (ix *iconIndex) entryRegex(r iconRegexEntry) *regexp.Regexp {
+	if r.pat == "" {
+		return ix.regex(r.idx)
+	}
+	ix.compiledMu.RLock()
+	re := ix.partialRe[r.idx]
+	ix.compiledMu.RUnlock()
+	if re != nil {
+		return re
+	}
+	re = regexp.MustCompile(r.pat)
+	ix.compiledMu.Lock()
+	if ix.partialRe == nil {
+		ix.partialRe = make(map[int]*regexp.Regexp)
+	}
+	ix.partialRe[r.idx] = re
+	ix.compiledMu.Unlock()
+	return re
+}
+
 func buildIconIndex() *iconIndex {
 	ix := &iconIndex{
 		exact:    make(map[string][]iconLitEntry, 256),
@@ -144,30 +209,34 @@ func buildIconIndex() *iconIndex {
 	}
 	for i, r := range fileIconRules {
 		if r.matchPath {
-			ix.pathRules = append(ix.pathRules, iconRegexEntry{idx: i, hints: requiredASCIIHints(r.pattern)})
+			ix.pathRules = append(ix.pathRules, iconRegexEntry{idx: i, hints: compileIconHints(requiredASCIIHints(r.pattern))})
 			continue
 		}
-		if exacts, exts, ci, ok := classifyNameRule(r.pattern); ok {
-			for _, e := range exacts {
-				k := strings.ToLower(e)
-				ix.exact[k] = append(ix.exact[k], iconLitEntry{idx: i, cs: !ci, raw: e})
-			}
-			for _, e := range exts {
-				k := strings.ToLower(e)
-				ix.ext[k] = append(ix.ext[k], iconLitEntry{idx: i, cs: !ci, raw: e})
-			}
-			continue
+		exacts, exts, remPat, ci := classifyNameRule(r.pattern)
+		for _, e := range exacts {
+			k := strings.ToLower(e)
+			ix.exact[k] = append(ix.exact[k], iconLitEntry{idx: i, cs: !ci, raw: e})
 		}
-		ix.nameRules = append(ix.nameRules, iconRegexEntry{idx: i, hints: requiredASCIIHints(r.pattern)})
+		for _, e := range exts {
+			k := strings.ToLower(e)
+			ix.ext[k] = append(ix.ext[k], iconLitEntry{idx: i, cs: !ci, raw: e})
+		}
+		if remPat != "" {
+			pat := ""
+			if len(exacts)+len(exts) > 0 {
+				pat = remPat
+			}
+			ix.nameRules = append(ix.nameRules, iconRegexEntry{idx: i, pat: pat, hints: compileIconHints(requiredASCIIHints(remPat))})
+		}
 	}
 	return ix
 }
 
 var fileIconIdx = sync.OnceValue(buildIconIndex)
 
-// classifyNameRule extracts pure exact-filename or pure dot-suffix alternatives
-// from a file-icons regex pattern so common lookups avoid regex compilation.
-func classifyNameRule(pat string) (exacts, exts []string, ci, ok bool) {
+// classifyNameRule splits a file-icons regex pattern's top-level branches into
+// indexed exact-filename / dot-suffix literals and any remaining regex pattern.
+func classifyNameRule(pat string) (exacts, exts []string, remPat string, ci bool) {
 	p := pat
 	if strings.HasPrefix(p, "(?i)") {
 		ci = true
@@ -175,17 +244,29 @@ func classifyNameRule(pat string) (exacts, exts []string, ci, ok bool) {
 	}
 	branches := splitTopAlternation(p)
 	if len(branches) == 0 {
-		return nil, nil, false, false
+		return nil, nil, pat, false
 	}
+	var rem []string
 	for _, b := range branches {
 		ex, sf, bok := parseSimpleBranch(b)
-		if !bok {
-			return nil, nil, false, false
+		if bok {
+			exacts = append(exacts, ex...)
+			exts = append(exts, sf...)
+			continue
 		}
-		exacts = append(exacts, ex...)
-		exts = append(exts, sf...)
+		rem = append(rem, b)
 	}
-	return exacts, exts, ci, len(exacts)+len(exts) > 0
+	if len(rem) == 0 {
+		return exacts, exts, "", ci
+	}
+	if len(exacts)+len(exts) == 0 {
+		return nil, nil, pat, ci
+	}
+	remPat = strings.Join(rem, "|")
+	if ci {
+		remPat = "(?i)" + remPat
+	}
+	return exacts, exts, remPat, ci
 }
 
 func splitTopAlternation(p string) []string {
@@ -451,8 +532,8 @@ func findMatchingParen(s string, start int) int {
 	return -1
 }
 
-// requiredASCIIHints returns one required lowercase ASCII substring per
-// top-level alternation branch when every branch has a provable literal hint.
+// requiredASCIIHints returns a set of lowercase ASCII substrings such that any
+// match of pat must contain at least one of them, or nil when not provable.
 func requiredASCIIHints(pat string) []string {
 	p := pat
 	if strings.HasPrefix(p, "(?i)") {
@@ -462,19 +543,20 @@ func requiredASCIIHints(pat string) []string {
 	if len(branches) == 0 {
 		return nil
 	}
-	hints := make([]string, 0, len(branches))
+	var hints []string
 	for _, b := range branches {
-		h := branchASCIIHint(b)
-		if h == "" {
+		bh := branchASCIIHints(b, 0)
+		if len(bh) == 0 || len(hints)+len(bh) > 24 {
 			return nil
 		}
-		hints = append(hints, h)
+		hints = append(hints, bh...)
 	}
 	return hints
 }
 
-func branchASCIIHint(p string) string {
+func branchASCIIHints(p string, depth int) []string {
 	var best, cur []byte
+	var groupBest []string
 	flush := func() {
 		if len(cur) > len(best) {
 			best = append(best[:0], cur...)
@@ -503,12 +585,45 @@ func branchASCIIHint(p string) string {
 			continue
 		}
 		if c == '(' {
-			flush()
 			end := findMatchingParen(p, i)
 			if end < 0 {
-				return ""
+				return nil
+			}
+			optional := hasZeroQuantifier(p, end+1)
+			flush()
+			if !optional && depth < 3 {
+				inner := p[i+1 : end]
+				if strings.HasPrefix(inner, "?:") {
+					inner = inner[2:]
+				} else if strings.HasPrefix(inner, "(?i:") {
+					inner = inner[4:]
+				} else if strings.HasPrefix(inner, "?i:") {
+					inner = inner[3:]
+				} else if strings.HasPrefix(inner, "?") {
+					inner = ""
+				}
+				if inner != "" {
+					if alts := splitTopAlternation(inner); len(alts) > 0 {
+						var gh []string
+						ok := true
+						for _, a := range alts {
+							sub := branchASCIIHints(a, depth+1)
+							if len(sub) == 0 || len(gh)+len(sub) > 16 {
+								ok = false
+								break
+							}
+							gh = append(gh, sub...)
+						}
+						if ok && len(gh) > 0 && (len(groupBest) == 0 || len(gh) < len(groupBest)) {
+							groupBest = gh
+						}
+					}
+				}
 			}
 			i = end
+			if optional {
+				i = skipQuantifier(p, end+1) - 1
+			}
 			continue
 		}
 		if c == '[' {
@@ -534,10 +649,10 @@ func branchASCIIHint(p string) string {
 		cur = append(cur, lower(c))
 	}
 	flush()
-	if len(best) < 2 {
-		return ""
+	if len(best) >= 2 {
+		return []string{string(best)}
 	}
-	return string(best)
+	return groupBest
 }
 
 func hasZeroQuantifier(p string, at int) bool {
@@ -605,30 +720,56 @@ func containsFoldASCII(s, lowerSub string) bool {
 	return false
 }
 
-func lowerKey(s string, buf *[64]byte) string {
-	if len(s) <= len(buf) {
-		allASCII := true
-		for i := range len(s) {
-			c := s[i]
-			if c >= 0x80 {
-				allASCII = false
-				break
-			}
-			buf[i] = lower(c)
+// hasASCIIFoldRune reports whether s contains a non-ASCII rune (U+017F 'ſ' or
+// U+212A 'K') that folds to an ASCII letter under RE2 (?i). Since all patterns
+// in fileIconRules are pure ASCII, any other UTF-8 byte cannot match an ASCII
+// literal and does not need the slow linear regex fallback.
+func hasASCIIFoldRune(s string) bool {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c < 0x80 {
+			continue
 		}
-		if allASCII {
-			return string(buf[:len(s)])
+		if c == 0xc5 && i+1 < len(s) && s[i+1] == 0xbf {
+			return true
+		}
+		if c == 0xe2 && i+2 < len(s) && s[i+1] == 0x84 && s[i+2] == 0xaa {
+			return true
 		}
 	}
-	return strings.ToLower(s)
+	return false
 }
 
-func matchesAnyHint(s string, hints []string) bool {
+func lowerKey(s string, buf *[64]byte) string {
+	hasUpper := false
+	for i := range len(s) {
+		if c := s[i]; c >= 'A' && c <= 'Z' {
+			hasUpper = true
+			break
+		}
+	}
+	if !hasUpper {
+		return s
+	}
+	if len(s) <= len(buf) {
+		for i := range len(s) {
+			buf[i] = lower(s[i])
+		}
+		return string(buf[:len(s)])
+	}
+	b := make([]byte, len(s))
+	for i := range len(s) {
+		b[i] = lower(s[i])
+	}
+	return string(b)
+}
+
+func matchesAnyHint(s string, sMask uint64, hints []iconHint) bool {
 	if len(hints) == 0 {
 		return true
 	}
 	for _, h := range hints {
-		if containsFoldASCII(s, h) {
+		if (sMask&h.mask) == h.mask && containsFoldASCII(s, h.sub) {
 			return true
 		}
 	}
@@ -645,14 +786,15 @@ func (ix *iconIndex) matchLinear(s string, byPath bool) int {
 }
 
 func (ix *iconIndex) matchPath(s string) int {
-	if !isASCII(s) {
+	if hasASCIIFoldRune(s) {
 		return ix.matchLinear(s, true)
 	}
+	sMask := asciiHintMask(s)
 	for _, r := range ix.pathRules {
-		if !matchesAnyHint(s, r.hints) {
+		if !matchesAnyHint(s, sMask, r.hints) {
 			continue
 		}
-		if ix.regex(r.idx).MatchString(s) {
+		if ix.entryRegex(r).MatchString(s) {
 			return r.idx
 		}
 	}
@@ -660,7 +802,7 @@ func (ix *iconIndex) matchPath(s string) int {
 }
 
 func (ix *iconIndex) matchName(s string) int {
-	if !isASCII(s) {
+	if hasASCIIFoldRune(s) {
 		return ix.matchLinear(s, false)
 	}
 	best := len(fileIconRules)
@@ -695,14 +837,15 @@ func (ix *iconIndex) matchName(s string) int {
 		}
 		off += 1 + next
 	}
+	sMask := asciiHintMask(s)
 	for _, r := range ix.nameRules {
 		if r.idx >= best {
 			break
 		}
-		if !matchesAnyHint(s, r.hints) {
+		if !matchesAnyHint(s, sMask, r.hints) {
 			continue
 		}
-		if ix.regex(r.idx).MatchString(s) {
+		if ix.entryRegex(r).MatchString(s) {
 			best = r.idx
 			break
 		}
