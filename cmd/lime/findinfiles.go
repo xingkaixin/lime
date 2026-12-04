@@ -291,30 +291,15 @@ func (m *matcher) findLiteral(text string, limit int) [][]int {
 	return kept
 }
 
-func (m *matcher) nextFirstFold(s string) (int, int) {
-	switch len(m.firstFolds) {
-	case 1:
-		f := m.firstFolds[0]
-		if len(f) == 1 {
-			return strings.IndexByte(s, f[0]), 1
-		}
-		return strings.Index(s, f), len(f)
+func advanceByteCursor(text string, pos int, cur *int, b byte) {
+	if *cur == -2 || *cur >= pos {
+		return
 	}
-	if len(m.firstFolds) == 2 && len(m.firstFolds[0]) == 1 && len(m.firstFolds[1]) == 1 {
-		c0, c1 := m.firstFolds[0][0], m.firstFolds[1][0]
-		for i := 0; i < len(s); i++ {
-			if s[i] == c0 || s[i] == c1 {
-				return i, 1
-			}
-		}
+	if i := strings.IndexByte(text[pos:], b); i >= 0 {
+		*cur = pos + i
 	} else {
-		for i, r := range s {
-			if fifEqualFoldRune(r, m.litRunes[0]) {
-				return i, utf8.RuneLen(r)
-			}
-		}
+		*cur = -2
 	}
-	return -1, 0
 }
 
 func (m *matcher) findLiteralFold(text string, limit int) [][]int {
@@ -323,12 +308,96 @@ func (m *matcher) findLiteralFold(text string, limit int) [][]int {
 	}
 	var kept [][]int
 	n := len(m.lit)
+
+	// Fast O(N) monotonic-cursor SIMD scan for ASCII first runes (1, 2, or 3 folds).
+	var mode int // 1: 1-byte, 2: 2-byte, 3: 2-byte + UTF-8 lead byte (s/k), 0: general
+	var c0, c1, c2 byte
+	if len(m.firstFolds) == 1 && len(m.firstFolds[0]) == 1 {
+		mode, c0 = 1, m.firstFolds[0][0]
+	} else if len(m.firstFolds) == 2 && len(m.firstFolds[0]) == 1 && len(m.firstFolds[1]) == 1 {
+		mode, c0, c1 = 2, m.firstFolds[0][0], m.firstFolds[1][0]
+	} else if len(m.firstFolds) == 3 && len(m.firstFolds[0]) == 1 && len(m.firstFolds[1]) == 1 {
+		mode, c0, c1, c2 = 3, m.firstFolds[0][0], m.firstFolds[1][0], m.firstFolds[2][0]
+	}
+	n0, n1, n2 := -1, -1, -1
+
 	for pos := 0; pos < len(text) && len(kept) < limit; {
-		i, firstW := m.nextFirstFold(text[pos:])
-		if i < 0 {
-			break
+		var a, firstW int
+		switch mode {
+		case 1:
+			i := strings.IndexByte(text[pos:], c0)
+			if i < 0 {
+				return kept
+			}
+			a, firstW = pos+i, 1
+		case 2:
+			if c := text[pos]; c == c0 || c == c1 {
+				a = pos
+			} else {
+				advanceByteCursor(text, pos+1, &n0, c0)
+				advanceByteCursor(text, pos+1, &n1, c1)
+				switch {
+				case n0 == -2 && n1 == -2:
+					return kept
+				case n0 == -2:
+					a = n1
+				case n1 == -2 || n0 < n1:
+					a = n0
+				default:
+					a = n1
+				}
+			}
+			firstW = 1
+		case 3:
+			if c := text[pos]; c == c0 || c == c1 {
+				a, firstW = pos, 1
+			} else {
+				advanceByteCursor(text, pos, &n0, c0)
+				advanceByteCursor(text, pos, &n1, c1)
+				advanceByteCursor(text, pos, &n2, c2)
+				a = -1
+				if n0 >= 0 {
+					a = n0
+				}
+				if n1 >= 0 && (a < 0 || n1 < a) {
+					a = n1
+				}
+				if n2 >= 0 && (a < 0 || n2 < a) {
+					a = n2
+				}
+				if a < 0 {
+					return kept
+				}
+				if a == n2 {
+					r, w := utf8.DecodeRuneInString(text[a:])
+					if !fifEqualFoldRune(r, m.litRunes[0]) {
+						pos = a + max(w, 1)
+						continue
+					}
+					firstW = w
+				} else {
+					firstW = 1
+				}
+			}
+		default:
+			found := false
+			if len(m.firstFolds) == 1 {
+				if i := strings.Index(text[pos:], m.firstFolds[0]); i >= 0 {
+					a, firstW, found = pos+i, len(m.firstFolds[0]), true
+				}
+			} else {
+				for i, r := range text[pos:] {
+					if fifEqualFoldRune(r, m.litRunes[0]) {
+						a, firstW, found = pos+i, utf8.RuneLen(r), true
+						break
+					}
+				}
+			}
+			if !found {
+				return kept
+			}
 		}
-		a := pos + i
+
 		var b int
 		var ok bool
 		if m.asciiLit && firstW == 1 {
@@ -422,7 +491,12 @@ func (m *matcher) lines(text string, limit int) ([]lineHit, int) {
 			if i := strings.IndexByte(text[a:], '\n'); i >= 0 {
 				end = a + i
 			}
-			hits = append(hits, lineHit{line: line, text: text[start:end]})
+			lineText := text[start:end]
+			if len(text) > 4096 {
+				// Avoid pinning multi-MB searched files in memory via line slices.
+				lineText = strings.Clone(lineText)
+			}
+			hits = append(hits, lineHit{line: line, text: lineText})
 		}
 		h := &hits[len(hits)-1]
 		h.spans = append(h.spans, [2]int{a - start, min(b, end) - start})
@@ -1087,8 +1161,11 @@ func readSearched(path, fallback string) (string, bool) {
 	if hasUTF16BOM && binary(text) {
 		return "", false
 	}
-	text = strings.ReplaceAll(text, "\r\n", "\n")
-	return strings.ReplaceAll(text, "\r", "\n"), true
+	if strings.IndexByte(text, '\r') >= 0 {
+		text = strings.ReplaceAll(text, "\r\n", "\n")
+		text = strings.ReplaceAll(text, "\r", "\n")
+	}
+	return text, true
 }
 
 func (a *app) prepareSearch(j *job) (*matcher, scope, []source, context.Context) {
@@ -1180,18 +1257,75 @@ func (a *app) replaceInFiles() {
 // user's.
 func (a *app) replaceFound(m *matcher, with string, res found) {
 	a.fif.open = false
-	n, files := 0, 0
-	for _, fh := range res.files {
-		d := fh.src.d
-		if gi, _ := a.locate(d); gi < 0 {
-			d = nil
-			if p := fh.src.path; p != "" {
-				if d = a.tabOf(p); d == nil {
-					a.open([]string{p})
-					d = a.docAt(p)
+	type canonDoc struct {
+		canon string
+		d     *doc
+	}
+	openSet := make(map[*doc]bool)
+	byPath := make(map[string]*doc)
+	byFold := make(map[string][]canonDoc)
+	indexDoc := func(d *doc) {
+		openSet[d] = true
+		if d.path == "" {
+			return
+		}
+		if _, exists := byPath[d.path]; !exists {
+			byPath[d.path] = d
+		}
+		ck := openedPathKey(d.path)
+		fk := foldBucketKey(ck)
+		byFold[fk] = append(byFold[fk], canonDoc{ck, d})
+	}
+	for _, g := range a.groups {
+		for _, d := range g.docs {
+			indexDoc(d)
+		}
+	}
+	lookup := func(p string) *doc {
+		if d := byPath[p]; d != nil {
+			return d
+		}
+		keyP := openedPathKey(p)
+		for _, e := range byFold[foldBucketKey(keyP)] {
+			if sameOpenedKeys(e.canon, keyP) {
+				byPath[p] = e.d
+				return e.d
+			}
+		}
+		return nil
+	}
+	resolved := make([]*doc, len(res.files))
+	var missing []string
+	var missingIdx []int
+	for i, fh := range res.files {
+		if fh.src.d != nil && openSet[fh.src.d] {
+			resolved[i] = fh.src.d
+			continue
+		}
+		if p := fh.src.path; p != "" {
+			if d := lookup(p); d != nil {
+				resolved[i] = d
+			} else {
+				missing = append(missing, p)
+				missingIdx = append(missingIdx, i)
+			}
+		}
+	}
+	if len(missing) > 0 {
+		a.open(missing)
+		for _, g := range a.groups {
+			for _, d := range g.docs {
+				if !openSet[d] {
+					indexDoc(d)
 				}
 			}
 		}
+		for j, idx := range missingIdx {
+			resolved[idx] = lookup(missing[j])
+		}
+	}
+	n, files := 0, 0
+	for _, d := range resolved {
 		if d == nil || d.kind != textDoc {
 			continue
 		}
