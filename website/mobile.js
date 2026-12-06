@@ -159,12 +159,17 @@
     }
   }, { passive: true })
 
+  let foldedOnDown = false
+  bar.addEventListener("pointerdown", () => { foldedOnDown = folded })
+  bar.addEventListener("pointercancel", () => { foldedOnDown = false })
   bar.addEventListener("focusin", () => applyFold(false))
 
   bar.addEventListener("click", (e) => {
+    const wasFolded = folded || (e.detail > 0 && foldedOnDown)
+    foldedOnDown = false
     const item = e.target.closest(".tab-item")
     if (!item) return
-    if (folded) {
+    if (wasFolded) {
       e.preventDefault()
       applyFold(false)
       return
@@ -180,6 +185,9 @@
     if (item.getAttribute("href")?.startsWith("#")) {
       activeIdx = idx
       setActive(activeIdx)
+      if (item.dataset.section === "download" && typeof window.umami?.track === "function") {
+        window.umami.track("cta-download", { loc: "dock" })
+      }
     }
   })
 })()

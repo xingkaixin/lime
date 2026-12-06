@@ -146,15 +146,8 @@ function notifyFirstPaint() {
 }
 
 async function start() {
-  let preload = null
-  try {
-    if (parent !== window && parent.__limePreload) {
-      preload = parent.__limePreload
-      delete parent.__limePreload
-    }
-  } catch {}
-  const wasmPromise = compileWasm(preload?.wasm || fetch(WASM_URL))
-  const demoPromise = preload?.demo || fetch(DEMO_URL).then((r) => {
+  const wasmPromise = compileWasm(fetch(WASM_URL))
+  const demoPromise = fetch(DEMO_URL).then((r) => {
     if (!r.ok) throw new Error(`${DEMO_URL}: ${r.status}`)
     return r.json()
   })

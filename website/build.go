@@ -159,6 +159,8 @@ func main() {
 	}
 
 	ogName, ogW, ogH, hasOG := buildOGImage()
+	previewLight := buildPreviewImage("website/preview-light.png", "preview-light")
+	previewDark := buildPreviewImage("website/preview-dark.png", "preview-dark")
 
 	copyFile("cmd/lime/fileicons/LICENSE-pierre-icons.md", "LICENSE-pierre-icons.md")
 
@@ -255,8 +257,30 @@ func main() {
 			html = stripBlock(html, "<!--__OG_IMAGE_START__-->", "<!--__OG_IMAGE_END__-->")
 			html = stripBlock(html, "<!--__TWITTER_IMAGE_START__-->", "<!--__TWITTER_IMAGE_END__-->")
 		}
+		if previewLight.avif != "" {
+			html = strings.ReplaceAll(html, "__PREVIEW_LIGHT_AVIF_URL__", previewLight.avif)
+		} else {
+			html = strings.ReplaceAll(html, `<source srcset="/__PREVIEW_LIGHT_AVIF_URL__" type="image/avif">`, "")
+		}
+		if previewLight.webp != "" {
+			html = strings.ReplaceAll(html, "__PREVIEW_LIGHT_WEBP_URL__", previewLight.webp)
+		} else {
+			html = strings.ReplaceAll(html, `<source srcset="/__PREVIEW_LIGHT_WEBP_URL__" type="image/webp">`, "")
+		}
+		if previewDark.avif != "" {
+			html = strings.ReplaceAll(html, "__PREVIEW_DARK_AVIF_URL__", previewDark.avif)
+		} else {
+			html = strings.ReplaceAll(html, `<source srcset="/__PREVIEW_DARK_AVIF_URL__" type="image/avif">`, "")
+		}
+		if previewDark.webp != "" {
+			html = strings.ReplaceAll(html, "__PREVIEW_DARK_WEBP_URL__", previewDark.webp)
+		} else {
+			html = strings.ReplaceAll(html, `<source srcset="/__PREVIEW_DARK_WEBP_URL__" type="image/webp">`, "")
+		}
 		html = strings.NewReplacer(
 			"__ICON_URL__", iconName,
+			"__PREVIEW_LIGHT_PNG_URL__", previewLight.png,
+			"__PREVIEW_DARK_PNG_URL__", previewDark.png,
 			"__WASM_URL__", wasmName,
 			"__WASM_MB__", wasmMB,
 			"__DEMO_URL__", demoName,
@@ -274,6 +298,7 @@ func main() {
 	renderPage("website/index.html", "index.html")
 	renderPage("website/zh/index.html", filepath.Join("zh", "index.html"))
 	renderPage("website/sublime-text-alternative/index.html", filepath.Join("sublime-text-alternative", "index.html"))
+	renderPage("website/zh/sublime-text-alternative/index.html", filepath.Join("zh", "sublime-text-alternative", "index.html"))
 
 	const robotsTxt = "User-agent: *\nAllow: /\n\nSitemap: https://lime.xingkaixin.me/sitemap.xml\n"
 	if err := os.WriteFile(filepath.Join(out, "robots.txt"), []byte(robotsTxt), 0o644); err != nil {
@@ -296,10 +321,52 @@ func main() {
   </url>
   <url>
     <loc>https://lime.xingkaixin.me/sublime-text-alternative/</loc>
+    <xhtml:link rel="alternate" hreflang="en" href="https://lime.xingkaixin.me/sublime-text-alternative/"/>
+    <xhtml:link rel="alternate" hreflang="zh-Hans" href="https://lime.xingkaixin.me/zh/sublime-text-alternative/"/>
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://lime.xingkaixin.me/sublime-text-alternative/"/>
+  </url>
+  <url>
+    <loc>https://lime.xingkaixin.me/zh/sublime-text-alternative/</loc>
+    <xhtml:link rel="alternate" hreflang="en" href="https://lime.xingkaixin.me/sublime-text-alternative/"/>
+    <xhtml:link rel="alternate" hreflang="zh-Hans" href="https://lime.xingkaixin.me/zh/sublime-text-alternative/"/>
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://lime.xingkaixin.me/sublime-text-alternative/"/>
   </url>
 </urlset>
 `
 	if err := os.WriteFile(filepath.Join(out, "sitemap.xml"), []byte(sitemapXML), 0o644); err != nil {
+		log.Fatal(err)
+	}
+
+	var headers strings.Builder
+	addImmutable := func(paths ...string) {
+		for _, p := range paths {
+			if p == "" {
+				continue
+			}
+			headers.WriteString("/")
+			headers.WriteString(strings.TrimPrefix(p, "/"))
+			headers.WriteString("\n  Cache-Control: public, max-age=31536000, immutable\n\n")
+		}
+	}
+	addImmutable(
+		"fonts/*",
+		wasmName,
+		demoName,
+		iconName,
+		iconAVIFName,
+		iconWEBPName,
+		icon192Name,
+		icon512Name,
+		iconMaskableName,
+		ogName,
+		previewLight.png,
+		previewLight.avif,
+		previewLight.webp,
+		previewDark.png,
+		previewDark.avif,
+		previewDark.webp,
+	)
+	if err := os.WriteFile(filepath.Join(out, "_headers"), []byte(headers.String()), 0o644); err != nil {
 		log.Fatal(err)
 	}
 }
@@ -502,6 +569,39 @@ func encodeWebP(pngBytes []byte) []byte {
 	}
 	log.Printf("warning: neither magick nor cwebp encoded WebP; skipping WebP")
 	return nil
+}
+
+type previewAssets struct {
+	png  string
+	avif string
+	webp string
+}
+
+func buildPreviewImage(srcPath, prefix string) previewAssets {
+	raw, err := os.ReadFile(srcPath)
+	if err != nil {
+		log.Fatal(err)
+	}
+	pngBytes := optimizePNG(raw)
+	assets := previewAssets{
+		png: prefix + "." + shortHash(pngBytes) + ".png",
+	}
+	if err := os.WriteFile(filepath.Join(out, assets.png), pngBytes, 0o644); err != nil {
+		log.Fatal(err)
+	}
+	if b := encodeAVIF(raw); len(b) > 0 {
+		assets.avif = prefix + "." + shortHash(b) + ".avif"
+		if err := os.WriteFile(filepath.Join(out, assets.avif), b, 0o644); err != nil {
+			log.Fatal(err)
+		}
+	}
+	if b := encodeWebP(raw); len(b) > 0 {
+		assets.webp = prefix + "." + shortHash(b) + ".webp"
+		if err := os.WriteFile(filepath.Join(out, assets.webp), b, 0o644); err != nil {
+			log.Fatal(err)
+		}
+	}
+	return assets
 }
 
 func buildOGImage() (name string, width, height int, ok bool) {
