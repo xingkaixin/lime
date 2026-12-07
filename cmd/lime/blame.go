@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	mygostyle "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 
@@ -53,10 +54,11 @@ type blaming struct {
 	mapped bool
 	hunks  []editor.DiffHunk
 
-	at     int
-	ver    uint64
-	since  time.Time
-	inline bool
+	at          int
+	ver         uint64
+	since       time.Time
+	inline      bool
+	cancelTimer func()
 }
 
 // blameable reports whether d's file shows its blame: a text git has,
@@ -79,10 +81,11 @@ func (a *app) toggleBlame() {
 		d.blame = &blaming{at: -1}
 	}
 	d.blame.shown = !d.blame.shown
+	bump(d.rev)
 }
 
-func (a *app) syncBlame(c *ui.Context, d *doc) {
-	inline := a.set.InlineBlame && d == a.current() && d.editorHandle.Focused(c)
+func (a *app) syncBlame(d *doc) {
+	inline := a.set.InlineBlame && d == a.current() && d.editorEl.Focused()
 	b := d.blame
 	if b == nil {
 		if !inline || !d.blameable() {
@@ -100,7 +103,7 @@ func (a *app) syncBlame(c *ui.Context, d *doc) {
 		a.readBlame(d)
 		b.mapLines(d)
 	}
-	a.restBlame(c, d, inline)
+	a.restBlame(d, inline)
 }
 
 func (a *app) readBlame(d *doc) {
@@ -115,6 +118,7 @@ func (a *app) readBlame(d *doc) {
 		root, lines := blameFile(path, saved, enc)
 		return func() {
 			b.reading = false
+			defer bump(d.rev)
 			// Saved again since: the next frame reads it again.
 			if d.saved.Version() != v || d.path != path {
 				return
@@ -304,7 +308,11 @@ func (b *blaming) lineOf(d *doc, line int) *blamed {
 	return b.lines[s]
 }
 
-func (a *app) restBlame(c *ui.Context, d *doc, inline bool) {
+func (a *app) restBlame(d *doc, inline bool) {
+	c := a.ctx
+	if c == nil {
+		return
+	}
 	b, st := d.blame, d.st
 	sel := st.Selection()
 	if !inline || sel.Anchor != sel.Head || len(st.Selections()) > 1 {
@@ -320,7 +328,13 @@ func (a *app) restBlame(c *ui.Context, d *doc, inline bool) {
 		return
 	}
 	if wait := blameDelay - c.Now().Sub(b.since); wait > 0 {
-		c.After(wait)
+		if b.cancelTimer != nil {
+			b.cancelTimer()
+		}
+		b.cancelTimer = c.After(wait, func() {
+			b.cancelTimer = nil
+			bump(d.rev)
+		})
 		return
 	}
 	t := st.Buffer.Snapshot()
@@ -385,50 +399,70 @@ func blameLabel(bl *blamed) string {
 // withBlame builds d's editor with view, after the column of its blame
 // while Toggle Blame shows it. The column paints after the editor, which
 // scrolls its lines as it paints.
-func (a *app) withBlame(c *ui.Context, d *doc, view func()) {
-	b := d.blame
-	if b == nil || !b.shown {
-		view()
-		return
-	}
+func (a *app) withBlame(d *doc, view func()) {
+	c := ui.Current()
 	st := d.st
-	font, size := a.codeFont(), st.Font.Size-1
-	span := ui.Span{Text: strings.Repeat("0", len("0000000  2006-01-02")+blameAuthor), Font: font, Size: size}
-	w, h := c.MeasureText(0, span)
-	w += 16
-	// The editor's lines are LineHeight times as high as its font, 1.5 for 0.
-	pad := (st.Font.Size*cmp.Or(st.LineHeight, 1.5) - h) / 2
-	color := st.Theme.LineNumber
-	row := ui.Row(c).Grow(1).FillWidth().MinHeight(0).AlignItems(ui.Stretch)
-	row.DrawOver(func(p *ui.Painter, r ui.Rect) {
-		col := ui.Rect{X: r.X, Y: r.Y, W: w, H: r.H}
-		p.Clip(col, 0, func() { b.paint(p, col, d, ui.Span{Font: font, Size: size, Color: color}, pad) })
-	})
-	row.Children(func() {
-		ui.Box(c).Width(w).Shrink(0).Background(st.Theme.Background).BorderWidth(0, 1, 0, 0).BorderColor(color.Alpha(0.2)).
-			Cursor(ui.CursorPointer).HandleInput(func(ev ui.InputEvent) bool {
-			switch ev.Kind {
-			case ui.InputScroll:
+	ui.Show(func() bool {
+		d.rev.Get()
+		a.l.rev.Get()
+		return d.blame != nil && d.blame.shown
+	}, func() {
+		b := d.blame
+		measure := func() (w, pad float32, font string, size float32, color mygostyle.Color) {
+			font, size = a.codeFont(), st.Font.Size-1
+			l := ui.ShapeText(strings.Repeat("0", len("0000000  2006-01-02")+blameAuthor), mygostyle.Of(mygostyle.Font(font), mygostyle.FontSize(size)), 0)
+			w = l.Width + 16
+			// The editor's lines are LineHeight times as high as its font, 1.5 for 0.
+			pad = (st.Font.Size*cmp.Or(st.LineHeight, 1.5) - l.Height) / 2
+			color = st.Theme.LineNumber
+			return
+		}
+		row := ui.Row().Style(mygostyle.Grow(1), mygostyle.Width(mygostyle.Fill), mygostyle.MinHeight(0), mygostyle.Align(mygostyle.Stretch))
+		row.DrawOver(func(p *ui.Painter, r ui.Rect) {
+			w, pad, font, size, color := measure()
+			col := ui.Rect{X: r.X, Y: r.Y, W: w, H: r.H}
+			fontAttr := mygostyle.Of(mygostyle.Font(font), mygostyle.FontSize(size))
+			p.Clip(col, 0, func() {
+				b.paint(p, col, d, fontAttr, color, pad)
+			})
+		})
+		row.Children(func() {
+			ui.Box().Style(
+				mygostyle.NoShrink(true),
+				mygostyle.Cursor(mygostyle.CursorPointer),
+				mygostyle.BorderWidth(0, 1, 0, 0),
+				mygostyle.Dynamic(func() mygostyle.Attr {
+					a.l.rev.Get()
+					c.Theme()
+					w, _, _, _, color := measure()
+					return mygostyle.Of(
+						mygostyle.Width(w),
+						mygostyle.Background(st.Theme.Background),
+						mygostyle.BorderColor(color.Alpha(0.2)),
+					)
+				}),
+			).OnScroll(func(ev ui.ScrollEvent) bool {
 				st.SetScrollY(st.ScrollY() + float64(ev.DY))
 				return true
-			case ui.InputPointerDown:
-				if bl := b.lineOf(d, lineAt(st, float64(ev.Y))); ev.Button == 0 && bl != nil && bl.hash != uncommitted {
-					a.showCommitIn(b.root, bl.commit).at = bl.path
+			}).OnPointer(func(ev ui.PointerEvent) {
+				if ev.Kind == ui.PointerPress && ev.Button == 0 {
+					if bl := b.lineOf(d, lineAt(st, float64(ev.Y))); bl != nil && bl.hash != uncommitted {
+						a.showCommitIn(b.root, bl.commit).at = bl.path
+					}
 				}
-				return true
-			}
-			return false
+			})
+			ui.Column().Style(mygostyle.Grow(1), mygostyle.MinWidth(0)).Children(view)
 		})
-		ui.Column(c).Grow(1).MinWidth(0).Children(view)
+	}, func() {
+		view()
 	})
 }
 
-func (b *blaming) paint(p *ui.Painter, r ui.Rect, d *doc, style ui.Span, pad float32) {
+func (b *blaming) paint(p *ui.Painter, r ui.Rect, d *doc, fontAttr mygostyle.Attr, color mygostyle.Color, pad float32) {
 	scroll := d.st.ScrollY()
 	b.eachBlock(d, func(top float64, bl *blamed) {
-		label := style
-		label.Text = blameLabel(bl)
-		p.RichText(r.X+8, r.Y+float32(top-scroll)+pad, 0, label)
+		l := p.ShapeText(blameLabel(bl), fontAttr, 0)
+		p.Text(l, r.X+8, r.Y+float32(top-scroll)+pad, color)
 	})
 }
 

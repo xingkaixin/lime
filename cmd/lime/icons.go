@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"lime/locales"
@@ -46,30 +47,31 @@ type rowIcon struct {
 	dual       *ui.SVG // two-colour SVG; falls back to monochrome svg when overridden by selection tint
 	font, char string
 	scale      float32
-	color      ui.Color
+	color      style.Color
 }
 
-func (ic rowIcon) tint(fallback ui.Color) ui.Color {
-	if ic.color == (ui.Color{}) {
+func (ic rowIcon) tint(fallback style.Color) style.Color {
+	if ic.color == (style.Color{}) {
 		return fallback
 	}
 	return ic.color
 }
 
-func (ic rowIcon) view(c *ui.Context, size float32, tint ui.Color) {
+func (ic rowIcon) view(size float32, tint style.Color) {
 	if ic.dual != nil && ic.color.A > 0 && tint.R == ic.color.R && tint.G == ic.color.G && tint.B == ic.color.B {
-		img := ui.Image(c, ic.dual).Size(size, size).Shrink(0).TextColor(ic.color)
+		attrs := []style.Attr{style.Width(size), style.Height(size), style.NoShrink(true), style.TextColor(ic.color)}
 		if tint.A < ic.color.A {
-			img.Opacity(float32(tint.A) / float32(ic.color.A))
+			attrs = append(attrs, style.Opacity(float32(tint.A)/float32(ic.color.A)))
 		}
+		ui.Image(ic.dual).Style(attrs...)
 		return
 	}
 	if ic.svg != nil {
-		ui.Icon(c, ic.svg).Size(size, size).Shrink(0).TextColor(tint)
+		ui.Icon(ic.svg).Style(style.Width(size), style.Height(size), style.NoShrink(true), style.TextColor(tint))
 		return
 	}
-	ui.Box(c).Size(size, size).Shrink(0).Center().Children(func() {
-		ui.Text(c, ic.char).Font(ic.font).FontSize(size * ic.scale).TextColor(tint).SingleLine()
+	ui.Box().Style(style.Width(size), style.Height(size), style.NoShrink(true), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+		ui.Text(ic.char).Style(style.Font(ic.font), style.FontSize(size*ic.scale), style.TextColor(tint), style.SingleLine(true))
 	})
 }
 
@@ -158,13 +160,13 @@ func compileIconHints(raw []string) []iconHint {
 }
 
 type iconIndex struct {
-	exact       map[string][]iconLitEntry
-	ext         map[string][]iconLitEntry
-	pathRules   []iconRegexEntry
-	nameRules   []iconRegexEntry
-	compiledMu  sync.RWMutex
-	compiled    []*regexp.Regexp
-	partialRe   map[int]*regexp.Regexp
+	exact      map[string][]iconLitEntry
+	ext        map[string][]iconLitEntry
+	pathRules  []iconRegexEntry
+	nameRules  []iconRegexEntry
+	compiledMu sync.RWMutex
+	compiled   []*regexp.Regexp
+	partialRe  map[int]*regexp.Regexp
 }
 
 func (ix *iconIndex) regex(i int) *regexp.Regexp {
@@ -940,9 +942,9 @@ func fileIcon(p string, dark bool) rowIcon {
 	ic := rowIcon{font: fileIconFamily(g.font), char: g.char, scale: float32(g.size / 16)}
 	if c, ok := fileIconColours[colour]; ok {
 		if dark {
-			ic.color = ui.Hex(c[0])
+			ic.color = style.Hex(c[0])
 		} else {
-			ic.color = ui.Hex(c[1])
+			ic.color = style.Hex(c[1])
 		}
 	}
 	return ic

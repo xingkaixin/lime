@@ -5,13 +5,12 @@ package main
 import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/updater"
-	"github.com/egoist/mygo/plugins/updater/native"
 )
 
 var updaterEnabled bool
 
 func initUpdater() {
-	mygo.Use(native.Plugin)
+	mygo.Use(updater.Plugin)
 	updaterEnabled = true
 }
 

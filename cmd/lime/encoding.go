@@ -9,6 +9,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/i18n"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"lime/locales"
@@ -181,24 +182,20 @@ func (a *app) reopen(d *doc, e *fileEncoding) {
 	a.readBases(d)
 }
 
-func (a *app) encodingButton(c *ui.Context, d *doc) {
+func (a *app) encodingButton(d *doc) {
 	tx := locales.In(i18n.Locale())
 	name := d.encoding().title(tx)
 	// The longest of the status bar's items gives way in a narrow window.
-	a.statusMenu(c, name, locales.StatusEncoding(name), func(m *ui.Menu) {
+	a.statusMenu(name, locales.StatusEncoding(name), func(m *ui.Menu) {
 		m.Submenu(locales.MenuReopenWithEncoding(), func(m *ui.Menu) {
 			for _, e := range encodings {
-				if m.Item(e.title(tx)).Chosen() {
-					a.run(e.reopenID())
-				}
+				m.Item(e.title(tx)).OnClick(func() { a.run(e.reopenID()) })
 			}
 		}).Disabled(!reopenable(d))
 		m.Submenu(locales.MenuSaveWithEncoding(), func(m *ui.Menu) {
 			for _, e := range encodings {
-				if m.Item(e.title(tx)).Chosen() {
-					a.run(e.saveID())
-				}
+				m.Item(e.title(tx)).OnClick(func() { a.run(e.saveID()) })
 			}
 		})
-	}).Shrink(1).MinWidth(0)
+	}).Style(style.Shrink(1), style.MinWidth(0))
 }

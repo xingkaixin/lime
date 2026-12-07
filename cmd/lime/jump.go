@@ -74,8 +74,10 @@ func (a *app) jump(from, to *[]spot) {
 		if here.d != nil {
 			*to = append(*to, here)
 		}
-		a.show(s.d)
+		a.jumps.last = spot{s.d, s.pos}
 		s.d.st.GoTo(s.pos)
+		s.d.st.Refresh()
+		a.show(s.d)
 		a.jumps.last = a.here()
 		return
 	}

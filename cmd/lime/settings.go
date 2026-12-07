@@ -9,7 +9,6 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/i18n"
-	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 
 	"lime/locales"
@@ -281,14 +280,18 @@ func (s *settings) terminalFontSize() float32 {
 	return s.TerminalFontSize
 }
 
-func uiFontSize(c *ui.Context, delta float32) float32 {
-	return max(8, c.Theme().FontSize+delta)
+func (a *app) uiFontSize(delta float32) float32 {
+	size := a.set.uiFontSize()
+	if a.ctx != nil {
+		size = a.ctx.Theme().FontSize
+	}
+	return max(8, size+delta)
 }
 
-func (s *settings) font() ui.Font {
+func (s *settings) font() editor.Font {
 	size := s.fontSize()
 	if len(s.FontOptions) == 0 {
-		return ui.Font{Family: s.ContentFont, Size: size}
+		return editor.Font{Family: s.ContentFont, Size: size}
 	}
 	var off []string
 	for _, o := range s.FontOptions {
@@ -297,7 +300,7 @@ func (s *settings) font() ui.Font {
 			off = append(off, strings.TrimPrefix(o, "no_")+"=0")
 		}
 	}
-	return ui.Font{Family: s.ContentFont, Size: size, Features: strings.Join(off, ",")}
+	return editor.Font{Family: s.ContentFont, Size: size, Features: strings.Join(off, ",")}
 }
 
 func (s *settings) lineHeight() float32 {
@@ -459,7 +462,9 @@ func (l *lime) reloadSettings() {
 }
 
 func (l *lime) redraw() {
+	bump(l.rev)
 	for _, a := range l.wins {
+		a.touchAll()
 		if a.win != nil {
 			a.win.Update(func() {})
 		}

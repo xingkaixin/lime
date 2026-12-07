@@ -69,6 +69,7 @@ func TestBlame(t *testing.T) {
 
 	end := d.st.Buffer.Snapshot().LineEnd(2)
 	d.st.Select(end, end)
+	d.st.Refresh()
 	tt.Frame()
 	if d.blame.inline || len(editorInlays(d.st)) != 0 {
 		t.Fatal("the blame shows before the caret rests")
@@ -84,6 +85,7 @@ func TestBlame(t *testing.T) {
 		t.Fatalf("moving caret kept inline blame: %+v", editorInlays(d.st))
 	}
 	d.st.Select(end, end)
+	d.st.Refresh()
 	tt.Frame()
 	tt.Advance(blameDelay)
 	tt.Frame()
@@ -108,7 +110,7 @@ func TestBlame(t *testing.T) {
 	a.showPanel(noPanel)
 	a.run("toggle_blame")
 	tt.Frame()
-	tt.ClickAt(10, tabBarHeight+float32(d.st.LineTop(1)-d.st.ScrollY())+4)
+	tt.ClickAt(ui.Point{X: 10, Y: tabBarHeight + float32(d.st.LineTop(1)-d.st.ScrollY()) + 4})
 	tt.Frame()
 	if cur := a.current(); cur.commit == nil || cur.commit.subject != "first" || cur.commit.root != d.blame.root {
 		t.Fatalf("the column opened %q", cur.name())
@@ -150,6 +152,7 @@ func TestInlineBlameClearsOnEditBlurAndToggle(t *testing.T) {
 
 	end1 := d.st.Buffer.Snapshot().LineEnd(1)
 	d.st.Select(end1, end1)
+	d.st.Refresh()
 	showBlame()
 	a.run("show_panel find")
 	tt.Frame()

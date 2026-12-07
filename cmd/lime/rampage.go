@@ -5,6 +5,7 @@ import (
 	"math/rand/v2"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 )
@@ -15,7 +16,7 @@ const maxParticles = 600
 
 const trailLife = 0.22
 
-var warm = []ui.Color{ui.Hex("#ff5e3a"), ui.Hex("#ff9f1c"), ui.Hex("#ffd23f")}
+var warm = []style.Color{style.Hex("#ff5e3a"), style.Hex("#ff9f1c"), style.Hex("#ffd23f")}
 
 // rampageFx is what the rampage typing mode of a tab keeps between
 // frames. Places are from caretOrigin, so that they scroll with the text.
@@ -33,7 +34,7 @@ type particle struct {
 	x, y, vx, vy float32
 	age, life    float32
 	size         float32
-	c            ui.Color
+	c            style.Color
 }
 
 type trail struct {
@@ -78,7 +79,7 @@ func (a *app) drawRampage(p *ui.Painter, d *doc, box ui.Rect) {
 		fx.drawBits(p, o)
 	})
 	if len(fx.bits) > 0 || len(fx.trails) > 0 {
-		p.AnimationFrame()
+		p.RepaintNext()
 	}
 }
 
@@ -139,7 +140,7 @@ func (fx *rampageFx) drawBits(p *ui.Painter, o ui.Point) {
 	}
 }
 
-func (fx *rampageFx) drawTrails(p *ui.Painter, o ui.Point, c ui.Color) {
+func (fx *rampageFx) drawTrails(p *ui.Painter, o ui.Point, c style.Color) {
 	for _, t := range fx.trails {
 		k := t.age / trailLife
 		x1, y1 := o.X+t.to.X+t.to.W/2, o.Y+t.to.Y+t.to.H/2

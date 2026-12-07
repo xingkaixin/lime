@@ -7,13 +7,12 @@ import (
 	"sort"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 
 	"lime/locales"
 )
-
-var scrollLeft = editorField[float32]("scrollX")
 
 // caretRects returns the boxes of the carets of st, one per selection's
 // head, in the window, as bars fill them, for drawings over the editor
@@ -72,14 +71,14 @@ func caretRects(st *editor.State, box ui.Rect) []ui.Rect {
 }
 
 func caretOrigin(st *editor.State, box ui.Rect) ui.Point {
-	return ui.Point{X: box.X + st.TextX() - *scrollLeft(st), Y: box.Y - float32(st.ScrollY())}
+	return ui.Point{X: box.X + st.TextX() - st.ScrollX(), Y: box.Y - float32(st.ScrollY())}
 }
 
 type cursorStyle struct {
 	name  string
 	label func(locales.Messages) string
 	shape editor.CursorShape
-	draw  func(fx *caretFx, p *ui.Painter, st *editor.State, box ui.Rect, color ui.Color)
+	draw  func(fx *caretFx, p *ui.Painter, st *editor.State, box ui.Rect, color style.Color)
 }
 
 func (s cursorStyle) id() string { return "cursor_style " + s.name }
@@ -138,14 +137,14 @@ func (fx *caretFx) elapsed(p *ui.Painter) float32 {
 	return min(float32(p.Now().Sub(fx.last).Seconds()), 0.05)
 }
 
-func (fx *caretFx) glow(p *ui.Painter, st *editor.State, box ui.Rect, c ui.Color) {
+func (fx *caretFx) glow(p *ui.Painter, st *editor.State, box ui.Rect, c style.Color) {
 	for _, r := range caretRects(st, box) {
 		p.Shadow(r, 1, 0, 0, 10, 2, c.Alpha(0.55))
 		p.Fill(r, c, 1)
 	}
 }
 
-func (fx *caretFx) spark(p *ui.Painter, st *editor.State, box ui.Rect, c ui.Color) {
+func (fx *caretFx) spark(p *ui.Painter, st *editor.State, box ui.Rect, c style.Color) {
 	o, rs, dt := caretOrigin(st, box), caretRects(st, box), fx.elapsed(p)
 	live := fx.sparks[:0]
 	for _, s := range fx.sparks {
@@ -184,13 +183,13 @@ func (fx *caretFx) spark(p *ui.Painter, st *editor.State, box ui.Rect, c ui.Colo
 		p.Fill(r, c, 1)
 	}
 	if len(fx.sparks) > 0 {
-		p.AnimationFrame()
+		p.RepaintNext()
 	}
 }
 
 // smooth draws bars that glide to where the carets go rather than jump,
 // easing out, while the content scrolls under them at once.
-func (fx *caretFx) smooth(p *ui.Painter, st *editor.State, box ui.Rect, c ui.Color) {
+func (fx *caretFx) smooth(p *ui.Painter, st *editor.State, box ui.Rect, c style.Color) {
 	o, now := caretOrigin(st, box), p.Now()
 	to := relative(caretRects(st, box), o)
 	switch {
@@ -213,7 +212,7 @@ func (fx *caretFx) smooth(p *ui.Painter, st *editor.State, box ui.Rect, c ui.Col
 		p.Fill(ui.Rect{X: o.X + at.X, Y: o.Y + at.Y, W: at.W, H: at.H}, c, 1)
 	}
 	if t < 1 {
-		p.AnimationFrame()
+		p.RepaintNext()
 	}
 }
 

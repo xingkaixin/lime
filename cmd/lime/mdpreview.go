@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
 	"github.com/egoist/mygo/ui/markdown/parser"
@@ -28,14 +29,17 @@ type mdPreview struct {
 	opts            *markdown.Options
 	dir             string
 	theme           markdown.Theme
-	list            ui.ListState
+	listEl          *ui.ListElement[mdPart, partKey]
 	anchor, heading string
+	anchorSig       *ui.Signal[string]
+	cancelTimer     func()
 }
 
 type mdPart struct {
-	text string
-	head int
-	key  partKey
+	text      string
+	headLevel int
+	headSlug  string
+	key       partKey
 }
 
 // partKey is how the list knows a part as the text changes: by its text,
@@ -100,7 +104,8 @@ func (a *app) openPreview(src *doc, side bool) {
 	a.show(src)
 }
 
-func (p *mdPreview) refresh(c *ui.Context) {
+func (p *mdPreview) refresh(d *doc) {
+	c := ui.Current()
 	b := p.src.st.Buffer
 	v := b.Version()
 	if v == p.ver {
@@ -109,12 +114,19 @@ func (p *mdPreview) refresh(c *ui.Context) {
 	if v != p.seen {
 		p.seen, p.at = v, c.Now()
 	}
-	// A frame's After is for that frame: each one until then asks again.
 	if wait := previewPause - c.Now().Sub(p.at); wait > 0 {
-		c.After(wait)
+		if p.cancelTimer != nil {
+			p.cancelTimer()
+		}
+		p.cancelTimer = c.After(wait, func() {
+			p.cancelTimer = nil
+			p.refresh(d)
+			bump(d.rev)
+		})
 		return
 	}
 	p.show(b.String(), v)
+	bump(d.rev)
 }
 
 // show makes text, version ver of the source's, what p shows: whole, or
@@ -129,7 +141,6 @@ func (p *mdPreview) show(text string, ver uint64) {
 	}
 	if p.doc == nil {
 		p.doc = parser.New(parser.Default)
-		p.list.Key = func(i int) any { return p.parts[i].key }
 	}
 	d := p.doc
 	d.Set(text)
@@ -148,22 +159,23 @@ func (p *mdPreview) show(text string, ver uint64) {
 			}
 		}
 	}
-	start, head, end := 0, 0, 0
+	start, headLevel, headSlug, end := 0, 0, "", 0
 	for i := range d.Children(0) {
 		b := d.Block(i)
 		addDefs(text[end:b.Start])
 		end = b.End
 		at := strings.LastIndexByte(text[:b.Start], '\n') + 1
 		if at > start && (b.Kind == parser.Heading || at-start >= previewPart) {
-			p.parts = append(p.parts, mdPart{text: text[start:at], head: head})
-			start, head = at, 0
+			p.parts = append(p.parts, mdPart{text: text[start:at], headLevel: headLevel, headSlug: headSlug})
+			start, headLevel, headSlug = at, 0, ""
 		}
 		if at == start && b.Kind == parser.Heading {
-			head = i
+			headLevel = b.Level
+			headSlug = markdown.Slug(parser.PlainText(d.Inlines(i)))
 		}
 	}
 	addDefs(text[end:])
-	p.parts = append(p.parts, mdPart{text: text[start:], head: head})
+	p.parts = append(p.parts, mdPart{text: text[start:], headLevel: headLevel, headSlug: headSlug})
 	seen := map[string]int{}
 	for k := range p.parts {
 		t := p.parts[k].text
@@ -178,7 +190,21 @@ func (p *mdPreview) show(text string, ver uint64) {
 	}
 }
 
-func (a *app) previewOptions(c *ui.Context, p *mdPreview) *markdown.Options {
+func schemeCodeColors(sc *scheme) *markdown.CodeColors {
+	eth := sc.editorTheme()
+	cc := &markdown.CodeColors{Text: eth.Text}
+	for i := range eth.Tokens {
+		cc.Tokens[i] = markdown.TokenStyle{
+			Color:  eth.Tokens[i].Color,
+			Italic: eth.Tokens[i].Italic,
+			Bold:   eth.Tokens[i].Bold,
+		}
+	}
+	return cc
+}
+
+func (a *app) previewOptions(d *doc, p *mdPreview) *markdown.Options {
+	c := ui.Current()
 	dir := ""
 	if p.src.path != "" {
 		dir = filepath.Dir(p.src.path)
@@ -206,13 +232,13 @@ func (a *app) previewOptions(c *ui.Context, p *mdPreview) *markdown.Options {
 		th.FontSize = a.uiThemeBase.FontSize
 	}
 	p.theme = *markdown.DefaultTheme(&th)
-	p.theme.CodeFont, p.theme.CodeColors = a.set.ContentFont, a.scheme.editorTheme()
+	p.theme.CodeFont, p.theme.CodeColors = a.set.ContentFont, schemeCodeColors(a.scheme)
+	if p.anchorSig == nil {
+		p.anchorSig = ui.NewSignal("")
+	}
 	p.opts.Theme = &p.theme
-	services := c.Services()
-	p.opts.OnLink = func(link string) { a.followLink(services, p, link) }
-	// Keep Block set across frames so toggling it does not re-wrap blocks
-	// and invalidate the hovered link mid-frame, which drops ScrollIntoView.
-	p.opts.Block = p.scrollToAnchor
+	p.opts.OnLink = func(link string) { a.followLink(c, d, p, link) }
+	p.opts.Anchor = p.anchorSig.Get
 	return p.opts
 }
 
@@ -241,9 +267,11 @@ func isHeading(d *parser.Document, i int, slug string) bool {
 
 // scrollToAnchor scrolls p.heading to the top of the view, as a link to
 // it does in a browser, before the heading is built.
-func (p *mdPreview) scrollToAnchor(c *ui.Context, d *parser.Document, i int) bool {
+func (p *mdPreview) scrollToAnchor(d *parser.Document, i int) bool {
 	if p.heading != "" && isHeading(d, i, p.heading) {
-		ui.Box(c).ScrollIntoView(ui.ScrollIntoViewOptions{Block: ui.ScrollStart})
+		box := ui.Box()
+		c := ui.Current()
+		c.Post(func() { box.ScrollIntoView(ui.ScrollIntoViewOptions{Align: style.Start}) })
 		p.heading = ""
 	}
 	return false
@@ -252,12 +280,14 @@ func (p *mdPreview) scrollToAnchor(c *ui.Context, d *parser.Document, i int) boo
 // followLink goes where a link of p points: a web page to the browser, a
 // heading of p to the top, or a file, by its path from p's, to a tab, as
 // Zed's preview does. Other links do nothing.
-func (a *app) followLink(services ui.Services, p *mdPreview, link string) {
+func (a *app) followLink(c *ui.Context, d *doc, p *mdPreview, link string) {
 	if s, ok := strings.CutPrefix(link, "#"); ok {
 		if u, err := url.PathUnescape(s); err == nil {
 			s = u
 		}
 		p.anchor = s
+		p.scrollAnchorNow()
+		bump(d.rev)
 		return
 	}
 	scheme := ""
@@ -265,7 +295,7 @@ func (a *app) followLink(services ui.Services, p *mdPreview, link string) {
 		scheme = u.Scheme
 	}
 	if scheme == "http" || scheme == "https" {
-		services.OpenURL(link)
+		c.OpenURL(link)
 		return
 	}
 	path, _, _ := strings.Cut(link, "#")
@@ -281,40 +311,101 @@ func (a *app) followLink(services ui.Services, p *mdPreview, link string) {
 	}
 }
 
-func (a *app) previewTab(c *ui.Context, d *doc) {
-	p := d.md
-	p.refresh(c)
-	opts := a.previewOptions(c, p)
-	col := ui.Column(c.Key(key(d))).Grow(1).FillWidth().MinHeight(0).Background(a.scheme.bg)
-	if col.FocusWithin() && a.current() != d {
-		a.show(d)
+func (p *mdPreview) scrollAnchorNow() {
+	p.heading, p.anchor = p.anchor, ""
+	if p.heading == "" {
+		return
 	}
-	col.Children(func() {
-		// The pass after a link's builds what the click changed: the
-		// heading comes into view in it, at the top of its part, or else
-		// where its part's view finds it.
-		p.heading, p.anchor = p.anchor, ""
-		if p.heading != "" {
-			if k := slices.IndexFunc(p.parts, func(pt mdPart) bool { return pt.head > 0 && isHeading(p.doc, pt.head, p.heading) }); k >= 0 {
-				p.list.ScrollTo(k, ui.Start)
-				p.heading = ""
-			}
+	if k := slices.IndexFunc(p.parts, func(pt mdPart) bool { return pt.headLevel > 0 && pt.headSlug == strings.ToLower(p.heading) }); k >= 0 {
+		if p.listEl != nil {
+			p.listEl.ScrollTo(k, style.Start)
 		}
-		th := &p.theme
-		ui.List(c, &p.list, len(p.parts), func(k int) {
-			pt := p.parts[k]
-			top, bottom := th.BlockSpacing*th.FontSize, float32(0)
-			if pt.head > 0 {
-				top = max(top, th.Headings[p.doc.Block(pt.head).Level-1].Top*th.FontSize)
-			}
-			if k == 0 {
-				top = 24
-			}
-			if k == len(p.parts)-1 {
-				bottom = 24
-			}
-			ui.Column(c).Padding(top, 32, bottom, 32).Children(func() { markdown.View(c, pt.text, opts) })
-		}).Grow(1).FillWidth().MinHeight(0).Label(d.name())
+		p.heading = ""
+		return
+	}
+	if p.anchorSig != nil {
+		p.anchorSig.Set("")
+		p.anchorSig.Set(p.heading)
+	}
+	p.heading = ""
+}
+
+func (a *app) previewTab(d *doc) {
+	c := ui.Current()
+	p := d.md
+	ui.Watch(func() uint64 { return p.src.st.Version() }, func(uint64, uint64) {
+		p.refresh(d)
+	})
+	ui.OnCleanup(func() {
+		if p.cancelTimer != nil {
+			p.cancelTimer()
+			p.cancelTimer = nil
+		}
+	})
+	col := ui.Column().Key(key(d)).Style(
+		style.Grow(1), style.Width(style.Fill), style.MinHeight(0),
+		style.Background(func() style.Color {
+			a.l.rev.Get()
+			c.Theme()
+			return a.scheme.bg
+		}),
+	)
+	ui.Watch(func() bool { return col.FocusWithin() }, func(in, _ bool) {
+		if in && a.current() != d {
+			a.show(d)
+		}
+	})
+	col.Children(func() {
+		ui.Dynamic(func() {
+			a.l.rev.Get()
+			c.Theme()
+			opts := a.previewOptions(d, p)
+			th := &p.theme
+			ui.Show(func() bool {
+				d.rev.Get()
+				return len(p.parts) == 1
+			}, func() {
+				p.listEl = nil
+				ui.ScrollView().Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0)).Label(d.name()).Children(func() {
+					ui.Column().Style(style.Width(style.Fill), style.Padding(24, 32)).Children(func() {
+						markdown.View(func() string {
+							d.rev.Get()
+							if len(p.parts) == 0 {
+								return ""
+							}
+							return p.parts[0].text
+						}, opts)
+					})
+				})
+			}, func() {
+				list := ui.List(func() []mdPart {
+					d.rev.Get()
+					return slices.Clone(p.parts)
+				}, func(pt mdPart) partKey {
+					return pt.key
+				}, func(pt mdPart, r ui.ListRow) {
+					ui.Column().Style(style.Dynamic(func() style.Attr {
+						k := r.Index()
+						d.rev.Get()
+						top, bottom := th.BlockSpacing*th.FontSize, float32(0)
+						if pt.headLevel > 0 {
+							top = max(top, th.Headings[pt.headLevel-1].Top*th.FontSize)
+						}
+						if k == 0 {
+							top = 24
+						}
+						if k == len(p.parts)-1 {
+							bottom = 24
+						}
+						return style.Padding(top, 32, bottom, 32)
+					})).Children(func() {
+						markdown.View(pt.text, opts)
+					})
+				})
+				p.listEl = list
+				list.Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0)).Label(d.name())
+			})
+		})
 	})
 }
 

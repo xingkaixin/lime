@@ -131,7 +131,6 @@ type project struct {
 	filesGen       int
 	gen            int
 	create         *creation
-	listState      ui.ListState
 	treeRows       []treeRowItem
 	treeGen        int
 	treeBuiltGen   int
@@ -1271,12 +1270,14 @@ type creation struct {
 	dir     string
 	folder  bool
 	name    string
+	nameSig *ui.Signal[string]
 	focused bool // the input took the focus, which leaving cancels it
 }
 
 func (a *app) startCreate(dir string, folder bool) {
 	*a.proj.isOpen(dir, true) = true
-	a.proj.create = &creation{dir: dir, folder: folder}
+	a.proj.create = &creation{dir: dir, folder: folder, nameSig: ui.NewSignal("")}
+	a.touchSide()
 }
 
 func projResolveCreate(dir, name string) (string, error) {
@@ -1303,8 +1304,12 @@ func projResolveCreate(dir, name string) (string, error) {
 func (a *app) finishCreate() {
 	cr := a.proj.create
 	a.proj.create = nil
+	a.touchSide()
 	if cr == nil {
 		return
+	}
+	if cr.name == "" && cr.nameSig != nil {
+		cr.name = cr.nameSig.Peek()
 	}
 	name := strings.TrimSpace(cr.name)
 	if name == "" {

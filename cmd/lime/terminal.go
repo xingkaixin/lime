@@ -2,11 +2,13 @@ package main
 
 import (
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"lime/locales"
@@ -38,7 +40,7 @@ type termSessionOpts struct {
 }
 
 type termSession interface {
-	view(c *ui.Context) ui.Element
+	view() ui.Element
 	syncAppearance(s *scheme, set *settings)
 	dir() string
 	clearScreen() bool
@@ -50,13 +52,13 @@ type termSession interface {
 }
 
 type termTab struct {
-	keyAny    any
-	handle    ui.Handle
-	tabHandle ui.Handle
-	sess      termSession
-	title     string
-	initDir   string
-	closed    bool
+	keyAny  any
+	el      ui.Element
+	tabEl   ui.Element
+	sess    termSession
+	title   string
+	initDir string
+	closed  bool
 }
 
 func (t *termTab) name() string {
@@ -72,18 +74,19 @@ func (t *termTab) name() string {
 }
 
 type terminalDock struct {
-	open        bool
-	zoomed      bool
-	tabs        []*termTab
-	active      int
-	wantFocus   bool
-	panelHandle ui.Handle
+	open      bool
+	zoomed    bool
+	tabs      []*termTab
+	active    int
+	wantFocus bool
+	panelEl   ui.Element
 
-	findOpen   bool
-	findQuery  string
-	findFocus  bool
-	findStatus termSearchStatus
-	findHandle ui.Handle
+	findOpen     bool
+	findQuery    string
+	findQuerySig *ui.Signal[string]
+	findFocus    bool
+	findStatus   termSearchStatus
+	findEl       *ui.TextInputElement
 
 	newSession func(termSessionOpts) (termSession, error)
 }
@@ -95,7 +98,7 @@ var (
 		<path d="M4.75 6.25 7.25 8.25 4.75 10.25M8.75 10.25h2.5" />
 	</g>
 </svg>`))
-	termZoomIcon = ui.MustParseSVG([]byte(`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 10 8 5.5 12.5 10"/></svg>`))
+	termZoomIcon    = ui.MustParseSVG([]byte(`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 10 8 5.5 12.5 10"/></svg>`))
 	termRestoreIcon = ui.MustParseSVG([]byte(`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 6 8 10.5 12.5 6"/></svg>`))
 )
 
@@ -123,16 +126,16 @@ func (d *terminalDock) current() *termTab {
 	return d.tabs[d.active]
 }
 
-func (d *terminalDock) viewFocused(c *ui.Context) bool {
+func (d *terminalDock) viewFocused() bool {
 	if !d.open {
 		return false
 	}
 	t := d.current()
-	return t != nil && t.handle.Focused(c)
+	return t != nil && t.el.Focused()
 }
 
-func (d *terminalDock) panelFocused(c *ui.Context) bool {
-	return d.open && d.panelHandle.FocusWithin(c)
+func (d *terminalDock) panelFocused() bool {
+	return d.open && d.panelEl.FocusWithin()
 }
 
 func (a *app) terminalDir() string {
@@ -234,12 +237,15 @@ func (a *app) showTerminal() {
 	}
 	a.term.open = true
 	a.focusTerminal()
+	a.touchLayout()
 }
 
 func (a *app) hideTerminal() {
 	a.endTerminalFind(false)
 	a.term.open = false
 	a.term.wantFocus = false
+	a.touchLayout()
+	a.touchTerm()
 	a.focusGroup(a.focus)
 }
 
@@ -247,8 +253,9 @@ func (a *app) focusTerminal() {
 	if !a.term.open || len(a.term.tabs) == 0 {
 		return
 	}
-	a.focused = place{}
+	a.setFocused(place{})
 	a.term.wantFocus = true
+	a.touchTerm()
 }
 
 func (a *app) newTerminal() {
@@ -283,6 +290,7 @@ func (a *app) openTerminalInDir(dir string) *termTab {
 			win.Update(func() {
 				if !tab.closed {
 					tab.title = title
+					a.touchTerm()
 				}
 			})
 		},
@@ -297,6 +305,7 @@ func (a *app) openTerminalInDir(dir string) *termTab {
 		onSearch: func(s termSearchStatus) {
 			if a.term.current() == tab {
 				a.term.findStatus = s
+				a.touchTerm()
 			}
 		},
 		onZoom: func(steps int, reset bool) bool {
@@ -324,6 +333,8 @@ func (a *app) openTerminalInDir(dir string) *termTab {
 	a.term.open = true
 	a.endTerminalFind(false)
 	a.focusTerminal()
+	a.touchLayout()
+	a.touchTerm()
 	return tab
 }
 
@@ -338,6 +349,7 @@ func (a *app) selectTerminal(i int) {
 		a.term.active = i
 	}
 	a.focusTerminal()
+	a.touchTerm()
 }
 
 func (a *app) stepTerminal(delta int) {
@@ -371,6 +383,8 @@ func (a *app) closeTerminalTab(tab *termTab) {
 		a.term.open = false
 		a.term.zoomed = false
 		a.term.wantFocus = false
+		a.touchLayout()
+		a.touchTerm()
 		a.focusGroup(a.focus)
 		return
 	}
@@ -380,6 +394,7 @@ func (a *app) closeTerminalTab(tab *termTab) {
 	if a.term.open {
 		a.focusTerminal()
 	}
+	a.touchTerm()
 }
 
 func (a *app) clearTerminal() {
@@ -397,6 +412,8 @@ func (a *app) toggleTerminalZoom() {
 	}
 	a.term.zoomed = !a.term.zoomed
 	a.focusTerminal()
+	a.touchLayout()
+	a.touchTerm()
 }
 
 func (a *app) closeAllTerminals() {
@@ -412,6 +429,8 @@ func (a *app) closeAllTerminals() {
 	a.term.zoomed = false
 	a.term.findOpen = false
 	a.term.wantFocus = false
+	a.touchLayout()
+	a.touchTerm()
 }
 
 func (a *app) showTerminalFind() {
@@ -420,10 +439,14 @@ func (a *app) showTerminalFind() {
 	}
 	a.term.findOpen = true
 	a.term.findFocus = true
-	a.focused = place{}
+	if a.term.findQuerySig != nil {
+		a.term.findQuerySig.Set(a.term.findQuery)
+	}
+	a.setFocused(place{})
 	if a.term.findQuery != "" {
 		a.term.current().sess.search(a.term.findQuery)
 	}
+	a.touchTerm()
 }
 
 func (a *app) endTerminalFind(refocus bool) {
@@ -439,6 +462,7 @@ func (a *app) endTerminalFind(refocus bool) {
 	if refocus {
 		a.focusTerminal()
 	}
+	a.touchTerm()
 }
 
 func (a *app) terminalFindNext() {
@@ -512,236 +536,439 @@ func resolveTerminalLink(link, baseDir string) (path string, line, col int, ok b
 	return p, arg.line, arg.col, true
 }
 
-func (a *app) workspaceView(c *ui.Context) {
-	if !a.term.open {
-		a.groupsView(c)
-		return
+func (a *app) workspaceView() {
+	type wsMode struct {
+		open, zoomed, comfortable bool
 	}
-	if a.term.zoomed {
-		a.terminalPanel(c)
-		return
-	}
-	if a.set.TerminalSplit < 20 || a.set.TerminalSplit > 85 {
-		a.set.TerminalSplit = defaultTerminalSplit
-	}
-	sp := ui.SplitVerticalPercent(c, &a.set.TerminalSplit, func() {
-		a.groupsView(c)
-	}, func() {
-		a.terminalPanel(c)
-	}).Grow(1).FillWidth().MinHeight(0)
-	if a.comfortable() {
-		sp.SplitGap(0)
-	}
+	swapOn(func() wsMode {
+		a.layoutRev.Get()
+		a.l.rev.Get()
+		return wsMode{open: a.term.open, zoomed: a.term.zoomed, comfortable: a.comfortable()}
+	}, func(m wsMode) {
+		if !m.open {
+			a.groupsView()
+			return
+		}
+		if m.zoomed {
+			a.terminalPanel()
+			return
+		}
+		if a.set.TerminalSplit < 20 || a.set.TerminalSplit > 85 {
+			a.set.TerminalSplit = defaultTerminalSplit
+		}
+		if a.termSplitSig.Peek() != a.set.TerminalSplit {
+			a.termSplitSig.Set(a.set.TerminalSplit)
+		}
+		sp := ui.SplitVerticalPercent(a.termSplitSig, func() {
+			a.groupsView()
+		}, func() {
+			a.terminalPanel()
+		})
+		if m.comfortable {
+			sp.Gap(0)
+		}
+		sp.Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0))
+	})
 }
 
-func (a *app) terminalPanel(c *ui.Context) {
-	ch := a.shell(c)
-	panel := ui.Column(c.Key("terminal_panel")).Bind(&a.term.panelHandle).Grow(1).FillWidth().MinHeight(0)
+func (a *app) terminalPanel() {
+	c := ui.Current()
+	panelAttrs := []style.Attr{style.Grow(1), style.Width(style.Fill), style.MinHeight(0)}
 	if a.comfortable() {
-		panel.Padding(cardGap/2, cardGap/2, cardGap/2, cardGap/2)
+		panelAttrs = append(panelAttrs, style.Padding(cardGap/2, cardGap/2, cardGap/2, cardGap/2))
 	}
+	panel := ui.Column().Key("terminal_panel").Ref(&a.term.panelEl).Style(panelAttrs...)
 	panel.Children(func() {
-		card := ui.Column(c).Grow(1).FillWidth().MinHeight(0).Background(a.scheme.bg)
-		if a.comfortable() {
-			card.Radius(cardRadius).Clip()
+		cardAttrs := []style.Attr{
+			style.Grow(1), style.Width(style.Fill), style.MinHeight(0),
+			style.Background(func() style.Color {
+				a.l.rev.Get()
+				c.Theme()
+				return a.scheme.bg
+			}),
 		}
-		card.Children(func() {
-			a.terminalHeader(c, ch)
-			if a.term.findOpen {
-				a.terminalFindBar(c)
-			}
-			a.terminalBody(c)
+		if a.comfortable() {
+			cardAttrs = append(cardAttrs, style.Radius(cardRadius), style.Overflow(style.Clip))
+		}
+		ui.Column().Style(cardAttrs...).Children(func() {
+			a.terminalHeader()
+			ui.Show(func() bool {
+				a.termRev.Get()
+				return a.term.findOpen
+			}, func() {
+				a.terminalFindBar()
+			})
+			a.terminalBody()
 		})
 	})
 }
 
-func (a *app) terminalHeader(c *ui.Context, ch chrome) {
-	bar := ui.Row(c).FillWidth().Height(max(float32(termHeaderHeight), uiFontSize(c, -1)+18)).Shrink(0).Padding(0, 6).Gap(4).
-		AlignItems(ui.Center).Background(ch.bg).KeepFocus()
+func (a *app) terminalHeader() {
+	c := ui.Current()
+	bar := ui.Row().Style(
+		style.Width(style.Fill), style.NoShrink(true), style.Padding(0, 6), style.Gap(4), style.Align(style.Center),
+		style.Dynamic(func() style.Attr {
+			a.l.rev.Get()
+			c.Theme()
+			return style.Of(
+				style.Height(max(float32(termHeaderHeight), a.uiFontSize(-1)+18)),
+				style.Background(a.shell().bg),
+			)
+		}),
+	).KeepFocus()
 	bar.Children(func() {
-		tabs := ui.Row(c).Grow(1).MinWidth(0).AlignItems(ui.Stretch).Gap(2)
+		tabs := ui.Row().Style(style.Grow(1), style.MinWidth(0), style.Align(style.Stretch), style.Gap(2))
 		tabs.Children(func() {
-			for i, tab := range slices.Clone(a.term.tabs) {
-				a.terminalTabItem(c, i, tab, i == a.term.active)
-			}
-			tip := locales.TerminalNew()
-			if k := a.l.keys.text("new_terminal"); k != "" {
-				tip += "  " + k
-			}
-			add := ui.ButtonBase(c).Width(22).Height(22).Shrink(0).AlignSelf(ui.Center).Radius(4).Center().
-				Transition(colorFade).Label(locales.TerminalNew()).Tooltip(tip).OnClick(a.newTerminal)
-			if add.Hovered() {
-				add.Background(ch.hover)
-			}
+			ui.For(func() []*termTab {
+				a.termRev.Get()
+				return slices.Clone(a.term.tabs)
+			}, func(tab *termTab) any {
+				return key(tab)
+			}, func(tab *termTab) {
+				a.terminalTabItem(tab)
+			})
+			add := ui.ButtonBase().Style(
+				style.Width(22), style.Height(22), style.NoShrink(true),
+				style.AlignSelf(style.Center), style.Radius(4),
+				style.Align(style.Center), style.Justify(style.Center),
+				style.Hover(style.Background(style.Palette.SurfaceHover)),
+				colorFadeAnim,
+			).Label(locales.TerminalNew()).Tooltip(func() string {
+				a.l.rev.Get()
+				tip := locales.TerminalNew()
+				if k := a.l.keys.text("new_terminal"); k != "" {
+					tip += "  " + k
+				}
+				return tip
+			}).OnClick(a.newTerminal)
 			add.Children(func() {
-				ui.Text(c, "+").FontSize(uiFontSize(c, 2)).TextColor(ch.muted)
+				ui.Text("+").Style(style.Dynamic(func() style.Attr {
+					a.l.rev.Get()
+					c.Theme()
+					return style.Of(style.FontSize(a.uiFontSize(2)), style.TextColor(a.shell().muted))
+				}))
 			})
 		})
-		a.terminalHeaderButtons(c, ch)
+		a.terminalHeaderButtons()
 	})
-	if !a.comfortable() {
-		ui.Box(c).FillWidth().Height(1).Shrink(0).Background(ch.line)
-	}
+	ui.Show(func() bool {
+		a.l.rev.Get()
+		return !a.comfortable()
+	}, func() {
+		ui.Box().Style(
+			style.Width(style.Fill), style.Height(1), style.NoShrink(true),
+			style.Background(func() style.Color {
+				a.l.rev.Get()
+				c.Theme()
+				return a.shell().line
+			}),
+		)
+	})
 }
 
-func (a *app) terminalTabItem(c *ui.Context, i int, tab *termTab, active bool) {
-	ch := a.shell(c)
-	bg, fg := ch.bg, ch.muted
-	row := ui.Row(c.Key(key(tab))).Bind(&tab.tabHandle).AlignItems(ui.Center).Gap(6).Padding(0, 6, 0, 8).
-		MinWidth(termTabMinW).MaxWidth(termTabMaxW).Shrink(1).Height(max(24, uiFontSize(c, -1)+12)).AlignSelf(ui.Center).Radius(5).
-		Transition(colorFade).Label(tab.name()).OnClick(func() { a.selectTerminal(i) }).
-		HandleInput(func(ev ui.InputEvent) bool {
-			if ev.Button != 2 {
-				return false
-			}
-			switch ev.Kind {
-			case ui.InputPointerDown:
-				return true
-			case ui.InputPointerUp:
-				bounds := tab.tabHandle.Bounds(c)
-				if !ev.Canceled && ev.X >= 0 && ev.Y >= 0 && ev.X < bounds.W && ev.Y < bounds.H {
-					a.closeTerminalTab(tab)
-				}
-				return true
-			}
-			return false
-		})
-	hovered := row.Hovered()
-	switch {
-	case active:
-		bg, fg = ch.tab, ch.text
-	case hovered:
-		bg = ch.hover
+func (a *app) terminalTabItem(tab *termTab) {
+	c := ui.Current()
+	isActive := func() bool {
+		a.termRev.Get()
+		return a.term.current() == tab
 	}
-	row.Background(bg)
+	fgColor := func() style.Color {
+		a.l.rev.Get()
+		c.Theme()
+		ch := a.shell()
+		if isActive() {
+			return ch.text
+		}
+		return ch.muted
+	}
+	row := ui.Row().Ref(&tab.tabEl).Style(
+		style.Align(style.Center), style.Gap(6), style.Padding(0, 6, 0, 8),
+		style.MinWidth(termTabMinW), style.MaxWidth(termTabMaxW), style.Shrink(1),
+		style.AlignSelf(style.Center), style.Radius(5),
+		style.Hover(style.Background(style.Palette.SurfaceHover)),
+		colorFadeAnim,
+		style.Dynamic(func() style.Attr {
+			a.l.rev.Get()
+			c.Theme()
+			ch := a.shell()
+			bg := ch.bg
+			if isActive() {
+				bg = ch.tab
+			}
+			return style.Of(style.Height(max(24, a.uiFontSize(-1)+12)), style.Background(bg))
+		}),
+	).Label(func() string {
+		a.termRev.Get()
+		return tab.name()
+	}).OnClick(func() {
+		if idx := slices.Index(a.term.tabs, tab); idx >= 0 {
+			a.selectTerminal(idx)
+		}
+	}).OnPointer(func(ev ui.PointerEvent) {
+		if ev.Button == 2 && ev.Kind == ui.PointerRelease {
+			bounds := tab.tabEl.Bounds()
+			if ev.X >= 0 && ev.Y >= 0 && ev.X < bounds.W && ev.Y < bounds.H {
+				a.closeTerminalTab(tab)
+			}
+		}
+	})
 	row.Children(func() {
-		ui.Icon(c, terminalIcon).Size(12, 12).TextColor(fg).Shrink(0)
-		ui.Text(c, tab.name()).FontSize(uiFontSize(c, -1)).TextColor(fg).SingleLine().Ellipsis("…").Grow(1).Shrink(1).MinWidth(0)
-		btn := ui.Box(c).Width(16).Height(16).Radius(4).Center().Transition(colorFade).
-			Label(locales.TabClose(tab.name())).OnClick(func() { a.closeTerminalTab(tab) })
-		if btn.Hovered() {
-			btn.Background(ch.muted.Alpha(0.2))
-		}
+		ui.Icon(terminalIcon).Style(style.Width(12), style.Height(12), style.NoShrink(true), style.TextColor(fgColor))
+		ui.Text(func() string {
+			a.termRev.Get()
+			return tab.name()
+		}).Style(
+			style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.Shrink(1), style.MinWidth(0),
+			style.Dynamic(func() style.Attr {
+				a.l.rev.Get()
+				c.Theme()
+				return style.Of(style.FontSize(a.uiFontSize(-1)), style.TextColor(fgColor()))
+			}),
+		)
+		btn := ui.Box().Style(
+			style.Width(16), style.Height(16), style.Radius(4),
+			style.Align(style.Center), style.Justify(style.Center),
+			style.Hover(style.Background(style.Palette.SurfaceHover)),
+			colorFadeAnim,
+		).Label(func() string {
+			a.termRev.Get()
+			return locales.TabClose(tab.name())
+		}).OnClick(func() { a.closeTerminalTab(tab) })
 		btn.Children(func() {
-			ui.Text(c, "×").FontSize(uiFontSize(c, -1)).TextColor(fg)
+			ui.Text("×").Style(style.Dynamic(func() style.Attr {
+				a.l.rev.Get()
+				c.Theme()
+				return style.Of(style.FontSize(a.uiFontSize(-1)), style.TextColor(fgColor()))
+			}))
 		})
 	})
 }
 
-func (a *app) terminalHeaderButtons(c *ui.Context, ch chrome) {
-	zoomIcon := termZoomIcon
-	zoomLabel := locales.TerminalMaximize()
-	if a.term.zoomed {
-		zoomIcon = termRestoreIcon
-		zoomLabel = locales.TerminalRestore()
-	}
-	zoomTip := zoomLabel
-	if k := a.l.keys.text("toggle_terminal_zoom"); k != "" {
-		zoomTip += "  " + k
-	}
-	closeTip := locales.TerminalHide()
-	if k := a.l.keys.text("toggle_terminal"); k != "" {
-		closeTip += "  " + k
-	}
-	btn := func(icon *ui.SVG, label, tip string, click func()) {
-		b := ui.ButtonBase(c.Key(label)).Width(22).Height(22).Shrink(0).Radius(4).Center().
-			Transition(colorFade).Label(label).Tooltip(tip).OnClick(click)
-		fg := ch.muted
-		if b.Hovered() {
-			b.Background(ch.hover)
-			fg = ch.text
-		}
+func (a *app) terminalHeaderButtons() {
+	c := ui.Current()
+	btn := func(icon func() *ui.SVG, label, tip func() string, keyStr string, click func()) {
+		b := ui.ButtonBase().Key(keyStr).Style(
+			style.Width(22), style.Height(22), style.NoShrink(true), style.Radius(4),
+			style.Align(style.Center), style.Justify(style.Center),
+			style.Hover(style.Background(style.Palette.SurfaceHover)),
+			colorFadeAnim,
+		).Label(label).Tooltip(tip).OnClick(click)
 		b.Children(func() {
-			ui.Icon(c, icon).Size(12, 12).TextColor(fg)
+			ui.Icon(icon).Style(style.Width(12), style.Height(12), style.TextColor(func() style.Color {
+				a.l.rev.Get()
+				c.Theme()
+				return a.shell().muted
+			}))
 		})
 	}
-	ui.Row(c).Shrink(0).Gap(2).AlignItems(ui.Center).Children(func() {
-		btn(zoomIcon, zoomLabel, zoomTip, a.toggleTerminalZoom)
-		btn(closeIcon, locales.TerminalHide(), closeTip, a.hideTerminal)
+	ui.Row().Style(style.NoShrink(true), style.Gap(2), style.Align(style.Center)).Children(func() {
+		btn(func() *ui.SVG {
+			a.termRev.Get()
+			if a.term.zoomed {
+				return termRestoreIcon
+			}
+			return termZoomIcon
+		}, func() string {
+			a.termRev.Get()
+			if a.term.zoomed {
+				return locales.TerminalRestore()
+			}
+			return locales.TerminalMaximize()
+		}, func() string {
+			a.termRev.Get()
+			a.l.rev.Get()
+			lbl := locales.TerminalMaximize()
+			if a.term.zoomed {
+				lbl = locales.TerminalRestore()
+			}
+			if k := a.l.keys.text("toggle_terminal_zoom"); k != "" {
+				lbl += "  " + k
+			}
+			return lbl
+		}, "term_zoom", a.toggleTerminalZoom)
+
+		btn(func() *ui.SVG { return closeIcon },
+			func() string { return locales.TerminalHide() },
+			func() string {
+				a.l.rev.Get()
+				tip := locales.TerminalHide()
+				if k := a.l.keys.text("toggle_terminal"); k != "" {
+					tip += "  " + k
+				}
+				return tip
+			}, "term_hide", a.hideTerminal)
 	})
 }
 
-func (a *app) terminalFindBar(c *ui.Context) {
-	ch := a.scheme.chrome()
-	t := a.term.current()
-	small := uiFontSize(c, -1)
-	ui.Row(c.Key("terminal_find")).FillWidth().Height(max(32, small+20)).Shrink(0).Padding(0, 8).Gap(6).
-		AlignItems(ui.Center).Background(ch.panel).Children(func() {
-		in := ui.TextInputBase(c, &a.term.findQuery).Bind(&a.term.findHandle).Width(220).Height(max(22, small+10)).
-			Padding(0, 6).Radius(4).Background(a.scheme.bg).Border(1, ch.line).TextColor(ch.text).
-			FontSize(small).Placeholder(locales.Find()).Label(locales.Find()).
-			OnSubmit(a.terminalFindNext).
-			OnShortcut(ui.Shift, ui.KeyEnter, a.terminalFindPrev).
-			OnShortcut(0, ui.KeyEscape, func() { a.endTerminalFind(true) })
-		if a.term.findFocus {
-			a.term.findFocus = false
-			a.term.findHandle.Focus(c)
-			a.term.findHandle.SelectAll(c)
-		}
-		if in.Changed() && t != nil && t.sess != nil {
-			if a.term.findQuery == "" {
+func (a *app) terminalFindBar() {
+	c := ui.Current()
+	if a.term.findQuerySig == nil {
+		a.term.findQuerySig = ui.NewSignal(a.term.findQuery)
+	}
+	ui.Watch(func() string { return a.term.findQuerySig.Get() }, func(q, _ string) {
+		a.term.findQuery = q
+		if t := a.term.current(); t != nil && t.sess != nil {
+			if q == "" {
 				a.term.findStatus = termSearchStatus{}
 				t.sess.endSearch()
 			} else {
-				t.sess.search(a.term.findQuery)
+				t.sess.search(q)
 			}
 		}
-		if a.term.findQuery != "" {
-			status := "0/0"
-			if a.term.findStatus.Total > 0 {
-				status = fmt.Sprintf("%d/%d", a.term.findStatus.Selected, a.term.findStatus.Total)
+		a.touchTerm()
+	})
+	ui.Row().Key("terminal_find").Style(
+		style.Width(style.Fill), style.NoShrink(true), style.Padding(0, 8), style.Gap(6), style.Align(style.Center),
+		style.Dynamic(func() style.Attr {
+			a.l.rev.Get()
+			c.Theme()
+			return style.Of(
+				style.Height(max(32, a.uiFontSize(-1)+20)),
+				style.Background(a.scheme.chrome().panel),
+			)
+		}),
+	).Children(func() {
+		in := ui.TextInputBase(a.term.findQuerySig).Placeholder(locales.Find()).OnSubmit(a.terminalFindNext)
+		a.term.findEl = in
+		in.Style(
+			style.Width(220), style.Padding(0, 6), style.Radius(4), style.BorderWidth(1),
+			style.Dynamic(func() style.Attr {
+				a.l.rev.Get()
+				c.Theme()
+				ch := a.scheme.chrome()
+				small := a.uiFontSize(-1)
+				return style.Of(
+					style.Height(max(22, small+10)),
+					style.Background(a.scheme.bg),
+					style.BorderColor(ch.line),
+					style.TextColor(ch.text),
+					style.FontSize(small),
+				)
+			}),
+		).Label(locales.Find()).
+			OnShortcut(ui.Shift, ui.KeyEnter, a.terminalFindPrev).
+			OnShortcut(0, ui.KeyEscape, func() { a.endTerminalFind(true) })
+		ui.Effect(func() {
+			a.termRev.Get()
+			if a.term.findFocus {
+				a.term.findFocus = false
+				in.Focus()
+				in.SetTextSelection(0, math.MaxInt)
 			}
-			ui.Text(c, status).FontSize(uiFontSize(c, -2)).TextColor(ch.muted).SingleLine().Shrink(0)
-		}
-		a.smallButton(c, locales.FindPrevious(), false, a.terminalFindPrev)
-		a.smallButton(c, locales.Find(), false, a.terminalFindNext)
-		ui.Box(c).Grow(1)
-		closeBtn := ui.ButtonBase(c).Width(20).Height(20).Radius(4).Center().Transition(colorFade).
-			Label(locales.SettingsClose()).OnClick(func() { a.endTerminalFind(true) })
-		if closeBtn.Hovered() {
-			closeBtn.Background(ch.hover)
-		}
+		})
+		ui.Show(func() bool { return a.term.findQuerySig.Get() != "" }, func() {
+			ui.Text(func() string {
+				a.termRev.Get()
+				if a.term.findStatus.Total > 0 {
+					return fmt.Sprintf("%d/%d", a.term.findStatus.Selected, a.term.findStatus.Total)
+				}
+				return "0/0"
+			}).Style(
+				style.SingleLine(true), style.NoShrink(true),
+				style.Dynamic(func() style.Attr {
+					a.l.rev.Get()
+					c.Theme()
+					return style.Of(style.FontSize(a.uiFontSize(-2)), style.TextColor(a.scheme.chrome().muted))
+				}),
+			)
+		})
+		a.smallButton(locales.FindPrevious, false, a.terminalFindPrev)
+		a.smallButton(locales.Find, false, a.terminalFindNext)
+		ui.Box().Style(style.Grow(1))
+		closeBtn := ui.ButtonBase().Style(
+			style.Width(20), style.Height(20), style.Radius(4),
+			style.Align(style.Center), style.Justify(style.Center),
+			style.Hover(style.Background(style.Palette.SurfaceHover)),
+			colorFadeAnim,
+		).Label(locales.SettingsClose()).OnClick(func() { a.endTerminalFind(true) })
 		closeBtn.Children(func() {
-			ui.Icon(c, closeIcon).Size(10, 10).TextColor(ch.muted)
+			ui.Icon(closeIcon).Style(style.Width(10), style.Height(10), style.TextColor(func() style.Color {
+				a.l.rev.Get()
+				c.Theme()
+				return a.scheme.chrome().muted
+			}))
 		})
 	})
-	ui.Box(c).FillWidth().Height(1).Shrink(0).Background(ch.line)
+	ui.Box().Style(
+		style.Width(style.Fill), style.Height(1), style.NoShrink(true),
+		style.Background(func() style.Color {
+			a.l.rev.Get()
+			c.Theme()
+			return a.scheme.chrome().line
+		}),
+	)
 }
 
-func (a *app) terminalBody(c *ui.Context) {
-	tab := a.term.current()
-	if tab == nil || tab.sess == nil {
-		return
-	}
-	tab.sess.syncAppearance(a.scheme, a.set)
-	el := tab.sess.view(c.Key(key(tab))).Bind(&tab.handle).Grow(1).FillWidth().MinHeight(0)
-	if a.term.wantFocus {
-		a.term.wantFocus = false
-		tab.handle.Focus(c)
-	}
-	_ = el
+func (a *app) terminalBody() {
+	c := ui.Current()
+	ui.DynamicOn(func() *termTab {
+		a.termRev.Get()
+		return a.term.current()
+	}, func(tab *termTab) {
+		if tab == nil || tab.sess == nil {
+			return
+		}
+		tab.sess.syncAppearance(a.scheme, a.set)
+		ui.Effect(func() {
+			a.l.rev.Get()
+			c.Theme()
+			tab.sess.syncAppearance(a.scheme, a.set)
+		})
+		tab.sess.view().Key(key(tab)).Ref(&tab.el).Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0))
+		ui.Watch(func() bool { return tab.el.Focused() }, func(in, _ bool) {
+			if in != a.termFocused {
+				a.termFocused = in
+				a.touchTerm()
+			}
+		})
+		ui.Effect(func() {
+			a.termRev.Get()
+			if a.term.wantFocus {
+				a.term.wantFocus = false
+				tab.el.Focus()
+			}
+		})
+	})
 }
 
-func (a *app) terminalPanelButton(c *ui.Context) {
+func (a *app) terminalPanelButton() {
 	if !terminalSupported && a.term.newSession == nil {
 		return
 	}
-	ch := a.shell(c)
-	on := a.term.open
-	tint := ch.muted
-	if on {
-		tint = ch.text
-	}
-	tip := locales.TerminalPanel()
-	if k := a.l.keys.text("toggle_terminal"); k != "" {
-		tip += "  " + k
-	}
-	btn := ui.ToggleBase(c.Key("toggle_terminal"), &on).Width(22).Height(20).Radius(4).Center().Transition(colorFade).
-		Label(locales.TerminalPanel()).Tooltip(tip).OnClick(func() { a.run("toggle_terminal") })
-	if btn.Hovered() {
-		btn.Background(ch.hover)
-	}
+	c := ui.Current()
+	onSig := ui.NewSignal(a.term.open)
+	ui.Watch(func() bool {
+		a.layoutRev.Get()
+		a.termRev.Get()
+		return a.term.open
+	}, func(v, _ bool) {
+		onSig.Set(v)
+	})
+	btn := ui.ToggleBase(onSig).Key("toggle_terminal").Style(
+		style.Width(22), style.Height(20), style.Radius(4),
+		style.Align(style.Center), style.Justify(style.Center),
+		style.Hover(style.Background(style.Palette.SurfaceHover)),
+		colorFadeAnim,
+	).Label(locales.TerminalPanel()).Tooltip(func() string {
+		a.l.rev.Get()
+		tip := locales.TerminalPanel()
+		if k := a.l.keys.text("toggle_terminal"); k != "" {
+			tip += "  " + k
+		}
+		return tip
+	}).OnClick(func() { a.run("toggle_terminal") })
 	btn.Children(func() {
-		ui.Icon(c, terminalIcon).Size(treeIcon, treeIcon).TextColor(tint)
+		ui.Icon(terminalIcon).Style(
+			style.Width(treeIcon), style.Height(treeIcon),
+			style.TextColor(func() style.Color {
+				a.l.rev.Get()
+				c.Theme()
+				ch := a.shell()
+				if onSig.Get() {
+					return ch.text
+				}
+				return ch.muted
+			}),
+		)
 	})
 }

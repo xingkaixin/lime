@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 	"github.com/egoist/mygo/ui/markdown/parser"
@@ -56,23 +57,27 @@ func TestMarkdownPreview(t *testing.T) {
 		t.Fatalf("the preview did not follow the edit: %q", tt.Texts())
 	}
 
-	if err := tt.Click("the site"); err != nil {
-		t.Fatal(err)
+	clickLink := func(para, prefix string) {
+		t.Helper()
+		r, ok := tt.Find(para)
+		if !ok {
+			t.Fatalf("missing paragraph %q", para)
+		}
+		w := ui.ShapeText(prefix, s.Of(s.FontSize(p.md.theme.FontSize)), 0).Width
+		tt.ClickAt(ui.Point{X: r.X + w, Y: r.Y + r.H/2})
 	}
+	const linksPara = "See the guide, the site and the end."
+	clickLink(linksPara, "See the guide, the s")
 	if got := tt.OpenedURLs(); !slices.Equal(got, []string{"https://example.com"}) {
 		t.Fatalf("opened %q", got)
 	}
-	if err := tt.Click("the end"); err != nil {
-		t.Fatal(err)
-	}
+	clickLink(linksPara, "See the guide, the site and the e")
 	if r, ok := tt.Find("The End"); !ok || r.Y < 0 || r.Y > 100 {
 		t.Fatalf("the end's link left its heading at %v, shown %v", r.Y, ok)
 	}
-	p.md.list.ScrollTo(0, ui.Start)
+	p.md.listEl.ScrollTo(0, s.Start)
 	tt.Frame()
-	if err := tt.Click("the guide"); err != nil {
-		t.Fatal(err)
-	}
+	clickLink(linksPara, "See the g")
 	if d := a.current(); d.path != guide {
 		t.Fatalf("the guide's link opened %q", d.path)
 	}
@@ -121,12 +126,15 @@ func TestPreviewAnchorScroll(t *testing.T) {
 	tt := ui.NewTester(a.view, 900, 600)
 
 	p := a.current().md
-	if len(p.parts) != 1 || p.parts[0].head != 0 {
+	if len(p.parts) != 1 || p.parts[0].headLevel != 0 {
 		t.Fatalf("expected unsplit preview, got %d parts", len(p.parts))
 	}
-	if err := tt.Click("the end"); err != nil {
-		t.Fatal(err)
+	r, ok := tt.Find("See the end.")
+	if !ok {
+		t.Fatalf("missing paragraph in %q", tt.Texts())
 	}
+	w := ui.ShapeText("See the e", s.Of(s.FontSize(p.theme.FontSize)), 0).Width
+	tt.ClickAt(ui.Point{X: r.X + w, Y: r.Y + r.H/2})
 	if r, ok := tt.Find("The End"); !ok || r.H <= 0 || r.Y < 0 || r.Y > 100 {
 		t.Fatalf("the end's link left its heading at %v, shown %v", r, ok)
 	}

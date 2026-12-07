@@ -6,7 +6,6 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 )
 
@@ -373,8 +372,8 @@ func (a *app) complete(d *doc, r editor.CompletionRequest) {
 // typing closes the completions before text is typed that makes the word
 // typed one of them, for complete to decide whether they show: the
 // editor would otherwise narrow them down itself.
-func (a *app) typing(d *doc, ev ui.InputEvent) {
-	if ev.Kind != ui.InputText || d.words == nil || a.others == nil {
+func (a *app) typing(d *doc, ev editor.InputEvent) {
+	if ev.Kind != editor.InputText || d.words == nil || a.others == nil {
 		return
 	}
 	b := d.st.Buffer

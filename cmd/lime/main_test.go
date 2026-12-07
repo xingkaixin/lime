@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 
@@ -45,12 +46,16 @@ func TestSublimeInput(t *testing.T) {
 	}
 	tt.Key(0, ui.KeyEscape)
 	r, _ := tt.Find("Code editor")
-	tt.ClickAtWith(ui.Cmd, r.X+r.W/2, r.Y+8)
+	tt.HoldModifiers(ui.Cmd)
+	tt.ClickAt(ui.Point{X: r.X + r.W/2, Y: r.Y + 8})
+	tt.HoldModifiers(0)
 	if n := len(st.Selections()); n != 2 {
 		t.Fatalf("Cmd+click: %d carets, want 2", n)
 	}
 	st.SetSelections(editor.Selection{Anchor: 0, Head: 5}, editor.Selection{Anchor: 6, Head: 11})
-	tt.ClickAtWith(ui.Cmd|ui.Shift, r.X+r.W/2, r.Y+8)
+	tt.HoldModifiers(ui.Cmd | ui.Shift)
+	tt.ClickAt(ui.Point{X: r.X + r.W/2, Y: r.Y + 8})
+	tt.HoldModifiers(0)
 	if got := st.Selections(); len(got) != 1 || got[0] != (editor.Selection{Anchor: 6, Head: 11}) {
 		t.Fatalf("Cmd+Shift+click: %v, want the second line's selection", got)
 	}
@@ -67,21 +72,21 @@ func TestDragPastSide(t *testing.T) {
 	tt := ui.NewTester(a.view, 800, 500)
 	d := a.current()
 	r, _ := tt.Find("Code editor")
-	tt.Press(r.X+r.W/2, r.Y+8)
-	tt.Move(r.X+r.W+40, r.Y+8)
+	tt.Press(ui.Point{X: r.X + r.W/2, Y: r.Y + 8}, 0)
+	tt.MoveTo(ui.Point{X: r.X + r.W + 40, Y: r.Y + 8})
 	head := d.st.Cursor()
 	tt.Advance(200 * time.Millisecond)
 	right := d.st.Cursor()
 	if right <= head {
 		t.Fatalf("the selection stayed at %d, from %d", right, head)
 	}
-	tt.Move(r.X+5, r.Y+8)
+	tt.MoveTo(ui.Point{X: r.X + 5, Y: r.Y + 8})
 	tt.Advance(100 * time.Millisecond)
 	left := d.st.Cursor()
 	if left >= right {
 		t.Fatalf("dragging past the left did not scroll back: %d, from %d", left, right)
 	}
-	tt.Release(r.X+5, r.Y+8)
+	tt.Release(ui.Point{X: r.X + 5, Y: r.Y + 8})
 	tt.Advance(200 * time.Millisecond)
 	if got := d.st.Cursor(); got != left {
 		t.Fatalf("scrolling went on after the release: %d, from %d", got, left)
@@ -126,8 +131,8 @@ func TestTabs(t *testing.T) {
 
 	tt.Frame()
 	r, _ := tt.Find("Tab bar")
-	tt.ClickAt(r.X+r.W/2, r.Y+r.H/2)
-	tt.ClickAt(r.X+r.W/2, r.Y+r.H/2)
+	tt.ClickCount(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2}, 1)
+	tt.ClickCount(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2}, 2)
 	if n := a.docCount(); n != 2 || a.current().path != "" {
 		t.Fatalf("double click on the tab bar: %d tabs", n)
 	}
@@ -179,9 +184,9 @@ func TestTabDrag(t *testing.T) {
 	tt := ui.NewTester(a.view, 900, 300)
 	tt.Frame()
 	r, _ := tt.Find("one")
-	tt.Press(r.X+20, r.Y+17)
+	tt.Press(ui.Point{X: r.X + 20, Y: r.Y + 17}, 0)
 	for x := float32(20); x <= 260; x += 20 {
-		tt.Move(r.X+20+x, r.Y+17)
+		tt.MoveTo(ui.Point{X: r.X + 20 + x, Y: r.Y + 17})
 	}
 	names := func() (s []string) {
 		for _, d := range a.groups[0].docs {
@@ -192,7 +197,7 @@ func TestTabDrag(t *testing.T) {
 	if got := names(); !slices.Equal(got, []string{"two", "one", "three"}) || a.current().name() != "one" {
 		t.Fatalf("dragging one past two: %q", got)
 	}
-	tt.Release(r.X+280, r.Y+17)
+	tt.Release(ui.Point{X: r.X + 280, Y: r.Y + 17})
 	tt.Frame()
 	if got := names(); !slices.Equal(got, []string{"two", "one", "three"}) || a.drag != nil {
 		t.Fatalf("letting go: %q", got)
@@ -223,30 +228,30 @@ func TestTabOverflow(t *testing.T) {
 	if !whole("00") {
 		t.Fatalf("the first tab chosen is out of sight: scrolled %v", g.scroll)
 	}
-	tt.Scroll(g.bar.X+100, g.bar.Y+10, 0, 150)
+	tt.Scroll(ui.Point{X: g.bar.X + 100, Y: g.bar.Y + 10}, 0, 150)
 	if g.scroll != 150 {
 		t.Fatalf("scrolling down over the tabs: scrolled %v, want 150", g.scroll)
 	}
 
 	r, _ := tt.Find("02")
 	x, y := r.X+20, r.Y+17
-	tt.Press(x, y)
+	tt.Press(ui.Point{X: x, Y: y}, 0)
 	for ; x < g.bar.X+g.bar.W-30; x += 40 {
-		tt.Move(x, y)
+		tt.MoveTo(ui.Point{X: x, Y: y})
 	}
 	tt.Advance(time.Second)
 	i := slices.IndexFunc(g.docs, func(d *doc) bool { return d.name() == "02" })
 	if g.scroll < 600 || i < 12 {
 		t.Fatalf("holding a tab at the end: scrolled %v, the tab at %d", g.scroll, i)
 	}
-	tt.Move(x, y+200)
+	tt.MoveTo(ui.Point{X: x, Y: y + 200})
 	tt.Advance(time.Second)
 	s := g.scroll
-	tt.Move(x, y)
+	tt.MoveTo(ui.Point{X: x, Y: y})
 	if g.scroll != s {
 		t.Fatalf("a tab pulled out and back to the end: scrolled from %v to %v at once", s, g.scroll)
 	}
-	tt.Release(x, y)
+	tt.Release(ui.Point{X: x, Y: y})
 
 	a.show(g.docs[30])
 	tt.Frame()
@@ -406,7 +411,7 @@ func TestTabSwitcher(t *testing.T) {
 		t.Fatal("tab switcher missing before click")
 	}
 	// Rows in order: two.go (0), three.go (1), one.go (2). Click the bottom row.
-	tt.ClickAtWith(ui.Ctrl, box.X+box.W/2, box.Y+box.H-16)
+	tt.ClickAt(ui.Point{X: box.X + box.W/2, Y: box.Y + box.H - 16})
 	tt.Frame()
 	if _, ok := tt.Find(locales.TabSwitcher()); ok {
 		t.Fatal("clicking a row did not close tab switcher")
@@ -720,7 +725,7 @@ func TestCreateInSideBar(t *testing.T) {
 	}
 	newItem("New Folder…")
 	tt.Type("lib")
-	tt.ClickAt(400, 300)
+	tt.ClickAt(ui.Point{X: 400, Y: 300})
 	tt.Frame()
 	if _, err := os.Stat(filepath.Join(dir, "lib")); err == nil || a.proj.create != nil {
 		t.Fatal("a canceled folder was made")
@@ -1027,7 +1032,7 @@ func TestPreviewFocus(t *testing.T) {
 	a.add("/p/x.bin", "").kind = binaryDoc
 	tt := ui.NewTester(a.view, 1000, 500)
 	tt.Frame()
-	tt.ClickAt(800, 200)
+	tt.ClickAt(ui.Point{X: 800, Y: 200})
 	tt.Frame()
 	if a.focus != 1 {
 		t.Fatalf("a click in group 1's editor leaves the focus on group %d", a.focus)
@@ -1129,7 +1134,7 @@ func TestGotoSymbol(t *testing.T) {
 	}
 	a.run("show_goto")
 	tt.Frame()
-	tt.ClickAt(400, 450)
+	tt.ClickAt(ui.Point{X: 400, Y: 450})
 	if s := md.st.Selection(); a.panel != nil || s.Anchor != s.Head {
 		t.Fatalf("a press outside Goto Anything: selection %v", s)
 	}
@@ -1233,19 +1238,19 @@ func TestSideBarDrag(t *testing.T) {
 	if !ok {
 		t.Fatalf("side bar: %q", tt.Texts())
 	}
-	tt.Press(f.X+4, f.Y+4)
+	tt.Press(ui.Point{X: f.X + 4, Y: f.Y + 4}, 0)
 	for i := float32(1); i <= 8; i++ {
-		tt.Move(f.X+4, f.Y+4+(g.Y-f.Y)*i/8)
+		tt.MoveTo(ui.Point{X: f.X + 4, Y: f.Y + 4 + (g.Y-f.Y)*i/8})
 	}
 	tt.HoldModifiers(copyMods)
-	if tt.Cursor() != ui.CursorCopy {
+	if tt.Cursor() != style.CursorCopy {
 		t.Fatalf("holding copyMods shows cursor %v", tt.Cursor())
 	}
 	tt.HoldModifiers(0)
-	if tt.Cursor() == ui.CursorCopy {
+	if tt.Cursor() == style.CursorCopy {
 		t.Fatal("letting go of copyMods keeps the copy cursor")
 	}
-	tt.Release(g.X+4, g.Y+4)
+	tt.Release(ui.Point{X: g.X + 4, Y: g.Y + 4})
 	tt.Frame()
 	moved := filepath.Join(dir, "sub", "a.txt")
 	if _, err := os.Stat(moved); err != nil || a.current().path != moved {
@@ -1260,12 +1265,12 @@ func TestSideBarDrag(t *testing.T) {
 	if !ok {
 		t.Fatalf("root folder in side bar: %q", tt.Texts())
 	}
-	tt.Press(f.X+4, f.Y+4)
+	tt.Press(ui.Point{X: f.X + 4, Y: f.Y + 4}, 0)
 	tt.HoldModifiers(copyMods)
 	for i := float32(1); i <= 8; i++ {
-		tt.Move(f.X+4, f.Y+4+(root.Y-f.Y)*i/8)
+		tt.MoveTo(ui.Point{X: f.X + 4, Y: f.Y + 4 + (root.Y-f.Y)*i/8})
 	}
-	tt.Release(root.X+4, root.Y+4)
+	tt.Release(ui.Point{X: root.X + 4, Y: root.Y + 4})
 	tt.HoldModifiers(0)
 	if _, err := os.Stat(file); err != nil {
 		t.Fatalf("copying a.txt back: %v", err)
@@ -1541,14 +1546,16 @@ func TestStage(t *testing.T) {
 	tt.Frame()
 	box, _ := tt.Find(locales.ChangesStageAll())
 	row, _ := tt.Find("a.txt")
-	tt.ClickAt(box.X+box.W/2, row.Y+row.H/2)
+	tt.ClickAt(ui.Point{X: box.X + box.W/2, Y: row.Y + row.H/2})
 	tt.Frame()
 	if got := staged(); got != "a.txt" {
 		t.Fatalf("the check box staged %q", got)
 	}
 
 	tt.Click("b.txt")
-	tt.ClickWith(ui.Cmd, "c.txt")
+	tt.HoldModifiers(ui.Cmd)
+	tt.Click("c.txt")
+	tt.HoldModifiers(0)
 	tt.RightClick("c.txt")
 	if err := tt.ChooseMenuItem(locales.ChangesStage()); err != nil {
 		t.Fatal(err)
@@ -1613,7 +1620,7 @@ func TestChangesTree(t *testing.T) {
 	}
 	box, _ := tt.Find(locales.ChangesStageAll())
 	row, _ := tt.Find("src")
-	tt.ClickAt(box.X+box.W/2, row.Y+row.H/2)
+	tt.ClickAt(ui.Point{X: box.X + box.W/2, Y: row.Y + row.H/2})
 	tt.Frame()
 	if out, _ := runGit(dir, "diff", "--cached", "--name-only"); strings.Join(strings.Fields(out), " ") != "src/a/x.txt src/a/y.txt src/b.txt" {
 		t.Fatalf("the folder's check box staged %q", out)

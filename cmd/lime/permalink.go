@@ -67,12 +67,12 @@ func (a *app) permalink(d *doc, open bool) {
 }
 
 func (a *app) permalinkMenu(m *ui.Menu, d *doc) {
-	if m.Item(locales.MenuCopyPermalink()).Disabled(!d.linkable()).Chosen() {
+	m.Item(locales.MenuCopyPermalink()).Disabled(!d.linkable()).OnClick(func() {
 		a.permalink(d, false)
-	}
-	if m.Item(locales.MenuOpenOnGitHub()).Disabled(!d.linkable()).Chosen() {
+	})
+	m.Item(locales.MenuOpenOnGitHub()).Disabled(!d.linkable()).OnClick(func() {
 		a.permalink(d, true)
-	}
+	})
 }
 
 // selectedLines is the first and last line of st's selection, or its

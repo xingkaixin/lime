@@ -26,10 +26,11 @@ import (
 )
 
 type doc struct {
-	keyAny       any
-	tabHandle    ui.Handle
-	editorHandle ui.Handle
-	path         string
+	keyAny   any
+	tabEl    ui.Element
+	editorEl ui.Element
+	rev      *ui.Signal[uint64]
+	path     string
 	watchPath    string
 	watchDir     string
 	st           *editor.State
@@ -218,17 +219,33 @@ type group struct {
 	keyAny any
 	docs   []*doc
 	active int
-	bar    ui.Rect
-	tabW   float32
-	scroll float32
-	shown  *doc
-	at     int
-	blank  *doc
+	bar            ui.Rect
+	barEl          ui.Element
+	tabW           float32
+	scroll         float32
+	scrollSig      *ui.Signal[float32]
+	dragTickCancel func()
+	shown          *doc
+	at             int
+	blank          *doc
 
 	dirsCache map[*doc]string
 	dirsDocs  []*doc
 	dirsPaths []string
-	docsBuf   []*doc
+}
+
+func (g *group) setScroll(v float32) {
+	g.scroll = v
+	if g.scrollSig != nil && g.scrollSig.Peek() != v {
+		g.scrollSig.Set(v)
+	}
+}
+
+func (g *group) scrollVal() float32 {
+	if g.scrollSig == nil {
+		g.scrollSig = ui.NewSignal(g.scroll)
+	}
+	return g.scrollSig.Get()
 }
 
 func (g *group) tabDirs() map[*doc]string {
@@ -293,6 +310,8 @@ func (a *app) adopt(g *group) {
 	}
 	g.blank = nil
 	b.st.NoFolding = false
+	a.set.display(b.st)
+	b.st.Refresh()
 	g.docs = append(g.docs, b)
 	a.show(b)
 }
@@ -382,6 +401,7 @@ type lime struct {
 	quitting       bool
 	ready          bool
 	docWatches     docWatchSet
+	rev            *ui.Signal[uint64]
 }
 
 type app struct {
@@ -389,44 +409,44 @@ type app struct {
 	win *mygo.Window
 	set *settings
 
-	groups      []*group
-	layout      layout
-	cols        []float32
-	rows        []float32
-	focus       int
-	focused     place
-	mru         []*doc
-	cycle       []*doc
-	cycleAt     int
-	cycleFrom   *doc
-	cycleReveal bool
-	closed      []string
-	chordKeyUp  ui.Key
-	revealPath  string
-	chord       bool
-	title       string
-	scheme      *scheme
-	panel       *panel
-	scroll      *peek
-	jumps       jumps
-	find        finding
-	fif         findInFiles
-	proj        project
-	marks       gitMarks
-	git         gitRepo
-	hist        history
-	changes     changes
-	gitTab      int
-	remote      string
+	groups           []*group
+	layout           layout
+	cols             []float32
+	rows             []float32
+	focus            int
+	focused          place
+	mru              []*doc
+	cycle            []*doc
+	cycleAt          int
+	cycleFrom        *doc
+	cycleReveal      bool
+	closed           []string
+	chordKeyUp       ui.Key
+	revealPath       string
+	chord            bool
+	title            string
+	scheme           *scheme
+	panel            *panel
+	scroll           *peek
+	jumps            jumps
+	find             finding
+	fif              findInFiles
+	proj             project
+	marks            gitMarks
+	git              gitRepo
+	hist             history
+	changes          changes
+	gitTab           int
+	remote           string
 	side             sidePanel
 	term             terminalDock
 	termFocused      bool
 	termPanelFocused bool
 	bounds           mygo.Rectangle
-	drag        *tabDrag
-	prefs       prefs
-	notice      notice
-	others      *tabWords
+	drag             *tabDrag
+	prefs            prefs
+	notice           notice
+	others           *tabWords
 
 	reloading     bool
 	reloadAll     bool
@@ -435,11 +455,8 @@ type app struct {
 	messageDialog func(mygo.MessageOptions) (mygo.MessageResult, error)
 	saveDialog    func(mygo.SaveDialogOptions) (string, error)
 
-	uiThemeScheme   *scheme
-	uiThemeFont     string
-	uiThemeFontSize float32
-	uiThemeBase     *ui.Theme
-	uiThemeCached   *ui.Theme
+	uiThemeBase   *ui.Theme
+	uiThemeCached *ui.Theme
 
 	boundKM        *keymap
 	boundKeys      []boundShortcut
@@ -457,6 +474,23 @@ type app struct {
 	posCol     int
 	posLocale  string
 	posText    string
+
+	layoutRev    *ui.Signal[uint64]
+	tabsRev      *ui.Signal[uint64]
+	sideRev      *ui.Signal[uint64]
+	panelRev     *ui.Signal[uint64]
+	fifRev       *ui.Signal[uint64]
+	termRev      *ui.Signal[uint64]
+	statusRev    *ui.Signal[uint64]
+	dragRev      *ui.Signal[uint64]
+	chordSig     *ui.Signal[bool]
+	focusedSig   *ui.Signal[place]
+	sideBarW     *ui.Signal[float32]
+	gitTabSig    *ui.Signal[int]
+	termSplitSig *ui.Signal[float32]
+	colSigs      []*ui.Signal[float32]
+	rowSigs      []*ui.Signal[float32]
+	ctx          *ui.Context
 }
 
 type boundShortcut struct {
@@ -474,9 +508,68 @@ type (
 	termTabElemKey uint64
 )
 
+func bump(sig *ui.Signal[uint64]) {
+	if sig != nil {
+		sig.Set(sig.Peek() + 1)
+	}
+}
+
+func (a *app) touchLayout() { bump(a.layoutRev) }
+func (a *app) touchTabs()   { bump(a.tabsRev) }
+func (a *app) touchSide()   { bump(a.sideRev) }
+func (a *app) touchPanel()  { bump(a.panelRev) }
+func (a *app) touchFif()    { bump(a.fifRev) }
+func (a *app) touchTerm()   { bump(a.termRev) }
+func (a *app) touchStatus() { bump(a.statusRev) }
+func (a *app) touchDrag()   { bump(a.dragRev) }
+
+func (a *app) setChord(on bool) {
+	a.chord = on
+	if a.chordSig != nil {
+		a.chordSig.Set(on)
+	}
+}
+
+func (a *app) setFocused(p place) {
+	a.focused = p
+	if a.focusedSig != nil {
+		a.focusedSig.Set(p)
+	}
+}
+
+func (a *app) setGitTab(tab int) {
+	a.gitTab = tab
+	if a.gitTabSig != nil {
+		a.gitTabSig.Set(tab)
+	}
+}
+
+func (a *app) touchAll() {
+	a.touchLayout()
+	a.touchTabs()
+	a.touchSide()
+	a.touchPanel()
+	a.touchFif()
+	a.touchTerm()
+	a.touchStatus()
+	a.touchDrag()
+	if a.chordSig != nil {
+		a.chordSig.Set(a.chord)
+	}
+	if a.focusedSig != nil {
+		a.focusedSig.Set(a.focused)
+	}
+	if a.gitTabSig != nil {
+		a.gitTabSig.Set(a.gitTab)
+	}
+	if a.sideBarW != nil && a.set != nil && a.set.SideBarWidth > 0 && a.sideBarW.Peek() != a.set.SideBarWidth {
+		a.sideBarW.Set(a.set.SideBarWidth)
+	}
+}
+
 func newLime(dir string) *lime {
 	set, err := loadSettings(dir)
-	l := &lime{dir: dir, set: set, setErr: err}
+	l := &lime{dir: dir, set: set, setErr: err, rev: ui.NewSignal[uint64](0)}
 	l.keys = newKeymap(l.set.Keys)
 	return l
 }
@@ -484,7 +577,34 @@ func newLime(dir string) *lime {
 func newApp(dir string) *app { return newLime(dir).newWindow() }
 
 func (l *lime) newWindow() *app {
-	a := &app{l: l, set: &l.set, layout: layouts[0], groups: []*group{{active: -1}}, term: terminalDock{active: -1}}
+	sbW := l.set.SideBarWidth
+	if sbW <= 0 {
+		sbW = 220
+	}
+	termPct := l.set.TerminalSplit
+	if termPct <= 0 {
+		termPct = defaultTerminalSplit
+	}
+	a := &app{
+		l:            l,
+		set:          &l.set,
+		layout:       layouts[0],
+		groups:       []*group{{active: -1}},
+		find:         finding{rev: ui.NewSignal[uint64](0)},
+		term:         terminalDock{active: -1, findQuerySig: ui.NewSignal("")},
+		layoutRev:    ui.NewSignal[uint64](0),
+		tabsRev:      ui.NewSignal[uint64](0),
+		sideRev:      ui.NewSignal[uint64](0),
+		panelRev:     ui.NewSignal[uint64](0),
+		fifRev:       ui.NewSignal[uint64](0),
+		termRev:      ui.NewSignal[uint64](0),
+		statusRev:    ui.NewSignal[uint64](0),
+		dragRev:      ui.NewSignal[uint64](0),
+		chordSig:     ui.NewSignal(false),
+		focusedSig:   ui.NewSignal(place{}),
+		sideBarW:     ui.NewSignal(sbW),
+		termSplitSig: ui.NewSignal(termPct),
+	}
 	a.scheme = l.set.scheme(true)
 	if l.set.SideBar {
 		a.side = filesPanel
@@ -540,10 +660,13 @@ func (a *app) show(d *doc) {
 		return
 	}
 	g := a.groups[gi]
-	g.active, a.focus, a.focused = i, gi, place{g, d}
+	g.active, a.focus = i, gi
+	a.setFocused(place{g, d})
 	if a.cycle == nil {
 		a.touch(d)
 	}
+	a.touchTabs()
+	a.touchStatus()
 }
 
 func (a *app) focusGroup(gi int) {
@@ -555,7 +678,10 @@ func (a *app) focusGroup(gi int) {
 		a.show(d)
 		return
 	}
-	a.focus, a.focused = gi, place{g, g.placeholder()}
+	a.focus = gi
+	a.setFocused(place{g, g.placeholder()})
+	a.touchTabs()
+	a.touchStatus()
 }
 
 func (a *app) touch(d *doc) {
@@ -570,8 +696,10 @@ func (a *app) syncFocus(ctrlHeld bool) {
 	if p.d == nil {
 		return
 	}
-	if gi := slices.Index(a.groups, p.g); gi >= 0 {
+	if gi := slices.Index(a.groups, p.g); gi >= 0 && gi != a.focus {
 		a.focus = gi
+		a.touchTabs()
+		a.touchStatus()
 	}
 	if a.cycle == nil && p.d != p.g.blank && (len(a.mru) == 0 || a.mru[0] != p.d) {
 		a.touch(p.d)
@@ -579,7 +707,7 @@ func (a *app) syncFocus(ctrlHeld bool) {
 	// Only a text's editor binds the focus: a place that no element binds
 	// would wait for one, and leave the focus the user moves unfollowed.
 	if p.d.kind != textDoc && p.d.kind != findDoc {
-		a.focused = place{}
+		a.setFocused(place{})
 	}
 }
 
@@ -602,6 +730,7 @@ func (a *app) cycleTabs(step int) {
 	a.cycleAt = ((a.cycleAt+step)%n + n) % n
 	a.cycleReveal = true
 	a.show(a.cycle[a.cycleAt])
+	a.touchPanel()
 }
 
 func (a *app) commitCycle() {
@@ -616,6 +745,7 @@ func (a *app) commitCycle() {
 	if d != nil {
 		a.show(d)
 	}
+	a.touchPanel()
 }
 
 func (a *app) cancelCycle() {
@@ -627,6 +757,7 @@ func (a *app) cancelCycle() {
 	if from != nil {
 		a.show(from)
 	}
+	a.touchPanel()
 }
 
 func newDoc(path, text string) *doc {
@@ -640,7 +771,7 @@ func newDoc(path, text string) *doc {
 func newDocWithStamp(path, text string, disk stamp) *doc {
 	text, ending := splitLines(text)
 	buf := editor.NewBuffer(text)
-	d := &doc{keyAny: docElemKey(nextElemID.Add(1)), path: path, st: &editor.State{Buffer: buf, Bindings: editorKeys, NoActiveLine: true}, peak: buf.Len(), saved: buf.Snapshot(), savedEnding: ending}
+	d := &doc{keyAny: docElemKey(nextElemID.Add(1)), rev: ui.NewSignal[uint64](0), path: path, st: &editor.State{Buffer: buf, Bindings: editorKeys, NoActiveLine: true}, peak: buf.Len(), saved: buf.Snapshot(), savedEnding: ending}
 	d.setLineEnding(ending)
 	if path != "" {
 		buf.SetLanguage(editor.LanguageFor(path))
@@ -1320,6 +1451,7 @@ func (a *app) writeIn(d *doc, path string, want *fileEncoding) error {
 	if a.git.root != "" {
 		a.readWorktree()
 	}
+	bump(d.rev)
 	return nil
 }
 
@@ -1713,11 +1845,13 @@ func (a *app) detach(d *doc) bool {
 		g.active--
 	}
 	if a.focused.d == d {
-		a.focused = place{}
+		a.setFocused(place{})
 		if gi == a.focus {
 			a.focusGroup(gi)
 		}
 	}
+	a.touchTabs()
+	a.touchStatus()
 	return true
 }
 
@@ -1744,6 +1878,7 @@ func (a *app) setLayout(l layout) {
 		a.groups = append(a.groups, &group{active: -1})
 	}
 	a.layout = l
+	a.touchLayout()
 	if cur != nil {
 		a.show(cur)
 	} else {
@@ -1799,6 +1934,7 @@ func (a *app) closePane() {
 		l.rows--
 	}
 	a.layout = layoutOf(l.cols, l.rows)
+	a.touchLayout()
 	a.focusGroup(max(a.focus-1, 0))
 }
 

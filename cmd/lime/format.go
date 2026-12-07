@@ -74,14 +74,14 @@ func endingName(e string) string {
 	return "LF"
 }
 
-func (a *app) lineEndingButton(c *ui.Context, d *doc) {
+func (a *app) lineEndingButton(d *doc) {
 	cur := d.lineEnding()
 	name := endingName(cur)
-	a.statusMenu(c, name, locales.CmdLineEndings(name), func(m *ui.Menu) {
+	a.statusMenu(name, locales.CmdLineEndings(name), func(m *ui.Menu) {
 		for _, e := range lineEndings {
-			if m.Item(e.label(locales.In(i18n.Locale()))).Checked(e.text == cur).Chosen() {
+			m.Item(e.label(locales.In(i18n.Locale()))).Checked(e.text == cur).OnClick(func() {
 				a.run(e.id())
-			}
+			})
 		}
 	})
 }

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -53,20 +54,39 @@ var personIcon = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg"
 // avatar shows the picture of the author of email where the repository
 // is on GitHub, and a person in a circle until it loads or where it has
 // none, as Zed does.
-func (a *app) avatar(c *ui.Context, email string, size float32) {
-	ch := a.shell(c)
-	var bm *ui.Bitmap
-	if a.hist.github {
-		bm = a.l.avatar(a, email)
-	}
-	box := ui.Box(c).Size(size, size).Shrink(0).Radius(size / 2).Clip().Center()
+func (a *app) avatar(email string, size float32) {
+	c := ui.Current()
+	box := ui.Box().Style(
+		s.Width(size), s.Height(size), s.NoShrink(true),
+		s.Radius(size/2), s.Overflow(s.Clip),
+		s.Align(s.Center), s.Justify(s.Center),
+		s.Background(func() s.Color {
+			a.l.rev.Get()
+			c.Theme()
+			if a.hist.github && a.l.avatar(a, email) != nil {
+				return s.Transparent
+			}
+			return a.shell().hover
+		}),
+	)
 	box.Children(func() {
-		if bm != nil {
-			ui.Image(c, bm).Size(size, size)
-			return
-		}
-		box.Background(ch.hover)
-		ui.Icon(c, personIcon).Size(size*0.7, size*0.7).TextColor(ch.muted)
+		ui.DynamicOn(func() *ui.Bitmap {
+			a.l.rev.Get()
+			if a.hist.github {
+				return a.l.avatar(a, email)
+			}
+			return nil
+		}, func(bm *ui.Bitmap) {
+			if bm != nil {
+				ui.Image(bm).Style(s.Width(size), s.Height(size))
+				return
+			}
+			ui.Icon(personIcon).Style(s.Width(size*0.7), s.Height(size*0.7), s.TextColor(func() s.Color {
+				a.l.rev.Get()
+				c.Theme()
+				return a.shell().muted
+			}))
+		})
 	})
 }
 

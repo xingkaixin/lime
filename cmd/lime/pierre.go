@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -77,7 +78,7 @@ func pierreFileIcon(p string, dark bool) rowIcon {
 		fg, bg = sp.dark, sp.bgDark
 	}
 	if fg != "" {
-		ic.color = ui.Hex(fg)
+		ic.color = style.Hex(fg)
 		if sp.opacity > 0 && sp.opacity < 1 {
 			ic.color = ic.color.Alpha(float32(sp.opacity))
 		}
@@ -88,7 +89,7 @@ func pierreFileIcon(p string, dark bool) rowIcon {
 	return ic
 }
 
-func pierreFolderIcon(open bool, accent ui.Color) rowIcon {
+func pierreFolderIcon(open bool, accent style.Color) rowIcon {
 	if open {
 		return rowIcon{svg: pierreSVG("folder-open-duo", ""), color: accent}
 	}
