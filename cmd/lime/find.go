@@ -4,8 +4,8 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unsafe"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 
@@ -21,7 +21,7 @@ type finding struct {
 	replacing                  bool
 	pending                    bool
 	seen                       string
-	rowsAt                     time.Time
+	rev                        *ui.Signal[uint64]
 }
 
 // showFind opens the find panel of the current editor, with the replace
@@ -35,15 +35,15 @@ func (a *app) showFind(replace bool) {
 	s := &a.find
 	s.replacing, s.pending = replace, true
 	if d.cmp != nil {
-		ed := diffActiveEditor(&d.cmp.diff)
-		*findQueryAt(ed) = ""
+		d.cmp.diff.SetFindQuery(editor.FindQuery{})
 		d.cmp.diff.Run(editor.UseSelectionForFind)
-		if t := *findQueryAt(ed); t != "" && !strings.Contains(t, "\n") {
+		if t := d.cmp.diff.FindQuery().Text; t != "" && !strings.Contains(t, "\n") {
 			s.query = t
 			d.cmp.diff.Run(editor.Find)
 		} else {
 			d.cmp.diff.Find(s.query)
 		}
+		bump(s.rev)
 		return
 	}
 	d.st.Run(editor.Find)
@@ -52,17 +52,24 @@ func (a *app) showFind(replace bool) {
 	} else {
 		d.st.Find(s.query)
 	}
+	bump(s.rev)
 }
 
-func (a *app) syncFind(ed unsafe.Pointer) {
+type findTarget interface {
+	FindQuery() editor.FindQuery
+	SetFindQuery(editor.FindQuery)
+}
+
+func (a *app) syncFind(t findTarget) {
 	s := &a.find
-	if *findQueryAt(ed) != s.query || *findCaseSensAt(ed) != s.caseSens ||
-		*findWholeWordAt(ed) != s.wholeWord || *findRegexAt(ed) != s.regex {
-		*findQueryAt(ed) = s.query
-		*findCaseSensAt(ed) = s.caseSens
-		*findWholeWordAt(ed) = s.wholeWord
-		*findRegexAt(ed) = s.regex
-		*findStaleAt(ed) = true
+	want := editor.FindQuery{
+		Text:          s.query,
+		CaseSensitive: s.caseSens,
+		WholeWord:     s.wholeWord,
+		Regexp:        s.regex,
+	}
+	if t.FindQuery() != want {
+		t.SetFindQuery(want)
 	}
 }
 
@@ -70,10 +77,10 @@ func (a *app) findStep(cmd editor.Command) {
 	switch d := a.current(); {
 	case d == nil:
 	case d.cmp != nil:
-		a.syncFind(diffActiveEditor(&d.cmp.diff))
+		a.syncFind(&d.cmp.diff)
 		d.cmp.diff.Run(cmd)
 	case d.kind == textDoc:
-		a.syncFind(unsafe.Add(unsafe.Pointer(d.st), editorOffset))
+		a.syncFind(d.st)
 		d.st.Run(cmd)
 	}
 }
@@ -115,6 +122,7 @@ func skipNext(st *editor.State) {
 	next := st.Selection()
 	rest := slices.DeleteFunc(st.Selections(), func(s editor.Selection) bool { return s == old || s == next })
 	st.SetSelections(append(rest, next)...)
+	st.Refresh()
 }
 
 const (
@@ -128,111 +136,214 @@ const (
 	findMotionTime = 200 * time.Millisecond
 )
 
-// The find panel fades in sliding up and out sliding down, and its replace
-// row opens and closes. Colors alone keeps the editor's resizing, as a
-// divider dragged, from animating them: Enter and Exit play regardless.
 var (
-	findBarMotion = ui.ElementTransition{Duration: findMotionTime, Colors: true, Enter: &ui.Motion{Y: 8}, Exit: &ui.Motion{Y: 8}}
-	findRowMotion = ui.ElementTransition{Duration: findMotionTime, Colors: true, Enter: &ui.Motion{Collapse: true}, Exit: &ui.Motion{Collapse: true}}
+	findBarAnim = style.Of(
+		style.Enter(style.Opacity(0), style.Y(8)),
+		style.Exit(style.Opacity(0), style.Y(8)),
+		ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: findMotionTime, Ease: ui.EaseOut}, Colors: true, Opacity: true, Pose: true}),
+	)
+	findRowAnim = style.Of(
+		style.Enter(style.Opacity(0)),
+		style.Exit(style.Opacity(0)),
+		ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: findMotionTime, Ease: ui.EaseOut}, Colors: true, Opacity: true}),
+	)
 )
 
-func (a *app) findBar(c *ui.Context, bar ui.Element, f *editor.FindBar, d *doc) {
+func (a *app) findBar(bar ui.Element, f *editor.FindBar, d *doc) {
+	c := ui.Current()
 	s := &a.find
-	switch {
-	case d != a.current() || d.cmp != nil && f.Query() != findQueryAt(diffActiveEditor(&d.cmp.diff)):
-		// A panel left open in another group keeps its own.
-	case s.pending:
-		s.pending, s.seen = false, *f.Query()
-		*f.Replacement() = s.replace
-		*f.CaseSensitive(), *f.WholeWord(), *f.Regexp() = s.caseSens, s.wholeWord, s.regex
-		if f.Replacing() != s.replacing {
-			s.rowsAt = c.Now()
-		}
-		f.SetReplacing(s.replacing)
-	default:
-		// Only a query typed in the panel replaces the window's: Quick Add
-		// Next sets that while the panel still shows another.
-		if q := *f.Query(); q != s.seen {
-			s.query, s.seen = q, q
-		}
-		s.replace = *f.Replacement()
-		s.caseSens, s.wholeWord, s.regex = *f.CaseSensitive(), *f.WholeWord(), *f.Regexp()
-	}
 
-	sc, ch := a.scheme, a.scheme.chrome()
+	applyPending := func() {
+		if !s.pending || d != a.current() {
+			return
+		}
+		s.pending, s.seen = false, f.Query().Peek()
+		f.Replacement().Set(s.replace)
+		f.CaseSensitive().Set(s.caseSens)
+		f.WholeWord().Set(s.wholeWord)
+		f.Regexp().Set(s.regex)
+		f.Replacing().Set(s.replacing)
+	}
+	applyPending()
+	if s.rev != nil {
+		ui.Watch(func() uint64 { return s.rev.Get() }, func(uint64, uint64) {
+			applyPending()
+		})
+	}
+	type findSnap struct {
+		q, r       string
+		cs, ww, rx bool
+	}
+	ui.Watch(func() findSnap {
+		return findSnap{
+			q:  f.Query().Get(),
+			r:  f.Replacement().Get(),
+			cs: f.CaseSensitive().Get(),
+			ww: f.WholeWord().Get(),
+			rx: f.Regexp().Get(),
+		}
+	}, func(v, _ findSnap) {
+		if d != a.current() {
+			return
+		}
+		if v.q != s.seen {
+			s.query, s.seen = v.q, v.q
+		}
+		s.replace = v.r
+		s.caseSens, s.wholeWord, s.regex = v.cs, v.ww, v.rx
+	})
+
+	rowH := func() float32 {
+		a.l.rev.Get()
+		return max(float32(24), c.Theme().FontSize+11)
+	}
+	small := func() float32 {
+		a.l.rev.Get()
+		c.Theme()
+		return a.uiFontSize(-1)
+	}
 	// The editor places the bar over its top right corner: Attach moves it
 	// to the bottom, and Top and Right take back the editor's offsets.
-	bar.Attach(ui.AnchorBottomLeft, ui.AnchorBottomLeft).Top(0).Right(0).WidthPercent(100).
-		Gap(6).Padding(6, 8).Background(ch.bg).BorderWidth(1, 0, 0, 0).BorderColor(ch.line)
-	motion := findBarMotion
-	if c.Now().Sub(s.rowsAt) < findMotionTime {
-		// Only the replace row showing or hiding grows and shrinks the panel.
-		motion.Position, motion.Size = true, true
-	}
-	bar.Transition(motion)
-	rowH := max(float32(24), c.Theme().FontSize+11)
-	small := uiFontSize(c, -1)
-	field := func(value *string, label string) ui.Element {
-		return ui.TextInputBase(c, value).Grow(1).MinWidth(findQueryW).Height(rowH).Padding(0, 8).Placeholder(label).Label(label).
-			Background(sc.bg).Border(1, ch.line).Radius(3)
-	}
-	toggle := func(on *bool, label, tip string) {
-		b := ui.ToggleBase(c, on).Width(findToggleW).Height(rowH).Center().Radius(3).Transition(colorFade).Label(tip).Tooltip(tip).KeepFocus()
-		fg := ch.muted
-		switch {
-		case *on:
-			b.Background(sc.accent.Alpha(0.25))
-			fg = ch.text
-		case b.Hovered():
-			b.Background(ch.hover)
+	bar.Style(
+		style.Attach(style.AnchorBottomLeft, style.AnchorBottomLeft),
+		style.Top(0), style.Right(0), style.Width(style.Percent(100)),
+		style.Gap(6), style.Padding(6, 8),
+		style.BorderWidth(1, 0, 0, 0),
+		style.Dynamic(func() style.Attr {
+			a.l.rev.Get()
+			c.Theme()
+			ch := a.scheme.chrome()
+			return style.Of(style.Background(ch.bg), style.BorderColor(ch.line))
+		}),
+		findBarAnim,
+	).OnKey(func(ev ui.KeyEvent) bool {
+		if a.chord && ev.Mods == 0 && ev.Key == ui.KeyEscape {
+			a.setChord(false)
+			return true
 		}
-		b.Children(func() { ui.Text(c, label).FontSize(small).TextColor(fg) })
+		return false
+	})
+
+	field := func(value *ui.Signal[string], label string, wire func(*ui.TextInputElement) *ui.TextInputElement) ui.Element {
+		in := ui.TextInputBase(value).Placeholder(label)
+		if wire != nil {
+			in = wire(in)
+		}
+		return in.Style(
+			style.Grow(1), style.MinWidth(findQueryW), style.Padding(0, 8),
+			style.BorderWidth(1), style.Radius(3),
+			style.Dynamic(func() style.Attr {
+				a.l.rev.Get()
+				c.Theme()
+				sc, ch := a.scheme, a.scheme.chrome()
+				return style.Of(style.Height(rowH()), style.Background(sc.bg), style.BorderColor(ch.line))
+			}),
+		).Label(label)
 	}
-	slot := func(e ui.Element) ui.Element { return e.Width(findSlotW).Shrink(1).MinWidth(findSlotMin) }
+	toggle := func(on *ui.Signal[bool], label, tip string) {
+		ui.ToggleBase(on).Style(
+			style.Width(findToggleW), style.Align(style.Center), style.Justify(style.Center), style.Radius(3),
+			style.Dynamic(func() style.Attr {
+				a.l.rev.Get()
+				c.Theme()
+				sc := a.scheme
+				bg := style.Transparent
+				if on.Get() {
+					bg = sc.accent.Alpha(0.25)
+				}
+				return style.Of(style.Height(rowH()), style.Background(bg))
+			}),
+			style.Hover(style.Background(style.Palette.SurfaceHover)),
+			colorFadeAnim,
+		).Label(tip).Tooltip(tip).KeepFocus().Children(func() {
+			ui.Text(label).Style(style.Dynamic(func() style.Attr {
+				a.l.rev.Get()
+				c.Theme()
+				ch := a.scheme.chrome()
+				fg := ch.muted
+				if on.Get() {
+					fg = ch.text
+				}
+				return style.Of(style.FontSize(small()), style.TextColor(fg))
+			}))
+		})
+	}
+	slotAttr := style.Of(style.Width(findSlotW), style.Shrink(1), style.MinWidth(findSlotMin))
 	button := func(label string, run func()) {
-		b := slot(ui.ButtonBase(c)).Height(rowH).Center().Radius(3).Background(ch.panel).Border(1, ch.line).
-			Transition(colorFade).Label(label).KeepFocus().OnClick(run)
-		if b.Hovered() {
-			b.Background(ch.hover)
-		}
-		b.Children(func() { ui.Text(c, label).FontSize(small).TextColor(ch.text).SingleLine().Ellipsis("…") })
+		ui.ButtonBase().Style(
+			slotAttr,
+			style.Align(style.Center), style.Justify(style.Center), style.Radius(3),
+			style.BorderWidth(1),
+			style.Dynamic(func() style.Attr {
+				a.l.rev.Get()
+				c.Theme()
+				ch := a.scheme.chrome()
+				return style.Of(style.Height(rowH()), style.Background(ch.panel), style.BorderColor(ch.line))
+			}),
+			style.Hover(style.Background(style.Palette.SurfaceHover)),
+			colorFadeAnim,
+		).Label(label).KeepFocus().OnClick(run).Children(func() {
+			ui.Text(label).Style(style.SingleLine(true), style.Ellipsis("…"), style.Dynamic(func() style.Attr {
+				a.l.rev.Get()
+				c.Theme()
+				return style.Of(style.FontSize(small()), style.TextColor(a.scheme.chrome().text))
+			}))
+		})
 	}
 	closeBtn := func() {
-		b := ui.ButtonBase(c).Width(rowH).Height(rowH).Shrink(0).Center().Radius(3).Transition(colorFade).
-			Label(locales.SettingsClose()).Tooltip(locales.SettingsClose()).KeepFocus().OnClick(f.Close)
-		if b.Hovered() {
-			b.Background(ch.hover)
-		}
-		b.Children(func() { ui.Text(c, "×").FontSize(uiFontSize(c, 1)).TextColor(ch.muted) })
+		ui.ButtonBase().Style(
+			style.NoShrink(true), style.Align(style.Center), style.Justify(style.Center), style.Radius(3),
+			style.Dynamic(func() style.Attr {
+				h := rowH()
+				return style.Of(style.Width(h), style.Height(h))
+			}),
+			style.Hover(style.Background(style.Palette.SurfaceHover)),
+			colorFadeAnim,
+		).Label(locales.SettingsClose()).Tooltip(locales.SettingsClose()).KeepFocus().OnClick(f.Close).Children(func() {
+			ui.Text("×").Style(style.Dynamic(func() style.Attr {
+				a.l.rev.Get()
+				c.Theme()
+				return style.Of(style.FontSize(a.uiFontSize(1)), style.TextColor(a.scheme.chrome().muted))
+			}))
+		})
 	}
-	row := func(fill func()) ui.Element { return ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(fill) }
+	row := func(fill func()) ui.Element {
+		return ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Center)).Children(fill)
+	}
 
 	bar.Children(func() {
 		row(func() {
-			ui.Row(c).Gap(2).Shrink(0).Children(func() {
+			ui.Row().Style(style.Gap(2), style.NoShrink(true)).Children(func() {
 				toggle(f.Regexp(), ".*", locales.FindRegex())
 				toggle(f.CaseSensitive(), "Aa", locales.FindCaseSensitive())
 				toggle(f.WholeWord(), "ab", locales.FindWholeWord())
 				toggle(f.InSelection(), "[ ]", locales.FindInSelection())
 			})
-			f.QueryInput(field(f.Query(), locales.Find()))
-			slot(ui.Text(c, f.Status())).FontSize(small).TextColor(ch.muted).FontFeatures("tnum").
-				SingleLine().Ellipsis("…").Role(ui.RoleStatus)
+			field(f.Query(), locales.Find(), f.QueryInput)
+			ui.Text(f.Status()).Style(
+				slotAttr,
+				style.FontFeatures("tnum"), style.SingleLine(true), style.Ellipsis("…"),
+				style.Dynamic(func() style.Attr {
+					a.l.rev.Get()
+					c.Theme()
+					return style.Of(style.FontSize(small()), style.TextColor(a.scheme.chrome().muted))
+				}),
+			).Role(ui.RoleStatus)
 			button(locales.Find(), f.Next)
 			button(locales.FindPrevious(), f.Previous)
 			button(locales.FindAll(), f.SelectAll)
 			closeBtn()
 		})
-		if f.Replacing() {
+		ui.Show(func() bool { return f.Replacing().Get() && f.CanReplace() }, func() {
 			row(func() {
-				ui.Box(c).Width(4*findToggleW + 3*2).Shrink(0)
-				f.ReplacementInput(field(f.Replacement(), locales.Replace()))
-				slot(ui.Box(c))
+				ui.Box().Style(style.Width(4*findToggleW+3*2), style.NoShrink(true))
+				field(f.Replacement(), locales.Replace(), f.ReplacementInput)
+				ui.Box().Style(slotAttr)
 				button(locales.Replace(), f.Replace)
 				button(locales.ReplaceAll(), f.ReplaceAll)
-				slot(ui.Box(c))
-				ui.Box(c).Width(24).Shrink(0)
-			}).Transition(findRowMotion)
-		}
+				ui.Box().Style(slotAttr)
+				ui.Box().Style(style.Width(24), style.NoShrink(true))
+			}).Style(findRowAnim)
+		})
 	})
 }

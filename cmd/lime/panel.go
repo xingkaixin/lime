@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/egoist/mygo/i18n"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 
@@ -30,6 +31,7 @@ type item struct {
 
 type panel struct {
 	query       string
+	querySig    *ui.Signal[string]
 	placeholder string
 	list        func(query string) []item
 	cancel      func()
@@ -59,7 +61,9 @@ const maxShown = 100
 
 func (a *app) openPanel(p *panel) {
 	p.stale = true
+	p.querySig = ui.NewSignal(p.query)
 	a.panel = p
+	a.touchPanel()
 }
 
 // refresh lists the items for the query. A query typed selects the first
@@ -94,10 +98,14 @@ func (p *panel) preview() {
 
 func (a *app) movePanel(step int) {
 	p := a.panel
+	if p == nil {
+		return
+	}
 	if n := len(p.shown); n > 0 {
 		p.sel = ((p.sel+step)%n + n) % n
 		p.reveal = true
 		p.preview()
+		a.touchPanel()
 	}
 }
 
@@ -105,6 +113,13 @@ func (a *app) unpeek(p *panel) {
 	if k := p.peek; k != nil {
 		k.d.st.SetSelections(k.sels...)
 		a.scroll = k
+		a.scrollBack()
+	}
+}
+
+func (a *app) scrollBackFor(d *doc) {
+	if k := a.scroll; k != nil && k.d == d {
+		a.scrollBack()
 	}
 }
 
@@ -122,10 +137,14 @@ func (a *app) scrollBack() {
 
 func (a *app) pickPanel() {
 	p := a.panel
-	if p.loading {
+	if p == nil || p.loading {
 		return
 	}
+	if p.querySig != nil {
+		p.query = p.querySig.Peek()
+	}
 	a.panel = nil
+	a.touchPanel()
 	a.unpeek(p)
 	switch {
 	case p.submit != nil:
@@ -139,7 +158,11 @@ func (a *app) pickPanel() {
 
 func (a *app) cancelPanel() {
 	p := a.panel
+	if p == nil {
+		return
+	}
 	a.panel = nil
+	a.touchPanel()
 	a.unpeek(p)
 	if p.cancel != nil {
 		p.cancel()
@@ -1007,6 +1030,7 @@ func selectSymbol(d *doc, p editor.Pos, n int) {
 	d.st.GoTo(p)
 	at := d.st.Cursor()
 	d.st.Select(at, at+n)
+	d.st.Refresh()
 }
 
 func scoreByName(name, label, detail string) (int, bool) {
@@ -1084,13 +1108,13 @@ func (a *app) showSchemes() {
 		items = append(items, item{
 			label: sc.name, detail: detail,
 			pick:    func() { a.setScheme(sc) },
-			preview: func() { a.set.showScheme(sc, a.scheme.dark) },
+			preview: func() { a.set.showScheme(sc, a.scheme.dark); a.l.redraw() },
 		})
 	}
 	a.openPanel(&panel{
 		placeholder: locales.PanelSelectColorScheme(), start: start,
 		list:   func(q string) []item { return ranked(items, byLabel(q)) },
-		cancel: func() { *a.set = before },
+		cancel: func() { *a.set = before; a.l.redraw() },
 	})
 }
 
@@ -1130,63 +1154,114 @@ func (a *app) showSyntaxes() {
 	a.openPanel(&panel{placeholder: locales.PanelSetSyntax(), start: start, list: func(q string) []item { return ranked(items, byLabel(q)) }})
 }
 
-func (a *app) panelView(c *ui.Context) {
-	p := a.panel
-	if p == nil {
-		return
-	}
-	s, ch := a.scheme, a.scheme.chrome()
-	w, _ := c.Size()
-	width := min(600, w-32)
-	ui.Overlay(c, func() {
-		box := ui.Column(c).Absolute().Top(40).Left((w-width)/2).Width(width).Padding(8).Gap(6).
-			Background(ch.panel).Radius(8).Border(1, ch.line).Shadow(0, 8, 28, 0, black.Alpha(0.35))
-		if box.PressedOutside() || box.OverlayShortcut(0, ui.KeyEscape) {
-			a.cancelPanel()
+func (a *app) panelView() {
+	c := ui.Current()
+	ui.DynamicOn(func() *panel {
+		a.panelRev.Get()
+		return a.panel
+	}, func(p *panel) {
+		if p == nil {
+			return
 		}
-		box.OnShortcut(0, ui.KeyUp, func() { a.movePanel(-1) })
-		box.OnShortcut(0, ui.KeyDown, func() { a.movePanel(1) })
-		box.Children(func() {
-			if p.submit != nil {
-				ui.Text(c, p.prompt).FontSize(uiFontSize(c, -1)).TextColor(ch.muted).Padding(0, 2)
+		if p.querySig == nil {
+			p.querySig = ui.NewSignal(p.query)
+		}
+		ui.Watch(func() string { return p.querySig.Get() }, func(q, _ string) {
+			if p.query != q {
+				p.query = q
+				if p.submit == nil {
+					p.refresh()
+					a.touchPanel()
+				}
 			}
-			ui.TextInput(c, &p.query).AutoFocus().Placeholder(p.placeholder).FillWidth().Label(locales.PanelLabel()).
-				OnSubmit(a.pickPanel)
-			if p.submit != nil {
-				return
-			}
+		})
+		if p.submit == nil {
 			p.refresh()
-			if len(p.shown) == 0 {
-				ui.Text(c, locales.PanelNoMatches()).FontSize(uiFontSize(c, -1)).TextColor(ch.muted).Padding(6, 10)
-				return
-			}
-			ui.Scroll(c).FillWidth().MaxHeight(440).Children(func() {
-				for i, it := range p.shown {
-					row := ui.Column(c.Key(i)).FillWidth().Padding(6, 10).Gap(2).Radius(4).Label(it.label).
-						OnClick(func() {
-							p.sel = i
-							a.pickPanel()
-						})
-					if i == p.sel {
-						row.Background(ch.panel.Mix(s.accent, 0.28))
-						if p.reveal {
-							row.ScrollIntoView()
-						}
+		}
+		ui.Overlay(func() {
+			box := ui.Column().Style(
+				style.Position(style.Absolute), style.Top(40),
+				style.Padding(8), style.Gap(6), style.Radius(8), style.BorderWidth(1),
+				style.Shadow(style.BoxShadow{X: 0, Y: 8, Blur: 28, Spread: 0, Color: black.Alpha(0.35)}),
+				style.Dynamic(func() style.Attr {
+					a.l.rev.Get()
+					c.Theme()
+					ch := a.scheme.chrome()
+					w := c.Size().Get().Width
+					width := min(float32(600), w-32)
+					return style.Of(
+						style.Left((w-width)/2), style.Width(width),
+						style.Background(ch.panel), style.BorderColor(ch.line),
+					)
+				}),
+			).OnPressOutside(a.cancelPanel).
+				OverlayShortcut(0, ui.KeyEscape, a.cancelPanel).
+				OnShortcut(0, ui.KeyUp, func() { a.movePanel(-1) }).
+				OnShortcut(0, ui.KeyDown, func() { a.movePanel(1) })
+
+			box.Children(func() {
+				if p.submit != nil {
+					ui.Text(p.prompt).Style(style.Padding(0, 2), style.Dynamic(func() style.Attr {
+						a.l.rev.Get()
+						c.Theme()
+						return style.Of(style.FontSize(a.uiFontSize(-1)), style.TextColor(a.scheme.chrome().muted))
+					}))
+				}
+				ui.TextInput(p.querySig).Placeholder(p.placeholder).
+					OnSubmit(a.pickPanel).AutoFocus().Style(style.Width(style.Fill)).Label(locales.PanelLabel())
+
+				if p.submit != nil {
+					return
+				}
+				ui.Dynamic(func() {
+					a.panelRev.Get()
+					a.sideRev.Get()
+					p.query = p.querySig.Get()
+					p.refresh()
+					s, ch := a.scheme, a.scheme.chrome()
+					if len(p.shown) == 0 {
+						ui.Text(locales.PanelNoMatches()).Style(style.Padding(6, 10), style.Dynamic(func() style.Attr {
+							a.l.rev.Get()
+							c.Theme()
+							return style.Of(style.FontSize(a.uiFontSize(-1)), style.TextColor(a.scheme.chrome().muted))
+						}))
+						return
 					}
-					row.Children(func() {
-						ui.Row(c).FillWidth().Gap(12).AlignItems(ui.Center).Children(func() {
-							ui.Text(c, it.label).TextColor(ch.text).SingleLine().Ellipsis("…").Grow(1).Shrink(1).MinWidth(0)
-							if it.hint != "" {
-								ui.Text(c, it.hint).FontSize(uiFontSize(c, -1)).TextColor(ch.muted).Shrink(0)
+					ui.ScrollView().Style(style.Width(style.Fill), style.MaxHeight(440)).Children(func() {
+						for i, it := range p.shown {
+							idx := i
+							bg := style.Transparent
+							if idx == p.sel {
+								bg = ch.panel.Mix(s.accent, 0.28)
 							}
-						})
-						if it.detail != "" {
-							ui.Text(c, it.detail).FontSize(uiFontSize(c, -2)).TextColor(ch.muted).SingleLine().Ellipsis("…")
+							var rowEl ui.Element
+							row := ui.Column().Key(idx).Ref(&rowEl).Style(
+								style.Width(style.Fill), style.Padding(6, 10), style.Gap(2), style.Radius(4),
+								style.Background(bg),
+								style.Hover(style.Background(style.Palette.SurfaceHover)),
+							).Label(it.label).OnClick(func() {
+								p.sel = idx
+								a.pickPanel()
+							})
+							if idx == p.sel && p.reveal {
+								p.reveal = false
+								c.Post(func() { rowEl.ScrollIntoView(ui.ScrollIntoViewOptions{}) })
+							}
+							row.Children(func() {
+								ui.Row().Style(style.Width(style.Fill), style.Gap(12), style.Align(style.Center)).Children(func() {
+									ui.Text(it.label).Style(style.TextColor(ch.text), style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.Shrink(1), style.MinWidth(0))
+									if it.hint != "" {
+										ui.Text(it.hint).Style(style.FontSize(a.uiFontSize(-1)), style.TextColor(ch.muted), style.NoShrink(true))
+									}
+								})
+								if it.detail != "" {
+									ui.Text(it.detail).Style(style.FontSize(a.uiFontSize(-2)), style.TextColor(ch.muted), style.SingleLine(true), style.Ellipsis("…"))
+								}
+							})
 						}
 					})
-				}
+				})
 			})
-			p.reveal = false
 		})
 	})
 }

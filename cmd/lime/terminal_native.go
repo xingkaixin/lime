@@ -74,8 +74,8 @@ func newNativeTermSession(o termSessionOpts) (termSession, error) {
 	return s, nil
 }
 
-func (s *nativeTermSession) view(c *ui.Context) ui.Element {
-	return terminal.View(c, s.term)
+func (s *nativeTermSession) view() ui.Element {
+	return terminal.View(s.term)
 }
 
 func (s *nativeTermSession) syncAppearance(sc *scheme, set *settings) {
@@ -92,13 +92,13 @@ func (s *nativeTermSession) syncAppearance(sc *scheme, set *settings) {
 	}
 }
 
-func (s *nativeTermSession) dir() string         { return s.term.Dir() }
-func (s *nativeTermSession) clearScreen() bool   { return s.term.ClearScreen() }
-func (s *nativeTermSession) search(q string)     { s.term.Search(q) }
-func (s *nativeTermSession) searchNext()         { s.term.SearchNext() }
-func (s *nativeTermSession) searchPrev()         { s.term.SearchPrevious() }
-func (s *nativeTermSession) endSearch()          { s.term.EndSearch() }
-func (s *nativeTermSession) close() error        { return s.term.Close() }
+func (s *nativeTermSession) dir() string       { return s.term.Dir() }
+func (s *nativeTermSession) clearScreen() bool { return s.term.ClearScreen() }
+func (s *nativeTermSession) search(q string)   { s.term.Search(q) }
+func (s *nativeTermSession) searchNext()       { s.term.SearchNext() }
+func (s *nativeTermSession) searchPrev()       { s.term.SearchPrevious() }
+func (s *nativeTermSession) endSearch()        { s.term.EndSearch() }
+func (s *nativeTermSession) close() error      { return s.term.Close() }
 
 func terminalFont(set *settings) terminal.Font {
 	if set == nil {

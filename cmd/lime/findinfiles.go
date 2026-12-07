@@ -20,6 +20,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 
@@ -43,10 +44,33 @@ type findInFiles struct {
 	open                       bool
 	query, where, replace      string
 	caseSens, wholeWord, regex bool
+	querySig, whereSig, repSig *ui.Signal[string]
+	csSig, wwSig, rxSig        *ui.Signal[bool]
 	focus                      bool
-	input                      ui.Handle
+	input                      ui.Element
 	tab                        *doc
 	finding, replacing         job
+}
+
+func (f *findInFiles) ensureSignals() {
+	if f.querySig == nil {
+		f.querySig = ui.NewSignal(f.query)
+		f.whereSig = ui.NewSignal(f.where)
+		f.repSig = ui.NewSignal(f.replace)
+		f.csSig = ui.NewSignal(f.caseSens)
+		f.wwSig = ui.NewSignal(f.wholeWord)
+		f.rxSig = ui.NewSignal(f.regex)
+	}
+}
+
+func (f *findInFiles) syncToSignals() {
+	f.ensureSignals()
+	f.querySig.Set(f.query)
+	f.whereSig.Set(f.where)
+	f.repSig.Set(f.replace)
+	f.csSig.Set(f.caseSens)
+	f.wwSig.Set(f.wholeWord)
+	f.rxSig.Set(f.regex)
 }
 
 type job struct{ cancel context.CancelFunc }
@@ -97,11 +121,14 @@ func (a *app) showFindInFiles(where string) {
 	case f.where == "":
 		f.where = openFiles
 	}
+	f.syncToSignals()
+	a.touchFif()
 }
 
 func (a *app) closeFindInFiles() {
 	a.fif.open = false
 	a.fif.replacing.stop()
+	a.touchFif()
 	a.focusGroup(a.focus)
 }
 
@@ -1420,7 +1447,7 @@ type results struct {
 	hits    []hit
 	spans   [][2]int
 	marks   []editor.TextBackground
-	color   ui.Color
+	color   style.Color
 	at      int
 	clicked bool
 }
@@ -1437,7 +1464,7 @@ func (r *results) show(d *doc, text string, hits []hit, spans [][2]int) {
 	d.st.Buffer.Reset(text)
 	d.saved = d.st.Buffer.Snapshot()
 	d.st.Select(0, 0)
-	r.hits, r.spans, r.marks, r.color, r.at = hits, spans, nil, ui.Color{}, -1
+	r.hits, r.spans, r.marks, r.color, r.at = hits, spans, nil, style.Color{}, -1
 }
 
 func (a *app) resultsTab() *doc {
@@ -1454,7 +1481,7 @@ func (a *app) resultsTab() *doc {
 	return d
 }
 
-func (a *app) resultsView(c *ui.Context, g *group, d *doc) {
+func (a *app) resultsView(g *group, d *doc) {
 	r := d.results
 	if col := a.scheme.find.Alpha(0.3); col != r.color {
 		r.color, r.marks = col, make([]editor.TextBackground, len(r.spans))
@@ -1463,21 +1490,32 @@ func (a *app) resultsView(c *ui.Context, g *group, d *doc) {
 		}
 	}
 	d.st.TextBackgrounds = r.marks
-	d.st.OnInput = func(ev ui.InputEvent) bool {
+	d.st.OnInput = func(ev editor.InputEvent) bool {
 		switch {
-		case ev.Kind == ui.InputKeyDown && ev.Key == ui.KeyEnter && ev.Mods == 0:
+		case ev.Kind == editor.InputKeyDown && ev.Key == ui.KeyEnter && ev.Mods == 0:
 			a.openResult(d, d.st.CursorPos().Line)
 			return true
-		case ev.Kind == ui.InputPointerDown:
+		case ev.Kind == editor.InputPointerDown:
 			r.clicked = ev.Button == 0 && ev.Clicks == 2
-		case ev.Kind == ui.InputPointerUp && r.clicked:
+		case ev.Kind == editor.InputPointerUp && r.clicked:
 			r.clicked = false
 			a.openResult(d, d.st.CursorPos().Line)
 		}
 		return false
 	}
 	d.st.NoScrollbars = !a.set.ShowScrollBars
-	editor.View(c.Key(key(d)), d.st).Grow(1).FillWidth().MinHeight(0).FocusBind(&a.focused, place{g, d})
+	d.st.Refresh()
+	ui.Effect(func() {
+		a.l.rev.Get()
+		a.configureEditor(d, g)
+		d.st.TextBackgrounds = r.marks
+		d.st.NoScrollbars = !a.set.ShowScrollBars
+		d.st.Refresh()
+	})
+	e := editor.View(d.st).Key(key(d)).Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0)).FocusBind(a.focusedSig, place{g, d})
+	if a.focused == (place{g, d}) {
+		e.AutoFocus()
+	}
 }
 
 func (a *app) openResult(d *doc, row int) {
@@ -1528,77 +1566,159 @@ func (a *app) openHit(h hit) {
 	from, to := t.LineStart(line), t.LineEnd(line)
 	d.st.GoTo(editor.Pos{Line: line})
 	d.st.Select(min(from+h.start, to), min(from+h.end, to))
+	d.st.Refresh()
 }
 
-func (a *app) findInFilesBar(c *ui.Context) {
+func (a *app) findInFilesBar() {
+	c := ui.Current()
 	f := &a.fif
-	if !f.open {
-		return
-	}
-	sc, ch := a.scheme, a.scheme.chrome()
-	rowH := max(float32(24), c.Theme().FontSize+11)
-	small := uiFontSize(c, -1)
-	field := func(value *string, label string, submit func()) ui.Element {
-		return ui.TextInputBase(c, value).Grow(1).MinWidth(findQueryW).Height(rowH).Padding(0, 8).Placeholder(label).Label(label).
-			Background(sc.bg).Border(1, ch.line).Radius(3).OnSubmit(submit)
-	}
-	toggle := func(on *bool, label, tip string) {
-		b := ui.ToggleBase(c, on).Width(findToggleW).Height(rowH).Center().Radius(3).Transition(colorFade).Label(tip).Tooltip(tip).KeepFocus()
-		fg := ch.muted
-		switch {
-		case *on:
-			b.Background(sc.accent.Alpha(0.25))
-			fg = ch.text
-		case b.Hovered():
-			b.Background(ch.hover)
-		}
-		b.Children(func() { ui.Text(c, label).FontSize(small).TextColor(fg) })
-	}
-	button := func(label string, run func()) {
-		b := ui.ButtonBase(c).Width(findSlotW).Height(rowH).Center().Radius(3).Background(ch.panel).Border(1, ch.line).
-			Transition(colorFade).Label(label).KeepFocus().OnClick(run)
-		if b.Hovered() {
-			b.Background(ch.hover)
-		}
-		b.Children(func() { ui.Text(c, label).FontSize(small).TextColor(ch.text) })
-	}
-	row := func(fill func()) { ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(fill) }
-	gap := func() { ui.Box(c).Width(3*findToggleW + 2*2).Shrink(0) }
+	f.ensureSignals()
+	ui.Show(func() bool {
+		a.fifRev.Get()
+		return f.open
+	}, func() {
+		ui.Watch(func() string { return f.querySig.Get() }, func(v, _ string) { f.query = v })
+		ui.Watch(func() string { return f.whereSig.Get() }, func(v, _ string) { f.where = v })
+		ui.Watch(func() string { return f.repSig.Get() }, func(v, _ string) { f.replace = v })
+		ui.Watch(func() bool { return f.csSig.Get() }, func(v, _ bool) { f.caseSens = v })
+		ui.Watch(func() bool { return f.wwSig.Get() }, func(v, _ bool) { f.wholeWord = v })
+		ui.Watch(func() bool { return f.rxSig.Get() }, func(v, _ bool) { f.regex = v })
 
-	bar := ui.Column(c).FillWidth().Shrink(0).Gap(6).Padding(6, 8).Background(ch.bg).
-		BorderWidth(1, 0, 0, 0).BorderColor(ch.line).Transition(findBarMotion)
-	bar.OnShortcut(0, ui.KeyEscape, a.closeFindInFiles)
-	bar.Children(func() {
-		row(func() {
-			ui.Row(c).Gap(2).Shrink(0).Children(func() {
-				toggle(&f.regex, ".*", locales.FindRegex())
-				toggle(&f.caseSens, "Aa", locales.FindCaseSensitive())
-				toggle(&f.wholeWord, "ab", locales.FindWholeWord())
+		rowH := func() float32 {
+			a.l.rev.Get()
+			return max(float32(24), c.Theme().FontSize+11)
+		}
+		small := func() float32 {
+			a.l.rev.Get()
+			c.Theme()
+			return a.uiFontSize(-1)
+		}
+		field := func(value *ui.Signal[string], label string, submit func()) ui.Element {
+			return ui.TextInputBase(value).Placeholder(label).OnSubmit(submit).Style(
+				style.Grow(1), style.MinWidth(findQueryW), style.Padding(0, 8),
+				style.BorderWidth(1), style.Radius(3),
+				style.Dynamic(func() style.Attr {
+					a.l.rev.Get()
+					c.Theme()
+					sc, ch := a.scheme, a.scheme.chrome()
+					return style.Of(style.Height(rowH()), style.Background(sc.bg), style.BorderColor(ch.line))
+				}),
+			).Label(label)
+		}
+		toggle := func(on *ui.Signal[bool], label, tip string) {
+			ui.ToggleBase(on).Style(
+				style.Width(findToggleW), style.Align(style.Center), style.Justify(style.Center), style.Radius(3),
+				style.Dynamic(func() style.Attr {
+					a.l.rev.Get()
+					c.Theme()
+					bg := style.Transparent
+					if on.Get() {
+						bg = a.scheme.accent.Alpha(0.25)
+					}
+					return style.Of(style.Height(rowH()), style.Background(bg))
+				}),
+				style.Hover(style.Background(style.Palette.SurfaceHover)),
+				colorFadeAnim,
+			).Label(tip).Tooltip(tip).KeepFocus().Children(func() {
+				ui.Text(label).Style(style.Dynamic(func() style.Attr {
+					a.l.rev.Get()
+					c.Theme()
+					ch := a.scheme.chrome()
+					fg := ch.muted
+					if on.Get() {
+						fg = ch.text
+					}
+					return style.Of(style.FontSize(small()), style.TextColor(fg))
+				}))
 			})
-			field(&f.query, locales.Find(), a.searchInFiles).Bind(&f.input)
-			button(locales.Find(), a.searchInFiles)
+		}
+		button := func(label string, run func()) {
+			ui.ButtonBase().Style(
+				style.Width(findSlotW), style.Align(style.Center), style.Justify(style.Center), style.Radius(3),
+				style.BorderWidth(1),
+				style.Dynamic(func() style.Attr {
+					a.l.rev.Get()
+					c.Theme()
+					ch := a.scheme.chrome()
+					return style.Of(style.Height(rowH()), style.Background(ch.panel), style.BorderColor(ch.line))
+				}),
+				style.Hover(style.Background(style.Palette.SurfaceHover)),
+				colorFadeAnim,
+			).Label(label).KeepFocus().OnClick(run).Children(func() {
+				ui.Text(label).Style(style.Dynamic(func() style.Attr {
+					a.l.rev.Get()
+					c.Theme()
+					return style.Of(style.FontSize(small()), style.TextColor(a.scheme.chrome().text))
+				}))
+			})
+		}
+		row := func(fill func()) {
+			ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Center)).Children(fill)
+		}
+		gap := func() { ui.Box().Style(style.Width(3*findToggleW+2*2), style.NoShrink(true)) }
+
+		bar := ui.Column().Style(
+			style.Width(style.Fill), style.NoShrink(true), style.Gap(6), style.Padding(6, 8),
+			style.BorderWidth(1, 0, 0, 0),
+			style.Dynamic(func() style.Attr {
+				a.l.rev.Get()
+				c.Theme()
+				ch := a.scheme.chrome()
+				return style.Of(style.Background(ch.bg), style.BorderColor(ch.line))
+			}),
+			findBarAnim,
+		)
+		bar.OnShortcut(0, ui.KeyEscape, a.closeFindInFiles)
+		bar.Children(func() {
+			row(func() {
+				ui.Row().Style(style.Gap(2), style.NoShrink(true)).Children(func() {
+					toggle(f.rxSig, ".*", locales.FindRegex())
+					toggle(f.csSig, "Aa", locales.FindCaseSensitive())
+					toggle(f.wwSig, "ab", locales.FindWholeWord())
+				})
+				field(f.querySig, locales.Find(), a.searchInFiles).Ref(&f.input).AutoFocus()
+				button(locales.Find(), a.searchInFiles)
+			})
+			row(func() {
+				gap()
+				field(f.whereSig, locales.FindWhere(), a.searchInFiles)
+				ui.Text(func() string {
+					a.fifRev.Get()
+					if f.replacing.running() {
+						return locales.FindSearching()
+					}
+					return ""
+				}).Style(
+					style.Width(findSlotW), style.NoShrink(true), style.SingleLine(true), style.Ellipsis("…"),
+					style.Dynamic(func() style.Attr {
+						a.l.rev.Get()
+						c.Theme()
+						return style.Of(style.FontSize(small()), style.TextColor(a.scheme.chrome().muted))
+					}),
+				).Role(ui.RoleStatus)
+			})
+			row(func() {
+				gap()
+				field(f.repSig, locales.Replace(), a.replaceInFiles)
+				ui.Show(func() bool {
+					a.fifRev.Get()
+					return f.replacing.running()
+				}, func() {
+					button(locales.ButtonCancel(), func() {
+						f.replacing.stop()
+						a.touchFif()
+					})
+				}, func() {
+					button(locales.Replace(), a.replaceInFiles)
+				})
+			})
 		})
-		row(func() {
-			gap()
-			field(&f.where, locales.FindWhere(), a.searchInFiles)
-			status := ""
-			if f.replacing.running() {
-				status = locales.FindSearching()
-			}
-			ui.Text(c, status).Width(findSlotW).Shrink(0).FontSize(small).TextColor(ch.muted).SingleLine().Ellipsis("…").Role(ui.RoleStatus)
-		})
-		row(func() {
-			gap()
-			field(&f.replace, locales.Replace(), a.replaceInFiles)
-			if f.replacing.running() {
-				button(locales.ButtonCancel(), f.replacing.stop)
-			} else {
-				button(locales.Replace(), a.replaceInFiles)
+		ui.Effect(func() {
+			a.fifRev.Get()
+			if f.focus {
+				f.focus = false
+				f.input.Focus()
 			}
 		})
 	})
-	if f.focus {
-		f.focus = false
-		f.input.Focus(c)
-	}
 }

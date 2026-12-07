@@ -3,11 +3,13 @@ package main
 import (
 	"path"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"lime/locales"
@@ -35,8 +37,7 @@ type history struct {
 	stale   bool
 	commits []commit
 	paths   []string // file's path in each commit, as renames left it
-	list    ui.ListState
-	gen     int // counts the readings, for the last to win
+	gen     int      // counts the readings, for the last to win
 }
 
 const logFormat = "%H%x1f%h%x1f%s%x1f%an%x1f%ae%x1f%at"
@@ -174,8 +175,8 @@ func (a *app) fileHistory(p string) {
 			if a.hist.root != root {
 				a.hist = history{root: root, gen: a.hist.gen}
 			}
-			a.hist.file, a.hist.commits, a.hist.paths, a.hist.list = filepath.ToSlash(rel), nil, nil, ui.ListState{}
-			a.gitTab = historyTab
+			a.hist.file, a.hist.commits, a.hist.paths = filepath.ToSlash(rel), nil, nil
+			a.setGitTab(historyTab)
 			if a.side != gitPanel {
 				a.showPanel(gitPanel)
 			} else {
@@ -205,65 +206,153 @@ func ago(t, now time.Time) string {
 	}
 }
 
-func (a *app) historyView(c *ui.Context) {
+func (a *app) historyView() {
+	c := ui.Current()
 	h := &a.hist
-	shown := ""
-	if d := a.current(); d != nil && d.commit != nil {
-		shown = d.commit.hash
-	}
-	if h.file != "" {
-		a.fileHistoryBar(c)
-	}
+	ui.Show(func() bool {
+		a.sideRev.Get()
+		return h.file != ""
+	}, func() {
+		a.fileHistoryBar()
+	})
 	now := time.Now()
-	list := ui.List(c.Key("history"), &h.list, len(h.commits)).ItemKey(func(i int) any { return h.commits[i].hash }).
-		Rows(func(r ui.ListRow) {
-			cm := h.commits[r.Index]
-			at := ""
-			if r.Index < len(h.paths) {
-				at = h.paths[r.Index]
-			}
-			a.historyRow(r.Context, cm, at, cm.author+" · "+ago(cm.when, now)+" · "+cm.short, shown == cm.hash)
-		})
-	list.Grow(1).FillWidth().Padding(0, c.Theme().Space(1)).Label(locales.GitHistory())
+	list := ui.List(func() []commit {
+		a.sideRev.Get()
+		return slices.Clone(h.commits)
+	}, func(cm commit) string {
+		return cm.hash
+	}, func(cm commit, r ui.ListRow) {
+		at := ""
+		if idx := r.Index(); idx >= 0 && idx < len(h.paths) {
+			at = h.paths[idx]
+		}
+		a.historyRow(cm, at, cm.author+" · "+ago(cm.when, now)+" · "+cm.short)
+	})
+	list.Style(
+		s.Grow(1), s.Width(s.Fill),
+		s.Dynamic(func() s.Attr {
+			a.l.rev.Get()
+			return s.Padding(0, c.Theme().Space(1))
+		}),
+	).Label(locales.GitHistory())
 }
 
-func (a *app) fileHistoryBar(c *ui.Context) {
-	th := c.Theme()
-	ch := a.shell(c)
-	name, dir := path.Base(a.hist.file), path.Dir(a.hist.file)
-	ui.Row(c).FillWidth().Height(max(28, th.FontSize+15)).Shrink(0).Padding(0, th.Space(1), 0, th.Space(3)).Gap(th.Space(1.5)).AlignItems(ui.Center).Children(func() {
-		ic := a.fileIcon(name)
-		ic.view(c, treeIcon, ic.tint(ch.muted))
-		ui.Text(c, name).FontSize(uiFontSize(c, -1)).TextColor(ch.text).SingleLine().Ellipsis("…").Shrink(0).MaxWidth(200)
-		if dir != "." {
-			ui.Text(c, dir).FontSize(uiFontSize(c, -2)).TextColor(ch.muted).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
-		}
-		ui.Box(c).Grow(1)
-		a.barButton(c, closeIcon, locales.HistoryAllCommits(), false, func() {
-			a.hist.file, a.hist.commits, a.hist.paths, a.hist.list = "", nil, nil, ui.ListState{}
+func (a *app) fileHistoryBar() {
+	c := ui.Current()
+	ui.Row().Style(
+		s.Width(s.Fill), s.NoShrink(true), s.Align(s.Center),
+		s.Dynamic(func() s.Attr {
+			a.l.rev.Get()
+			th := c.Theme()
+			return s.Of(
+				s.Height(max(28, th.FontSize+15)),
+				s.Padding(0, th.Space(1), 0, th.Space(3)),
+				s.Gap(th.Space(1.5)),
+			)
+		}),
+	).Children(func() {
+		ui.Dynamic(func() {
+			a.l.rev.Get()
+			a.sideRev.Get()
+			c.Theme()
+			name := path.Base(a.hist.file)
+			ic := a.fileIcon(name)
+			ic.view(treeIcon, ic.tint(a.shell().muted))
+		})
+		ui.Text(func() string {
+			a.sideRev.Get()
+			return path.Base(a.hist.file)
+		}).Style(
+			s.SingleLine(true), s.Ellipsis("…"), s.NoShrink(true), s.MaxWidth(200),
+			s.Dynamic(func() s.Attr {
+				a.l.rev.Get()
+				c.Theme()
+				return s.Of(s.FontSize(a.uiFontSize(-1)), s.TextColor(a.shell().text))
+			}),
+		)
+		ui.Show(func() bool {
+			a.sideRev.Get()
+			return path.Dir(a.hist.file) != "."
+		}, func() {
+			ui.Text(func() string {
+				a.sideRev.Get()
+				return path.Dir(a.hist.file)
+			}).Style(
+				s.SingleLine(true), s.Ellipsis("…"), s.Shrink(1), s.MinWidth(0),
+				s.Dynamic(func() s.Attr {
+					a.l.rev.Get()
+					c.Theme()
+					return s.Of(s.FontSize(a.uiFontSize(-2)), s.TextColor(a.shell().muted))
+				}),
+			)
+		})
+		ui.Box().Style(s.Grow(1))
+		a.barButton(closeIcon, locales.HistoryAllCommits(), func() bool { return false }, func() {
+			a.hist.file, a.hist.commits, a.hist.paths = "", nil, nil
+			a.touchSide()
 			a.readHistory()
 		})
 	})
 }
 
-func (a *app) historyRow(c *ui.Context, cm commit, at, detail string, selected bool) {
-	th := c.Theme()
-	ch := a.shell(c)
-	row := ui.Column(c).FillWidth().Padding(th.Space(1.5), th.Space(2)).Gap(th.Space(1)).Radius(th.Radius).
-		Label(cm.subject).Selected(selected).Transition(colorFade).OnClick(func() { a.showCommit(cm).at = at })
-	text, muted := ch.text, ch.muted
-	switch {
-	case selected:
-		row.Background(th.Accent)
-		text, muted = th.AccentText, th.AccentText.Alpha(0.8)
-	case row.Hovered():
-		row.Background(ch.hover)
+func (a *app) historyRow(cm commit, at, detail string) {
+	c := ui.Current()
+	isSelected := func() bool {
+		a.tabsRev.Get()
+		d := a.current()
+		return d != nil && d.commit != nil && d.commit.hash == cm.hash
 	}
+	row := ui.Column().Style(
+		s.Width(s.Fill),
+		s.Hover(s.Background(s.Palette.SurfaceHover)),
+		colorFadeAnim,
+		s.Dynamic(func() s.Attr {
+			a.l.rev.Get()
+			th := c.Theme()
+			bg := s.Transparent
+			if isSelected() {
+				bg = s.Palette.Accent
+			}
+			return s.Of(
+				s.Padding(th.Space(1.5), th.Space(2)),
+				s.Gap(th.Space(1)),
+				s.Radius(th.Radius),
+				s.Background(bg),
+			)
+		}),
+	).Label(cm.subject).Selected(isSelected).OnClick(func() { a.showCommit(cm).at = at })
 	row.Children(func() {
-		ui.Text(c, cm.subject).TextColor(text).SingleLine().Ellipsis("…").MinWidth(0)
-		ui.Row(c).FillWidth().Gap(th.Space(1.5)).AlignItems(ui.Center).Children(func() {
-			a.avatar(c, cm.email, 16)
-			ui.Text(c, detail).FontSize(uiFontSize(c, -2)).TextColor(muted).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
+		ui.Text(cm.subject).Style(
+			s.SingleLine(true), s.Ellipsis("…"), s.MinWidth(0),
+			s.TextColor(func() s.Color {
+				a.l.rev.Get()
+				c.Theme()
+				if isSelected() {
+					return s.Palette.AccentText
+				}
+				return a.shell().text
+			}),
+		)
+		ui.Row().Style(
+			s.Width(s.Fill), s.Align(s.Center),
+			s.Gap(func() float32 {
+				a.l.rev.Get()
+				return c.Theme().Space(1.5)
+			}),
+		).Children(func() {
+			a.avatar(cm.email, 16)
+			ui.Text(detail).Style(
+				s.SingleLine(true), s.Ellipsis("…"), s.Shrink(1), s.MinWidth(0),
+				s.Dynamic(func() s.Attr {
+					a.l.rev.Get()
+					c.Theme()
+					muted := a.shell().muted
+					if isSelected() {
+						muted = s.Palette.AccentText.Alpha(0.8)
+					}
+					return s.Of(s.FontSize(a.uiFontSize(-2)), s.TextColor(muted))
+				}),
+			)
 		})
 	})
 }

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"lime/locales"
@@ -59,18 +60,29 @@ func (a *app) remoteRun(status, command string) {
 // syncButton counts the commits the branch is ahead of its upstream and
 // behind it, as one button to keep room for the branch's name: a click
 // pulls those behind first, as Zed's git panel does, or pushes.
-func (a *app) syncButton(c *ui.Context) {
-	var counts []string
-	if a.git.ahead > 0 {
-		counts = append(counts, "↑"+strconv.Itoa(a.git.ahead))
+func (a *app) syncButton() {
+	counts := func() string {
+		a.sideRev.Get()
+		var parts []string
+		if a.git.ahead > 0 {
+			parts = append(parts, "↑"+strconv.Itoa(a.git.ahead))
+		}
+		if a.git.behind > 0 {
+			parts = append(parts, "↓"+strconv.Itoa(a.git.behind))
+		}
+		return strings.Join(parts, " ")
 	}
-	if a.git.behind > 0 {
-		counts = append(counts, "↓"+strconv.Itoa(a.git.behind))
-	}
-	switch {
-	case a.git.behind > 0:
-		a.gitButton(c, nil, strings.Join(counts, " "), locales.CmdPull(), a.pull).Shrink(0)
-	case a.git.ahead > 0:
-		a.gitButton(c, nil, strings.Join(counts, " "), locales.CmdPush(), a.push).Shrink(0)
-	}
+	ui.Show(func() bool {
+		a.sideRev.Get()
+		return a.git.behind > 0
+	}, func() {
+		a.gitButton(nil, counts, locales.CmdPull(), a.pull).Style(s.NoShrink(true))
+	}, func() {
+		ui.Show(func() bool {
+			a.sideRev.Get()
+			return a.git.ahead > 0
+		}, func() {
+			a.gitButton(nil, counts, locales.CmdPush(), a.push).Style(s.NoShrink(true))
+		})
+	})
 }

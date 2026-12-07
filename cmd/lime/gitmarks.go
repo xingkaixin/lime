@@ -7,7 +7,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/style"
 )
 
 // The side bar tints the names of files and folders as git status has
@@ -280,13 +280,13 @@ type gitTintKey struct {
 	mark   gitMark
 }
 
-var gitTintCache = map[gitTintKey]ui.Color{}
+var gitTintCache = map[gitTintKey]style.Color{}
 
 // gitTint is the color of the name of a file or folder git marks m: the
 // gutter's, taken toward black on a light scheme, or white on a dark
 // one, until it reads as text on the side bar, as some schemes' are too
 // pale to.
-func (s *scheme) gitTint(m gitMark) ui.Color {
+func (s *scheme) gitTint(m gitMark) style.Color {
 	key := gitTintKey{s, m}
 	if tint, ok := gitTintCache[key]; ok {
 		return tint
@@ -296,7 +296,7 @@ func (s *scheme) gitTint(m gitMark) ui.Color {
 	return tint
 }
 
-func (s *scheme) computeGitTint(m gitMark) ui.Color {
+func (s *scheme) computeGitTint(m gitMark) style.Color {
 	th := s.editorTheme()
 	c := th.Modified
 	switch m {
@@ -307,7 +307,7 @@ func (s *scheme) computeGitTint(m gitMark) ui.Color {
 	}
 	to, bg := black, s.chrome().bg
 	if s.dark {
-		to = ui.RGB(255, 255, 255)
+		to = style.RGB(255, 255, 255)
 	}
 	tint := c
 	// 4.5 is WCAG's least contrast for text.
@@ -317,12 +317,12 @@ func (s *scheme) computeGitTint(m gitMark) ui.Color {
 	return tint
 }
 
-func contrast(a, b ui.Color) float64 {
+func contrast(a, b style.Color) float64 {
 	la, lb := luminance(a), luminance(b)
 	return (max(la, lb) + 0.05) / (min(la, lb) + 0.05)
 }
 
-func luminance(c ui.Color) float64 {
+func luminance(c style.Color) float64 {
 	linear := func(v uint8) float64 {
 		x := float64(v) / 255
 		if x <= 0.04045 {

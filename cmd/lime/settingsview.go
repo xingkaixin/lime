@@ -10,6 +10,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/i18n"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 
@@ -24,11 +25,40 @@ type prefs struct {
 	offset  ui.Point
 	preview *editor.State
 	rulers  string
-	ruler   ui.Handle
+	ruler   ui.Element
 
 	query     string
 	conflicts bool
 	rec       recording
+
+	openSig      *ui.Signal[bool]
+	pageSig      *ui.Signal[string]
+	offsetSig    *ui.Signal[ui.Point]
+	querySig     *ui.Signal[string]
+	conflictsSig *ui.Signal[bool]
+	recRev       *ui.Signal[uint64]
+}
+
+func (p *prefs) ensure() {
+	if p.openSig != nil {
+		return
+	}
+	page := p.page
+	if page == "" {
+		page = pageGeneral
+	}
+	p.openSig = ui.NewSignal(p.open)
+	p.pageSig = ui.NewSignal(page)
+	p.offsetSig = ui.NewSignal(p.offset)
+	p.querySig = ui.NewSignal(p.query)
+	p.conflictsSig = ui.NewSignal(p.conflicts)
+	p.recRev = ui.NewSignal[uint64](0)
+}
+
+func (p *prefs) bumpRec() {
+	if p.recRev != nil {
+		p.recRev.Set(p.recRev.Peek() + 1)
+	}
 }
 
 const (
@@ -72,10 +102,14 @@ func (l *lime) saveSettings() {
 
 func (a *app) showSettings() {
 	p := &a.prefs
+	p.ensure()
 	p.open = true
 	if p.page == "" {
 		p.page = pageGeneral
 	}
+	p.pageSig.Set(p.page)
+	p.querySig.Set(p.query)
+	p.openSig.Set(true)
 	// The system's fonts take a while to list the first time.
 	go ui.FontFamilies()
 }
@@ -103,82 +137,192 @@ func (l *lime) fontNames(monoFirst bool) []string {
 	return l.fonts.all
 }
 
-func (a *app) settingsView(c *ui.Context) {
+func (a *app) settingsView() {
+	c := ui.Current()
 	p := &a.prefs
-	if p.rec.id != "" && (!p.open || p.page != pageShortcuts) {
-		a.stopRecording()
-	}
-	if !p.open {
-		return
-	}
-	ch := a.scheme.chrome()
-	w, h := c.Size()
-	pw, ph := min(prefsW, w-32), min(prefsH, h-32)
-	mx, my := (w-pw)/2, (h-ph)/2
-	p.offset.X, p.offset.Y = max(-mx, min(p.offset.X, mx)), max(-my, min(p.offset.Y, my))
-	dim := float32(0.25)
-	if a.scheme.dark {
-		dim = 0.45
-	}
-	ui.DialogBase(c, &p.open, func(backdrop, panel ui.Element) {
-		backdrop.Background(black.Alpha(dim))
-		panel.Row().Width(pw).Height(ph).Radius(10).Border(1, ch.line).Background(ch.panel).Clip().
-			Shadow(0, 8, 28, 0, black.Alpha(0.35)).Translate(p.offset.X, p.offset.Y).Label(locales.SettingsTitle())
-		ui.Column(c).Width(prefsSideW).FillHeight().Shrink(0).Background(ch.bg).BorderWidth(0, 1, 0, 0).BorderColor(ch.line).Children(func() {
-			a.dragBand(c, ui.Row(c)).Padding(0, 18).Children(func() {
-				ui.Text(c, locales.SettingsTitle()).Bold()
-			})
-			ui.Sidebar(c, &p.page, func() {
-				ui.SidebarItem(c, pageGeneral, generalIcon, locales.SettingsGeneral())
-				ui.SidebarItem(c, pageEditor, editorIcon, locales.SettingsEditor())
-				ui.SidebarItem(c, pageAppearance, appearanceIcon, locales.SettingsAppearance())
-				ui.SidebarItem(c, pageFonts, fontsIcon, locales.SettingsFonts())
-				ui.SidebarItem(c, pageShortcuts, shortcutsIcon, locales.SettingsShortcuts())
-			}).Grow(1).FillWidth().Padding(0, 8).Background(ui.Transparent).Label(locales.SettingsTitle())
-		})
-		ui.Column(c).Grow(1).MinWidth(0).FillHeight().Children(func() {
-			a.dragBand(c, ui.Row(c)).Padding(0, 12, 0, 24).Justify(ui.SpaceBetween).Children(func() {
-				ui.Text(c, a.pageTitle()).FontSize(uiFontSize(c, 2)).Bold()
-				btn := ui.ButtonBase(c).Width(28).Height(28).Radius(6).Center().Transition(colorFade).
-					Label(locales.SettingsClose()).OnClick(func() { p.open = false })
-				if btn.Hovered() {
-					btn.Background(ch.hover)
-				}
-				btn.Children(func() { ui.Icon(c, closeIcon).Size(14, 14).TextColor(ch.muted) })
-			})
-			if p.page == pageShortcuts {
-				a.shortcutsBar(c)
+	p.ensure()
+	ui.Watch(func() [2]any {
+		return [2]any{p.openSig.Get(), p.pageSig.Get()}
+	}, func(v, _ [2]any) {
+		open := v[0].(bool)
+		page := v[1].(string)
+		p.open = open
+		p.page = page
+		if p.rec.id != "" && (!open || page != pageShortcuts) {
+			a.stopRecording()
+		}
+	})
+	ui.DialogBase(p.openSig, func(backdrop, panel ui.Element) {
+		backdrop.Style(style.Dynamic(func() style.Attr {
+			a.l.rev.Get()
+			dim := float32(0.25)
+			if a.scheme.dark {
+				dim = 0.45
 			}
-			ui.Scroll(c).Grow(1).FillWidth().MinHeight(0).Children(func() {
-				ui.Column(c).FillWidth().Padding(4, 24, 24).Gap(20).Children(func() {
-					switch p.page {
-					case pageEditor:
-						a.editorPage(c)
-					case pageAppearance:
-						a.appearancePage(c)
-					case pageFonts:
-						a.fontsPage(c)
-					case pageShortcuts:
-						a.shortcutsPage(c)
-					default:
-						a.generalPage(c)
-					}
+			return style.Background(black.Alpha(dim))
+		}))
+		panel.Style(
+			style.Direction(style.Horizontal),
+			style.Radius(10),
+			style.BorderWidth(1),
+			style.Overflow(style.Clip),
+			style.Shadow(style.BoxShadow{X: 0, Y: 8, Blur: 28, Spread: 0, Color: black.Alpha(0.35)}),
+			style.Dynamic(func() style.Attr {
+				a.l.rev.Get()
+				ch := a.scheme.chrome()
+				sz := c.Size().Get()
+				w, h := sz.Width, sz.Height
+				pw, ph := min(float32(prefsW), w-32), min(float32(prefsH), h-32)
+				mx, my := max(float32(0), (w-pw)/2), max(float32(0), (h-ph)/2)
+				off := p.offsetSig.Get()
+				ox, oy := max(-mx, min(off.X, mx)), max(-my, min(off.Y, my))
+				return style.Of(
+					style.Width(pw),
+					style.Height(ph),
+					style.BorderColor(ch.line),
+					style.Background(ch.panel),
+					style.Translate(ox, oy),
+				)
+			}),
+		).Label(func() string {
+			a.l.rev.Get()
+			return locales.SettingsTitle()
+		})
+		ui.Column().Style(
+			style.Width(prefsSideW),
+			style.Height(style.Fill),
+			style.NoShrink(true),
+			style.BorderWidth(0, 1, 0, 0),
+			style.Dynamic(func() style.Attr {
+				a.l.rev.Get()
+				ch := a.scheme.chrome()
+				return style.Of(style.Background(ch.bg), style.BorderColor(ch.line))
+			}),
+		).Children(func() {
+			a.dragBand(ui.Row()).Style(style.Padding(0, 18)).Children(func() {
+				ui.Text(func() string {
+					a.l.rev.Get()
+					return locales.SettingsTitle()
+				}).Style(style.FontWeight(style.Bold))
+			})
+			ui.DynamicOn(func() string {
+				a.l.rev.Get()
+				return i18n.Locale()
+			}, func(string) {
+				ui.Sidebar(p.pageSig, func() {
+					ui.SidebarItem(pageGeneral, generalIcon, locales.SettingsGeneral())
+					ui.SidebarItem(pageEditor, editorIcon, locales.SettingsEditor())
+					ui.SidebarItem(pageAppearance, appearanceIcon, locales.SettingsAppearance())
+					ui.SidebarItem(pageFonts, fontsIcon, locales.SettingsFonts())
+					ui.SidebarItem(pageShortcuts, shortcutsIcon, locales.SettingsShortcuts())
+				}).Style(style.Grow(1), style.Width(style.Fill), style.Padding(0, 8), style.Background(style.Transparent)).Label(locales.SettingsTitle())
+			})
+		})
+		ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Height(style.Fill)).Children(func() {
+			a.dragBand(ui.Row()).Style(style.Padding(0, 12, 0, 24), style.Justify(style.SpaceBetween)).Children(func() {
+				ui.Text(func() string {
+					a.l.rev.Get()
+					return a.pageTitle(p.pageSig.Get())
+				}).Style(style.FontWeight(style.Bold), style.FontSize(func() float32 {
+					a.l.rev.Get()
+					return a.uiFontSize(2)
+				}))
+				ui.ButtonBase().Style(
+					style.Width(28),
+					style.Height(28),
+					style.Radius(6),
+					style.Align(style.Center),
+					style.Justify(style.Center),
+					colorFadeAnim,
+					style.Dynamic(func() style.Attr {
+						a.l.rev.Get()
+						return style.Hover(style.Background(a.scheme.chrome().hover))
+					}),
+				).Label(func() string {
+					a.l.rev.Get()
+					return locales.SettingsClose()
+				}).OnClick(func() {
+					p.open = false
+					p.openSig.Set(false)
+				}).Children(func() {
+					ui.Icon(closeIcon).Style(
+						style.Width(14),
+						style.Height(14),
+						style.TextColor(func() style.Color {
+							a.l.rev.Get()
+							return a.scheme.chrome().muted
+						}),
+					)
+				})
+			})
+			ui.Show(func() bool {
+				return p.pageSig.Get() == pageShortcuts
+			}, func() {
+				a.shortcutsBar()
+			})
+			ui.ScrollView().Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0)).Children(func() {
+				ui.Column().Style(style.Width(style.Fill), style.Gap(20), style.Padding(4, 24, 24)).Children(func() {
+					type pageKey struct{ page, lang string }
+					ui.DynamicOn(func() pageKey {
+						a.l.rev.Get()
+						return pageKey{page: p.pageSig.Get(), lang: i18n.Locale()}
+					}, func(k pageKey) {
+						switch k.page {
+						case pageEditor:
+							a.editorPage()
+						case pageAppearance:
+							a.appearancePage()
+						case pageFonts:
+							a.fontsPage()
+						case pageShortcuts:
+							a.shortcutsPage()
+						default:
+							a.generalPage()
+						}
+					})
 				})
 			})
 		})
 	})
 }
 
-func (a *app) dragBand(c *ui.Context, e ui.Element) ui.Element {
-	if dx, dy, ok := e.Dragged(); ok {
-		a.prefs.offset.X += dx
-		a.prefs.offset.Y += dy
-	}
-	return e.FillWidth().Height(max(float32(prefsBandH), uiFontSize(c, 2)+24)).Shrink(0).AlignItems(ui.Center)
+func (a *app) dragBand(e ui.Element) ui.Element {
+	var dragging bool
+	var last ui.Point
+	return e.Style(
+		style.Width(style.Fill),
+		style.NoShrink(true),
+		style.Align(style.Center),
+		style.Height(func() float32 {
+			a.l.rev.Get()
+			return max(float32(prefsBandH), a.uiFontSize(2)+24)
+		}),
+	).OnPointer(func(ev ui.PointerEvent) {
+		switch ev.Kind {
+		case ui.PointerPress:
+			if ev.Button == 0 {
+				dragging = true
+				last = ev.Window
+			}
+		case ui.PointerMove:
+			if !dragging {
+				return
+			}
+			dx, dy := ev.Window.X-last.X, ev.Window.Y-last.Y
+			last = ev.Window
+			off := a.prefs.offsetSig.Peek()
+			off.X += dx
+			off.Y += dy
+			a.prefs.offset = off
+			a.prefs.offsetSig.Set(off)
+		case ui.PointerRelease, ui.PointerCancel:
+			dragging = false
+		}
+	})
 }
 
-func (a *app) pageTitle() string {
-	switch a.prefs.page {
+func (a *app) pageTitle(page string) string {
+	switch page {
 	case pageEditor:
 		return locales.SettingsEditor()
 	case pageAppearance:
@@ -191,59 +335,112 @@ func (a *app) pageTitle() string {
 	return locales.SettingsGeneral()
 }
 
-func (a *app) settingsGroup(c *ui.Context, rows func()) {
-	ch := a.scheme.chrome()
-	ui.Column(c).FillWidth().Gap(1).Radius(8).Border(1, ch.line).Background(ch.panel.Mix(ch.text, 0.02)).
-		Dividers(1, ch.line).Clip().Children(rows)
+func (a *app) settingsGroup(rows func()) {
+	ui.Column().Style(
+		style.Width(style.Fill),
+		style.Gap(1),
+		style.Radius(8),
+		style.BorderWidth(1),
+		style.Overflow(style.Clip),
+		style.Dynamic(func() style.Attr {
+			a.l.rev.Get()
+			ch := a.scheme.chrome()
+			return style.Of(style.BorderColor(ch.line), style.Background(ch.panel.Mix(ch.text, 0.02)))
+		}),
+	).Dividers(style.Rule{Width: 1, Color: style.Palette.Border}).Children(rows)
 }
 
-func (a *app) settingsRow(c *ui.Context, label, detail string, control func()) {
-	ch := a.scheme.chrome()
-	ui.Row(c).FillWidth().MinHeight(52).Padding(10, 14).Gap(16).AlignItems(ui.Center).Children(func() {
-		ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-			ui.Text(c, label)
+func (a *app) settingsRow(label, detail string, control func()) {
+	ui.Row().Style(style.Width(style.Fill), style.MinHeight(52), style.Padding(10, 14), style.Gap(16), style.Align(style.Center)).Children(func() {
+		ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+			ui.Text(label)
 			if detail != "" {
-				ui.Text(c, detail).FontSize(uiFontSize(c, -1)).TextColor(ch.muted)
+				ui.Text(detail).Style(style.Dynamic(func() style.Attr {
+					a.l.rev.Get()
+					return style.Of(style.FontSize(a.uiFontSize(-1)), style.TextColor(a.scheme.chrome().muted))
+				}))
 			}
 		})
 		control()
 	})
 }
 
-func (a *app) heading(c *ui.Context, title string, inUse bool) {
-	ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-		ui.Text(c, title).Bold()
-		if inUse {
-			a.tag(c, locales.SettingsInUse())
+func (a *app) heading(title string, inUse func() bool) {
+	ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+		ui.Text(title).Style(style.FontWeight(style.Bold))
+		if inUse != nil {
+			ui.Show(inUse, func() {
+				a.tag(locales.SettingsInUse())
+			})
 		}
 	})
 }
 
-func (a *app) tag(c *ui.Context, text string) {
-	ui.Text(c, text).FontSize(uiFontSize(c, -2)).Padding(1, 6).Radius(4).Background(a.scheme.accent.Alpha(0.16)).TextColor(a.scheme.chrome().text).Shrink(0)
+func (a *app) tag(text string) {
+	ui.Text(text).Style(
+		style.Padding(1, 6),
+		style.Radius(4),
+		style.NoShrink(true),
+		style.Dynamic(func() style.Attr {
+			a.l.rev.Get()
+			return style.Of(
+				style.FontSize(a.uiFontSize(-2)),
+				style.Background(a.scheme.accent.Alpha(0.16)),
+				style.TextColor(a.scheme.chrome().text),
+			)
+		}),
+	)
 }
 
-func (a *app) generalPage(c *ui.Context) {
-	a.settingsGroup(c, func() {
-		a.settingsRow(c, locales.SettingsLanguage(), locales.SettingsLanguageDesc(), func() {
+func (a *app) settingSwitch(label string, get func() bool, set func(bool)) {
+	sig := ui.NewSignal(get())
+	ui.Watch(func() bool {
+		a.l.rev.Get()
+		return get()
+	}, func(v, _ bool) {
+		sig.Set(v)
+	})
+	ui.Switch(sig, "").Label(label).OnChange(func() {
+		set(sig.Peek())
+		a.l.saveSettings()
+	})
+}
+
+func (a *app) settingSelect(label string, options []string, get func() string, set func(string)) {
+	sig := ui.NewSignal(get())
+	ui.Watch(func() string {
+		a.l.rev.Get()
+		return get()
+	}, func(v, _ string) {
+		sig.Set(v)
+	})
+	ui.Select(sig, options).Style(style.Width(prefsControlW)).Label(label).OnChange(func() {
+		set(sig.Peek())
+	})
+}
+
+func (a *app) generalPage() {
+	a.settingsGroup(func() {
+		a.settingsRow(locales.SettingsLanguage(), locales.SettingsLanguageDesc(), func() {
 			tags := mygo.App.Languages()
 			options := []string{locales.SettingsFollowSystem()}
 			for _, t := range tags {
 				options = append(options, i18n.Autonym(t))
 			}
-			choice := options[0]
-			if i := slices.Index(tags, a.set.locale()); i >= 0 {
-				choice = options[i+1]
-			}
-			if ui.Select(c, &choice, options).Width(prefsControlW).Label(locales.SettingsLanguage()).Changed() {
+			a.settingSelect(locales.SettingsLanguage(), options, func() string {
+				if i := slices.Index(tags, a.set.locale()); i >= 0 {
+					return options[i+1]
+				}
+				return options[0]
+			}, func(choice string) {
 				tag := followSystem
 				if i := slices.Index(options, choice); i > 0 {
 					tag = tags[i-1]
 				}
 				a.l.setLanguage(tag)
-			}
+			})
 		})
-		a.settingsRow(c, locales.SettingsFallbackEncoding(), "", func() {
+		a.settingsRow(locales.SettingsFallbackEncoding(), "", func() {
 			m := locales.In(i18n.Locale())
 			var list []*fileEncoding
 			var options []string
@@ -253,23 +450,25 @@ func (a *app) generalPage(c *ui.Context) {
 					options = append(options, e.title(m))
 				}
 			}
-			cur := cmp.Or(encodingNamed(a.set.FallbackEncoding), encodingNamed(defaultFallback))
-			choice := cur.title(m)
-			if ui.Select(c, &choice, options).Width(prefsControlW).Label(locales.SettingsFallbackEncoding()).Changed() {
+			a.settingSelect(locales.SettingsFallbackEncoding(), options, func() string {
+				cur := cmp.Or(encodingNamed(a.set.FallbackEncoding), encodingNamed(defaultFallback))
+				return cur.title(m)
+			}, func(choice string) {
 				if i := slices.Index(options, choice); i >= 0 && list[i].name != a.set.FallbackEncoding {
 					a.set.FallbackEncoding = list[i].name
 					a.l.saveSettings()
 				}
-			}
+			})
 		})
 	})
 	if a.l.dir == "" {
 		return
 	}
-	a.settingsGroup(c, func() {
-		a.settingsRow(c, locales.SettingsFile(), locales.SettingsFileDesc(), func() {
-			a.button(c, locales.SettingsOpenFile(), func() {
+	a.settingsGroup(func() {
+		a.settingsRow(locales.SettingsFile(), locales.SettingsFileDesc(), func() {
+			a.button(locales.SettingsOpenFile(), func() {
 				a.prefs.open = false
+				a.prefs.openSig.Set(false)
 				a.l.saveSettings()
 				a.open([]string{settingsPath(a.l.dir)})
 			})
@@ -277,162 +476,256 @@ func (a *app) generalPage(c *ui.Context) {
 	})
 }
 
-func (a *app) button(c *ui.Context, label string, click func()) ui.Element {
-	ch := a.scheme.chrome()
-	btn := ui.ButtonBase(c).Height(max(28, c.Theme().FontSize+15)).Padding(0, 12).Shrink(0).Radius(6).Border(1, ch.line).Background(ch.panel).
-		Transition(colorFade).Label(label).OnClick(click)
-	if btn.Hovered() {
-		btn.Background(ch.panel.Mix(ch.text, 0.06))
-	}
-	btn.Children(func() { ui.Text(c, label) })
+func (a *app) button(label string, click func()) ui.Element {
+	c := ui.Current()
+	btn := ui.ButtonBase().Style(
+		style.Padding(0, 12),
+		style.NoShrink(true),
+		style.Radius(6),
+		style.BorderWidth(1),
+		colorFadeAnim,
+		style.Dynamic(func() style.Attr {
+			a.l.rev.Get()
+			ch := a.scheme.chrome()
+			return style.Of(
+				style.Height(max(28, c.Theme().FontSize+15)),
+				style.BorderColor(ch.line),
+				style.Background(ch.panel),
+				style.Hover(style.Background(ch.panel.Mix(ch.text, 0.06))),
+			)
+		}),
+	).Label(label).OnClick(click)
+	btn.Children(func() { ui.Text(label) })
 	return btn
 }
 
 var modes = []string{followSystem, lightMode, darkMode}
 
-func (a *app) appearancePage(c *ui.Context) {
-	ch := a.scheme.chrome()
-	a.settingsGroup(c, func() {
-		a.settingsRow(c, locales.SettingsMode(), locales.SettingsModeDesc(), func() {
-			at := max(slices.Index(modes, a.set.Appearance), 0)
-			seg := ui.SegmentedBase(c, &at, len(modes))
-			seg.Track.Gap(2).Padding(2).Shrink(0).Radius(7).Background(ch.bg).Border(1, ch.line).Label(locales.SettingsMode()).Children(func() {
+func (a *app) appearancePage() {
+	a.settingsGroup(func() {
+		a.settingsRow(locales.SettingsMode(), locales.SettingsModeDesc(), func() {
+			atSig := ui.NewSignal(max(slices.Index(modes, a.set.Appearance), 0))
+			ui.Watch(func() int {
+				a.l.rev.Get()
+				return max(slices.Index(modes, a.set.Appearance), 0)
+			}, func(v, _ int) {
+				atSig.Set(v)
+			})
+			seg := ui.SegmentedBase(atSig)
+			seg.Group.Style(
+				style.Gap(2),
+				style.Padding(2),
+				style.NoShrink(true),
+				style.Radius(7),
+				style.BorderWidth(1),
+				style.Dynamic(func() style.Attr {
+					a.l.rev.Get()
+					ch := a.scheme.chrome()
+					return style.Of(style.Background(ch.bg), style.BorderColor(ch.line))
+				}),
+			).Label(locales.SettingsMode()).OnChange(func() {
+				a.set.Appearance = modes[atSig.Peek()]
+				a.l.saveSettings()
+			}).Children(func() {
 				labels := []string{locales.SettingsSystem(), locales.Light(), locales.Dark()}
-				small := uiFontSize(c, -1)
 				for i, ic := range []*ui.SVG{systemIcon, lightIcon, darkIcon} {
-					s := seg.Segment(i).Height(max(24, small+12)).Padding(0, 10).Gap(6).Radius(5).AlignItems(ui.Center).Label(labels[i])
-					fg := ch.muted
-					if i == at {
-						fg = ch.text
-						bg := ch.panel
-						if a.scheme.dark {
-							bg = ch.panel.Mix(ch.text, 0.14)
+					idx := i
+					fgOf := func() style.Color {
+						a.l.rev.Get()
+						ch := a.scheme.chrome()
+						if atSig.Get() == idx {
+							return ch.text
 						}
-						s.Background(bg).Shadow(0, 1, 2, 0, black.Alpha(0.15))
+						return ch.muted
 					}
-					s.Children(func() {
-						ui.Icon(c, ic).Size(14, 14).TextColor(fg)
-						ui.Text(c, labels[i]).FontSize(small).TextColor(fg)
+					seg.Segment().Style(
+						style.Padding(0, 10),
+						style.Gap(6),
+						style.Radius(5),
+						style.Align(style.Center),
+						style.Dynamic(func() style.Attr {
+							a.l.rev.Get()
+							ch := a.scheme.chrome()
+							small := a.uiFontSize(-1)
+							attrs := []style.Attr{style.Height(max(24, small+12))}
+							if atSig.Get() == idx {
+								bg := ch.panel
+								if a.scheme.dark {
+									bg = ch.panel.Mix(ch.text, 0.14)
+								}
+								attrs = append(attrs, style.Background(bg), style.Shadow(style.BoxShadow{X: 0, Y: 1, Blur: 2, Spread: 0, Color: black.Alpha(0.15)}))
+							}
+							return style.Of(attrs...)
+						}),
+					).Label(labels[i]).Children(func() {
+						ui.Icon(ic).Style(style.Width(14), style.Height(14), style.TextColor(fgOf))
+						ui.Text(labels[i]).Style(style.Dynamic(func() style.Attr {
+							a.l.rev.Get()
+							return style.Of(style.FontSize(a.uiFontSize(-1)), style.TextColor(fgOf()))
+						}))
 					})
 				}
 			})
-			if seg.Track.Changed() {
-				a.set.Appearance = modes[at]
-				a.l.saveSettings()
-			}
 		})
-		a.settingsRow(c, locales.SettingsLayoutStyle(), "", func() {
+		a.settingsRow(locales.SettingsLayoutStyle(), "", func() {
 			m := locales.In(i18n.Locale())
 			var options []string
 			for _, s := range layoutStyles {
 				options = append(options, s.label(m))
 			}
-			choice := a.set.layoutStyle().label(m)
-			if ui.Select(c, &choice, options).Width(prefsControlW).Label(locales.SettingsLayoutStyle()).Changed() {
+			a.settingSelect(locales.SettingsLayoutStyle(), options, func() string {
+				return a.set.layoutStyle().label(m)
+			}, func(choice string) {
 				a.set.LayoutStyle = layoutStyles[slices.Index(options, choice)].name
 				a.l.saveSettings()
-			}
+			})
 		})
-		a.settingsRow(c, locales.SettingsFileIcons(), "", func() {
+		a.settingsRow(locales.SettingsFileIcons(), "", func() {
 			m := locales.In(i18n.Locale())
 			var options []string
 			for _, s := range fileIconSets {
 				options = append(options, s.label(m))
 			}
-			choice := a.set.fileIcons().label(m)
-			if ui.Select(c, &choice, options).Width(prefsControlW).Label(locales.SettingsFileIcons()).Changed() {
+			a.settingSelect(locales.SettingsFileIcons(), options, func() string {
+				return a.set.fileIcons().label(m)
+			}, func(choice string) {
 				a.set.FileIcons = fileIconSets[slices.Index(options, choice)].name
 				a.l.saveSettings()
-			}
+			})
 		})
 	})
-	a.themes(c, false)
-	a.themes(c, true)
+	a.themes(false)
+	a.themes(true)
 }
 
-func (a *app) themes(c *ui.Context, dark bool) {
+func (a *app) themes(dark bool) {
 	title := locales.SettingsLightTheme()
 	if dark {
 		title = locales.SettingsDarkTheme()
 	}
-	chosen := a.set.theme(dark)
-	ui.Column(c).FillWidth().Gap(10).Children(func() {
-		a.heading(c, title, a.scheme.dark == dark)
-		ui.Grid(c).FillWidth().Columns(4).Gap(12).Children(func() {
+	ui.Column().Style(style.Width(style.Fill), style.Gap(10)).Children(func() {
+		a.heading(title, func() bool {
+			a.l.rev.Get()
+			return a.scheme.dark == dark
+		})
+		ui.Box().Style(style.Width(style.Fill), style.Columns(style.Repeat(4, style.Fr(1))), style.Gap(12)).Children(func() {
 			for _, sc := range schemes {
 				if sc.dark != dark {
 					continue
 				}
-				a.choiceCard(c, sc.name, sc == chosen, func() {
-					if sc == chosen {
+				s := sc
+				a.choiceCard(s.name, func() bool {
+					a.l.rev.Get()
+					return a.set.theme(dark) == s
+				}, func() {
+					if a.set.theme(dark) == s {
 						return
 					}
 					if dark {
-						a.set.DarkTheme = sc.name
+						a.set.DarkTheme = s.name
 					} else {
-						a.set.LightTheme = sc.name
+						a.set.LightTheme = s.name
 					}
 					a.l.saveSettings()
-				}, func() { themePicture(c, sc) })
+				}, func() { themePicture(s) })
 			}
 		})
 	})
 }
 
-func (a *app) choiceCard(c *ui.Context, name string, on bool, choose func(), picture func()) {
-	ch := a.scheme.chrome()
-	card := ui.ButtonBase(c.Key(name)).Column().Radius(8).Border(1, ch.line).Background(ch.panel).Clip().
-		Label(name).OnClick(choose)
-	if on {
-		card.BorderColor(a.scheme.accent).Shadow(0, 0, 0, 1, a.scheme.accent)
-	}
+func (a *app) choiceCard(name string, on func() bool, choose func(), picture func()) {
+	card := ui.ButtonBase().Key(name).Style(
+		style.Direction(style.Vertical),
+		style.Radius(8),
+		style.BorderWidth(1),
+		style.Overflow(style.Clip),
+		style.Dynamic(func() style.Attr {
+			a.l.rev.Get()
+			ch := a.scheme.chrome()
+			if on() {
+				return style.Of(
+					style.Background(ch.panel),
+					style.BorderColor(a.scheme.accent),
+					style.Shadow(style.BoxShadow{X: 0, Y: 0, Blur: 0, Spread: 1, Color: a.scheme.accent}),
+				)
+			}
+			return style.Of(style.Background(ch.panel), style.BorderColor(ch.line))
+		}),
+	).Label(name).OnClick(choose)
 	card.Children(func() {
-		ui.Column(c).FillWidth().BorderWidth(0, 0, 1, 0).BorderColor(ch.line).Children(func() {
+		ui.Column().Style(
+			style.Width(style.Fill),
+			style.BorderWidth(0, 0, 1, 0),
+			style.BorderColor(func() style.Color {
+				a.l.rev.Get()
+				return a.scheme.chrome().line
+			}),
+		).Children(func() {
 			picture()
-			if on {
-				ui.Box(c).Absolute().Top(6).Right(6).Width(16).Height(16).Radius(8).Center().Background(a.scheme.accent).Children(func() {
-					ui.Icon(c, checkIcon).Size(10, 10).TextColor(ui.RGB(255, 255, 255))
+			ui.Show(on, func() {
+				ui.Box().Style(
+					style.Position(style.Absolute),
+					style.Top(6),
+					style.Right(6),
+					style.Width(16),
+					style.Height(16),
+					style.Radius(8),
+					style.Align(style.Center),
+					style.Justify(style.Center),
+					style.Background(func() style.Color {
+						a.l.rev.Get()
+						return a.scheme.accent
+					}),
+				).Children(func() {
+					ui.Icon(checkIcon).Style(style.Width(10), style.Height(10), style.TextColor(style.RGB(255, 255, 255)))
 				})
-			}
+			})
 		})
-		ui.Text(c, name).FontSize(uiFontSize(c, -1)).Padding(7, 10).MaxLines(2).Ellipsis("…")
+		ui.Text(name).Style(
+			style.Padding(7, 10),
+			style.MaxLines(2),
+			style.Ellipsis("…"),
+			style.FontSize(func() float32 {
+				a.l.rev.Get()
+				return a.uiFontSize(-1)
+			}),
+		)
 	})
 }
 
-func themePicture(c *ui.Context, sc *scheme) {
-	tok := func(k editor.TokenKind) ui.Color { return sc.tokens[k].Color }
+func themePicture(sc *scheme) {
+	tok := func(k editor.TokenKind) style.Color { return sc.tokens[k].Color }
 	lines := [][]struct {
-		color ui.Color
+		color style.Color
 		w     float32
 	}{
 		{{tok(editor.TokenKeyword), 14}, {tok(editor.TokenFunction), 34}},
 		{{tok(editor.TokenType), 20}, {tok(editor.TokenString), 28}},
 		{{tok(editor.TokenComment), 44}},
 	}
-	ui.Column(c).FillWidth().Height(58).Padding(12, 10).Gap(7).Background(sc.bg).Children(func() {
+	ui.Column().Style(style.Width(style.Fill), style.Height(58), style.Padding(12, 10), style.Gap(7), style.Background(sc.bg)).Children(func() {
 		for _, l := range lines {
-			ui.Row(c).Gap(4).Children(func() {
+			ui.Row().Style(style.Gap(4)).Children(func() {
 				for _, t := range l {
-					ui.Box(c).Width(t.w).Height(4).Radius(2).Background(t.color)
+					ui.Box().Style(style.Width(t.w), style.Height(4), style.Radius(2), style.Background(t.color))
 				}
 			})
 		}
 	})
 }
 
-func (a *app) fontsPage(c *ui.Context) {
-	ch := a.scheme.chrome()
-	a.fontSection(c, "ui", locales.SettingsFontUI(), &a.set.UIFont, locales.SettingsUIFont(), locales.SettingsSystemDefault(), false,
-		a.set.uiFontSize(), locales.SettingsUIFontSmaller(), locales.SettingsUIFontLarger(), func(by int) {
+func (a *app) fontsPage() {
+	a.fontSection("ui", locales.SettingsFontUI(), &a.set.UIFont, locales.SettingsUIFont(), locales.SettingsSystemDefault(), false,
+		func() float32 { return a.set.uiFontSize() }, locales.SettingsUIFontSmaller(), locales.SettingsUIFontLarger(), func(by int) {
 			a.setUIFontSize(a.set.uiFontSize() + float32(by))
 		})
-	a.fontSection(c, "content", locales.SettingsFontContent(), &a.set.ContentFont, locales.SettingsContentFont(), locales.SettingsSystemMono(), true,
-		a.set.fontSize(), locales.SettingsContentFontSmaller(), locales.SettingsContentFontLarger(), func(by int) {
+	a.fontSection("content", locales.SettingsFontContent(), &a.set.ContentFont, locales.SettingsContentFont(), locales.SettingsSystemMono(), true,
+		func() float32 { return a.set.fontSize() }, locales.SettingsContentFontSmaller(), locales.SettingsContentFontLarger(), func(by int) {
 			a.setFontSize(a.set.fontSize() + float32(by))
 		})
 	if terminalSupported {
-		a.fontSection(c, "terminal", locales.SettingsFontTerminal(), &a.set.TerminalFont, locales.SettingsTerminalFont(), locales.SettingsSystemMono(), true,
-			a.set.terminalFontSize(), locales.SettingsTerminalFontSmaller(), locales.SettingsTerminalFontLarger(), func(by int) {
+		a.fontSection("terminal", locales.SettingsFontTerminal(), &a.set.TerminalFont, locales.SettingsTerminalFont(), locales.SettingsSystemMono(), true,
+			func() float32 { return a.set.terminalFontSize() }, locales.SettingsTerminalFontSmaller(), locales.SettingsTerminalFontLarger(), func(by int) {
 				a.setTerminalFontSize(a.set.terminalFontSize() + float32(by))
 			})
 	}
@@ -443,60 +736,128 @@ func (a *app) fontsPage(c *ui.Context) {
 		p.preview = &editor.State{Buffer: buf, ReadOnly: true, NoActiveLine: true, NoFolding: true}
 	}
 	st := p.preview
-	st.Theme, st.Font, st.LineHeight = a.scheme.editorTheme(), a.set.font(), a.set.lineHeight()
-	ui.Column(c).FillWidth().Gap(10).Children(func() {
-		a.heading(c, locales.SettingsPreview(), false)
-		ui.Column(c).FillWidth().Height(150).PaddingY(8).Radius(8).Border(1, ch.line).Background(a.scheme.bg).Clip().Children(func() {
-			editor.View(c.Key("preview"), st).Grow(1).FillWidth().MinHeight(0)
+	ui.Effect(func() {
+		a.l.rev.Get()
+		st.Theme, st.Font, st.LineHeight = a.scheme.editorTheme(), a.set.font(), a.set.lineHeight()
+		st.Refresh()
+	})
+	ui.Column().Style(style.Width(style.Fill), style.Gap(10)).Children(func() {
+		a.heading(locales.SettingsPreview(), nil)
+		ui.Column().Style(
+			style.Width(style.Fill),
+			style.Height(150),
+			style.Padding(8, 0, 8, 0),
+			style.Radius(8),
+			style.BorderWidth(1),
+			style.Overflow(style.Clip),
+			style.Dynamic(func() style.Attr {
+				a.l.rev.Get()
+				return style.Of(style.BorderColor(a.scheme.chrome().line), style.Background(a.scheme.bg))
+			}),
+		).Children(func() {
+			editor.View(st).Key("preview").Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0))
 		})
 	})
 }
 
-func (a *app) fontSection(c *ui.Context, id, title string, family *string, familyLabel, system string, monoFirst bool, size float32, smaller, larger string, step func(by int)) {
-	ui.Column(c.Key(id)).FillWidth().Gap(10).Children(func() {
-		a.heading(c, title, false)
-		a.settingsGroup(c, func() {
-			a.settingsRow(c, locales.SettingsFontFamily(), "", func() {
-				a.fontChoice(c, family, familyLabel, system, monoFirst)
+func (a *app) fontSection(id, title string, family *string, familyLabel, system string, monoFirst bool, size func() float32, smaller, larger string, step func(by int)) {
+	ui.Column().Key(id).Style(style.Width(style.Fill), style.Gap(10)).Children(func() {
+		a.heading(title, nil)
+		a.settingsGroup(func() {
+			a.settingsRow(locales.SettingsFontFamily(), "", func() {
+				a.fontChoice(family, familyLabel, system, monoFirst)
 			})
-			a.settingsRow(c, locales.SettingsFontSize(), "", func() {
-				a.stepper(c, fmt.Sprintf("%g", size), smaller, larger, step)
+			a.settingsRow(locales.SettingsFontSize(), "", func() {
+				a.stepper(func() string {
+					a.l.rev.Get()
+					return fmt.Sprintf("%g", size())
+				}, smaller, larger, step)
 			})
 		})
 	})
 }
 
-func (a *app) fontChoice(c *ui.Context, family *string, label, system string, monoFirst bool) {
-	names := a.l.fontNames(monoFirst)
+func (a *app) fontChoice(family *string, label, system string, monoFirst bool) {
+	names := slices.Clone(a.l.fontNames(monoFirst))
 	names[0] = system
-	choice := *family
-	if choice == "" {
-		choice = system
+	cur := func() string {
+		if *family == "" {
+			return system
+		}
+		return *family
 	}
-	if ui.Combobox(c, &choice, names).Width(prefsControlW).Shrink(0).Label(label).Changed() {
+	sig := ui.NewSignal(cur())
+	ui.Watch(func() string {
+		a.l.rev.Get()
+		return cur()
+	}, func(v, _ string) {
+		sig.Set(v)
+	})
+	ui.Combobox(sig, names).Label(label).OnChange(func() {
+		choice := sig.Peek()
 		if choice == system {
 			choice = ""
 		}
 		*family = choice
 		a.l.saveSettings()
-	}
+	}).Style(style.Width(prefsControlW), style.NoShrink(true))
 }
 
-func (a *app) stepper(c *ui.Context, value, less, more string, step func(by int)) {
-	ch := a.scheme.chrome()
-	h := max(float32(26), c.Theme().FontSize+13)
-	button := func(ic *ui.SVG, label string, by int) {
-		btn := ui.ButtonBase(c).Width(max(float32(28), h+2)).Height(h).Center().Transition(colorFade).Label(label).
-			OnClick(func() { step(by) })
-		if btn.Hovered() {
-			btn.Background(ch.panel.Mix(ch.text, 0.06))
-		}
-		btn.Children(func() { ui.Icon(c, ic).Size(12, 12).TextColor(ch.text) })
+func (a *app) stepper(value func() string, less, more string, step func(by int)) {
+	c := ui.Current()
+	height := func() float32 {
+		a.l.rev.Get()
+		return max(float32(26), c.Theme().FontSize+13)
 	}
-	ui.Row(c).Shrink(0).AlignItems(ui.Center).Radius(6).Border(1, ch.line).Background(ch.panel).Clip().Children(func() {
+	button := func(ic *ui.SVG, label string, by int) {
+		ui.ButtonBase().Style(
+			style.Align(style.Center),
+			style.Justify(style.Center),
+			colorFadeAnim,
+			style.Dynamic(func() style.Attr {
+				h := height()
+				ch := a.scheme.chrome()
+				return style.Of(
+					style.Width(max(float32(28), h+2)),
+					style.Height(h),
+					style.Hover(style.Background(ch.panel.Mix(ch.text, 0.06))),
+				)
+			}),
+		).Label(label).OnClick(func() { step(by) }).Children(func() {
+			ui.Icon(ic).Style(
+				style.Width(12),
+				style.Height(12),
+				style.TextColor(func() style.Color {
+					a.l.rev.Get()
+					return a.scheme.chrome().text
+				}),
+			)
+		})
+	}
+	ui.Row().Style(
+		style.NoShrink(true),
+		style.Align(style.Center),
+		style.Radius(6),
+		style.BorderWidth(1),
+		style.Overflow(style.Clip),
+		style.Dynamic(func() style.Attr {
+			a.l.rev.Get()
+			ch := a.scheme.chrome()
+			return style.Of(style.BorderColor(ch.line), style.Background(ch.panel))
+		}),
+	).Children(func() {
 		button(minusIcon, less, -1)
-		ui.Box(c).MinWidth(40).Height(h).Padding(0, 6).Center().BorderWidth(0, 1, 0, 1).BorderColor(ch.line).Children(func() {
-			ui.Text(c, value).FontFeatures("tnum")
+		ui.Box().Style(
+			style.MinWidth(40),
+			style.Padding(0, 6),
+			style.Align(style.Center),
+			style.Justify(style.Center),
+			style.BorderWidth(0, 1, 0, 1),
+			style.Dynamic(func() style.Attr {
+				return style.Of(style.Height(height()), style.BorderColor(a.scheme.chrome().line))
+			}),
+		).Children(func() {
+			ui.Text(value).Style(style.FontFeatures("tnum"))
 		})
 		button(plusIcon, more, 1)
 	})
@@ -506,97 +867,97 @@ var indentStyles = []editor.IndentStyle{editor.IndentAuto, editor.IndentTabs, ed
 
 var whiteSpaces = []whiteSpace{{}, {"selection"}, {"trailing", "isolated"}, {"all"}}
 
-func (a *app) editorPage(c *ui.Context) {
-	ui.Column(c).FillWidth().Gap(10).Children(func() {
-		a.heading(c, locales.SettingsDisplay(), false)
-		a.settingsGroup(c, func() {
-			a.settingsRow(c, locales.MenuWordWrap(), "", func() {
-				if ui.Switch(c, &a.set.WordWrap).Label(locales.MenuWordWrap()).Changed() {
-					a.l.saveSettings()
-				}
+func (a *app) editorPage() {
+	ui.Column().Style(style.Width(style.Fill), style.Gap(10)).Children(func() {
+		a.heading(locales.SettingsDisplay(), nil)
+		a.settingsGroup(func() {
+			a.settingsRow(locales.MenuWordWrap(), "", func() {
+				a.settingSwitch(locales.MenuWordWrap(), func() bool { return a.set.WordWrap }, func(v bool) { a.set.WordWrap = v })
 			})
-			a.settingsRow(c, locales.SettingsRulers(), "", func() {
+			a.settingsRow(locales.SettingsRulers(), "", func() {
 				p := &a.prefs
-				if !p.ruler.Focused(c) {
-					p.rulers = formatRulers(a.set.Rulers)
-				}
-				ui.TextInput(c, &p.rulers).Width(prefsControlW).Label(locales.SettingsRulers()).Bind(&p.ruler).OnChange(func() {
+				rulersSig := ui.NewSignal(formatRulers(a.set.Rulers))
+				ui.Watch(func() string {
+					a.l.rev.Get()
+					return formatRulers(a.set.Rulers)
+				}, func(v, _ string) {
+					if !p.ruler.Focused() {
+						p.rulers = v
+						rulersSig.Set(v)
+					}
+				})
+				ui.TextInput(rulersSig).Label(locales.SettingsRulers()).OnChange(func() {
+					p.rulers = rulersSig.Peek()
 					next := parseRulers(p.rulers)
 					if !slices.Equal(a.set.Rulers, next) {
 						a.set.Rulers = next
 						a.l.saveSettings()
 					}
-				})
+				}).Style(style.Width(prefsControlW)).Ref(&p.ruler)
 			})
-			a.settingsRow(c, locales.SettingsWhiteSpace(), "", func() {
+			a.settingsRow(locales.SettingsWhiteSpace(), "", func() {
 				options := []string{locales.SettingsWhiteSpaceNone(), locales.SettingsWhiteSpaceSelection(), locales.SettingsWhiteSpaceTrailing(), locales.SettingsWhiteSpaceAll()}
-				i := slices.IndexFunc(whiteSpaces, func(w whiteSpace) bool { return w.mode() == a.set.DrawWhiteSpace.mode() })
-				choice := options[i]
-				if ui.Select(c, &choice, options).Width(prefsControlW).Label(locales.SettingsWhiteSpace()).Changed() {
+				a.settingSelect(locales.SettingsWhiteSpace(), options, func() string {
+					i := slices.IndexFunc(whiteSpaces, func(w whiteSpace) bool { return w.mode() == a.set.DrawWhiteSpace.mode() })
+					return options[i]
+				}, func(choice string) {
 					a.set.DrawWhiteSpace = whiteSpaces[slices.Index(options, choice)]
 					a.l.saveSettings()
-				}
+				})
 			})
-			a.settingsRow(c, locales.SettingsLineNumbers(), "", func() {
-				if ui.Switch(c, &a.set.LineNumbers).Label(locales.SettingsLineNumbers()).Changed() {
-					a.l.saveSettings()
-				}
+			a.settingsRow(locales.SettingsLineNumbers(), "", func() {
+				a.settingSwitch(locales.SettingsLineNumbers(), func() bool { return a.set.LineNumbers }, func(v bool) { a.set.LineNumbers = v })
 			})
-			a.settingsRow(c, locales.SettingsHighlightLine(), "", func() {
-				if ui.Switch(c, &a.set.HighlightLine).Label(locales.SettingsHighlightLine()).Changed() {
-					a.l.saveSettings()
-				}
+			a.settingsRow(locales.SettingsHighlightLine(), "", func() {
+				a.settingSwitch(locales.SettingsHighlightLine(), func() bool { return a.set.HighlightLine }, func(v bool) { a.set.HighlightLine = v })
 			})
-			a.settingsRow(c, locales.SettingsIndentGuides(), "", func() {
-				if ui.Switch(c, &a.set.DrawIndentGuides).Label(locales.SettingsIndentGuides()).Changed() {
-					a.l.saveSettings()
-				}
+			a.settingsRow(locales.SettingsIndentGuides(), "", func() {
+				a.settingSwitch(locales.SettingsIndentGuides(), func() bool { return a.set.DrawIndentGuides }, func(v bool) { a.set.DrawIndentGuides = v })
 			})
-			a.settingsRow(c, locales.SettingsScrollPastEnd(), "", func() {
-				if ui.Switch(c, (*bool)(&a.set.ScrollPastEnd)).Label(locales.SettingsScrollPastEnd()).Changed() {
-					a.l.saveSettings()
-				}
+			a.settingsRow(locales.SettingsScrollPastEnd(), "", func() {
+				a.settingSwitch(locales.SettingsScrollPastEnd(), func() bool { return bool(a.set.ScrollPastEnd) }, func(v bool) { a.set.ScrollPastEnd = pastEnd(v) })
 			})
-			a.settingsRow(c, locales.SettingsScrollBars(), "", func() {
-				if ui.Switch(c, &a.set.ShowScrollBars).Label(locales.SettingsScrollBars()).Changed() {
-					a.l.saveSettings()
-				}
+			a.settingsRow(locales.SettingsScrollBars(), "", func() {
+				a.settingSwitch(locales.SettingsScrollBars(), func() bool { return a.set.ShowScrollBars }, func(v bool) { a.set.ShowScrollBars = v })
 			})
-			a.settingsRow(c, locales.SettingsCursorStyle(), "", func() {
+			a.settingsRow(locales.SettingsCursorStyle(), "", func() {
 				m := locales.In(i18n.Locale())
 				var options []string
 				for _, s := range cursorStyles {
 					options = append(options, s.label(m))
 				}
-				choice := a.set.cursorStyle().label(m)
-				if ui.Select(c, &choice, options).Width(prefsControlW).Label(locales.SettingsCursorStyle()).Changed() {
+				a.settingSelect(locales.SettingsCursorStyle(), options, func() string {
+					return a.set.cursorStyle().label(m)
+				}, func(choice string) {
 					a.set.CursorStyle = cursorStyles[slices.Index(options, choice)].name
 					a.l.saveSettings()
-				}
+				})
 			})
-			a.settingsRow(c, locales.SettingsAutoComplete(), "", func() {
-				if ui.Switch(c, &a.set.AutoComplete).Label(locales.SettingsAutoComplete()).Changed() {
-					a.l.saveSettings()
-				}
+			a.settingsRow(locales.SettingsAutoComplete(), "", func() {
+				a.settingSwitch(locales.SettingsAutoComplete(), func() bool { return a.set.AutoComplete }, func(v bool) { a.set.AutoComplete = v })
 			})
-			a.settingsRow(c, locales.SettingsTypingMode(), "", func() {
+			a.settingsRow(locales.SettingsTypingMode(), "", func() {
 				options := []string{locales.TypingNormal(), locales.TypingRampage()}
-				choice := options[0]
-				if a.set.rampage() {
-					choice = options[1]
-				}
-				if ui.Select(c, &choice, options).Width(prefsControlW).Label(locales.SettingsTypingMode()).Changed() {
+				a.settingSelect(locales.SettingsTypingMode(), options, func() string {
+					if a.set.rampage() {
+						return options[1]
+					}
+					return options[0]
+				}, func(choice string) {
 					a.set.TypingMode = []string{normalTyping, rampageTyping}[slices.Index(options, choice)]
 					a.l.saveSettings()
-				}
+				})
 			})
 		})
 	})
-	ui.Column(c).FillWidth().Gap(10).Children(func() {
-		a.heading(c, locales.SettingsIndentation(), false)
-		a.settingsGroup(c, func() {
-			a.settingsRow(c, locales.SettingsTabSize(), locales.SettingsTabSizeDesc(), func() {
-				a.stepper(c, strconv.Itoa(a.set.TabSize), locales.SettingsTabSizeSmaller(), locales.SettingsTabSizeLarger(), func(by int) {
+	ui.Column().Style(style.Width(style.Fill), style.Gap(10)).Children(func() {
+		a.heading(locales.SettingsIndentation(), nil)
+		a.settingsGroup(func() {
+			a.settingsRow(locales.SettingsTabSize(), locales.SettingsTabSizeDesc(), func() {
+				a.stepper(func() string {
+					a.l.rev.Get()
+					return strconv.Itoa(a.set.TabSize)
+				}, locales.SettingsTabSizeSmaller(), locales.SettingsTabSizeLarger(), func(by int) {
 					next := max(1, min(a.set.TabSize+by, 8))
 					if next != a.set.TabSize {
 						a.set.TabSize = next
@@ -604,51 +965,45 @@ func (a *app) editorPage(c *ui.Context) {
 					}
 				})
 			})
-			a.settingsRow(c, locales.SettingsIndentWith(), locales.SettingsIndentWithDesc(), func() {
+			a.settingsRow(locales.SettingsIndentWith(), locales.SettingsIndentWithDesc(), func() {
 				options := []string{locales.SettingsFollowLanguage(), locales.SettingsTabs(), locales.SettingsSpaces()}
-				choice := options[slices.Index(indentStyles, a.set.indent())]
-				if ui.Select(c, &choice, options).Width(prefsControlW).Label(locales.SettingsIndentWith()).Changed() {
+				a.settingSelect(locales.SettingsIndentWith(), options, func() string {
+					return options[slices.Index(indentStyles, a.set.indent())]
+				}, func(choice string) {
 					a.set.setIndent(indentStyles[slices.Index(options, choice)])
 					a.l.saveSettings()
-				}
+				})
 			})
-			a.settingsRow(c, locales.SettingsDetectIndentation(), locales.SettingsDetectIndentationDesc(), func() {
-				if ui.Switch(c, &a.set.DetectIndentation).Label(locales.SettingsDetectIndentation()).Changed() {
-					a.l.saveSettings()
-				}
+			a.settingsRow(locales.SettingsDetectIndentation(), locales.SettingsDetectIndentationDesc(), func() {
+				a.settingSwitch(locales.SettingsDetectIndentation(), func() bool { return a.set.DetectIndentation }, func(v bool) { a.set.DetectIndentation = v })
 			})
 		})
 	})
-	ui.Column(c).FillWidth().Gap(10).Children(func() {
-		a.heading(c, locales.SettingsOnSave(), false)
-		a.settingsGroup(c, func() {
-			a.settingsRow(c, locales.SettingsTrimWhiteSpace(), locales.SettingsTrimWhiteSpaceDesc(), func() {
-				if ui.Switch(c, &a.set.TrimTrailingWhiteSpaceOnSave).Label(locales.SettingsTrimWhiteSpace()).Changed() {
-					a.l.saveSettings()
-				}
+	ui.Column().Style(style.Width(style.Fill), style.Gap(10)).Children(func() {
+		a.heading(locales.SettingsOnSave(), nil)
+		a.settingsGroup(func() {
+			a.settingsRow(locales.SettingsTrimWhiteSpace(), locales.SettingsTrimWhiteSpaceDesc(), func() {
+				a.settingSwitch(locales.SettingsTrimWhiteSpace(), func() bool { return a.set.TrimTrailingWhiteSpaceOnSave }, func(v bool) { a.set.TrimTrailingWhiteSpaceOnSave = v })
 			})
-			a.settingsRow(c, locales.SettingsEnsureNewline(), locales.SettingsEnsureNewlineDesc(), func() {
-				if ui.Switch(c, &a.set.EnsureNewlineAtEOFOnSave).Label(locales.SettingsEnsureNewline()).Changed() {
-					a.l.saveSettings()
-				}
+			a.settingsRow(locales.SettingsEnsureNewline(), locales.SettingsEnsureNewlineDesc(), func() {
+				a.settingSwitch(locales.SettingsEnsureNewline(), func() bool { return a.set.EnsureNewlineAtEOFOnSave }, func(v bool) { a.set.EnsureNewlineAtEOFOnSave = v })
 			})
 		})
 	})
-	ui.Column(c).FillWidth().Gap(10).Children(func() {
-		a.heading(c, locales.ShortcutGroupGit(), false)
-		a.settingsGroup(c, func() {
-			a.settingsRow(c, locales.SettingsInlineBlame(), "", func() {
-				if ui.Switch(c, &a.set.InlineBlame).Label(locales.SettingsInlineBlame()).Changed() {
-					a.l.saveSettings()
-				}
+	ui.Column().Style(style.Width(style.Fill), style.Gap(10)).Children(func() {
+		a.heading(locales.ShortcutGroupGit(), nil)
+		a.settingsGroup(func() {
+			a.settingsRow(locales.SettingsInlineBlame(), "", func() {
+				a.settingSwitch(locales.SettingsInlineBlame(), func() bool { return a.set.InlineBlame }, func(v bool) { a.set.InlineBlame = v })
 			})
-			a.settingsRow(c, locales.SettingsGitDiffTarget(), "", func() {
+			a.settingsRow(locales.SettingsGitDiffTarget(), "", func() {
 				options := []string{locales.SettingsGitDiffIndex(), locales.SettingsGitDiffHead()}
-				choice := options[0]
-				if a.set.GitDiffTarget == "head" {
-					choice = options[1]
-				}
-				if ui.Select(c, &choice, options).Width(prefsControlW).Label(locales.SettingsGitDiffTarget()).Changed() {
+				a.settingSelect(locales.SettingsGitDiffTarget(), options, func() string {
+					if a.set.GitDiffTarget == "head" {
+						return options[1]
+					}
+					return options[0]
+				}, func(choice string) {
 					target := "index"
 					if slices.Index(options, choice) == 1 {
 						target = "head"
@@ -660,26 +1015,42 @@ func (a *app) editorPage(c *ui.Context) {
 							w.reloadChanged()
 						}
 					}
-				}
+				})
 			})
 		})
 	})
-	ui.Column(c).FillWidth().Gap(10).Children(func() {
-		a.heading(c, locales.SettingsDiffLayout(), false)
-		ui.Grid(c).FillWidth().Columns(2).Gap(12).Children(func() {
+	ui.Column().Style(style.Width(style.Fill), style.Gap(10)).Children(func() {
+		a.heading(locales.SettingsDiffLayout(), nil)
+		ui.Box().Style(style.Width(style.Fill), style.Columns(style.Repeat(2, style.Fr(1))), style.Gap(12)).Children(func() {
 			for _, unified := range []bool{false, true} {
+				u := unified
 				name, picture := locales.CompareSideBySide(), splitPicture
-				if unified {
+				if u {
 					name, picture = locales.CompareUnified(), unifiedPicture
 				}
-				a.choiceCard(c, name, a.set.DiffUnified == unified, func() {
-					if a.set.DiffUnified != unified {
-						a.set.DiffUnified = unified
+				a.choiceCard(name, func() bool {
+					a.l.rev.Get()
+					return a.set.DiffUnified == u
+				}, func() {
+					if a.set.DiffUnified != u {
+						a.set.DiffUnified = u
 						a.l.saveSettings()
 					}
 				}, func() {
-					ui.Box(c).FillWidth().Height(96).Center().Background(a.scheme.bg).Children(func() {
-						ui.Image(c, picture).TextColor(a.scheme.chrome().text)
+					ui.Box().Style(
+						style.Width(style.Fill),
+						style.Height(96),
+						style.Align(style.Center),
+						style.Justify(style.Center),
+						style.Background(func() style.Color {
+							a.l.rev.Get()
+							return a.scheme.bg
+						}),
+					).Children(func() {
+						ui.Image(picture).Style(style.TextColor(func() style.Color {
+							a.l.rev.Get()
+							return a.scheme.chrome().text
+						}))
 					})
 				})
 			}

@@ -5,6 +5,7 @@ import (
 	"strconv"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 
@@ -165,97 +166,181 @@ func (a *app) compare(cmp *comparison) {
 	a.show(d)
 }
 
-func (a *app) diffView(c *ui.Context, gi int, d *doc) {
+func (a *app) diffView(gi int, d *doc) {
+	c := ui.Current()
 	cmp := d.cmp
 	df := &cmp.diff
-	df.Theme, df.Bindings = a.scheme.editorTheme(), a.l.keys.editor
-	df.Wrap, df.TabSize = a.set.WordWrap, a.set.TabSize
-	df.Font, df.LineHeight = a.set.font(), a.set.lineHeight()
-	df.RenderFindBar = func(c *ui.Context, bar ui.Element, f *editor.FindBar) { a.findBar(c, bar, f, d) }
-	if cmp.unsaved {
-		df.RenderHunkActions = a.revertAction
+	syncDiff := func() {
+		df.Theme, df.Bindings = a.scheme.editorTheme(), a.l.keys.editor
+		df.Wrap, df.TabSize = a.set.WordWrap, a.set.TabSize
+		df.Font, df.LineHeight = a.set.font(), a.set.lineHeight()
+		df.RenderFindBar = func(bar ui.Element, f *editor.FindBar) { a.findBar(bar, f, d) }
+		if cmp.unsaved {
+			df.RenderHunkActions = a.revertAction
+		}
+		df.Refresh()
 	}
-	col := ui.Column(c.Key(key(d))).Grow(1).FillWidth().MinHeight(0)
-	// The diff's editors are its own, out of FocusBind's reach: a click in
-	// one gives its group the focus here.
-	if col.FocusWithin() && a.current() != d {
-		a.show(d)
-	}
+	syncDiff()
+	ui.Effect(func() {
+		a.l.rev.Get()
+		a.statusRev.Get()
+		c.Theme()
+		syncDiff()
+	})
+	col := ui.Column().Key(key(d)).Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0)).OnFocus(func(in bool) {
+		if in && a.current() != d {
+			a.show(d)
+		}
+	})
 	col.Children(func() {
-		a.diffHeader(c, cmp)
-		editor.DiffView(c, df).Grow(1).FillWidth().MinHeight(0)
+		a.diffHeader(cmp)
+		editor.DiffView(df).Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0))
 	})
 }
 
-func (a *app) diffHeader(c *ui.Context, cmp *comparison) {
-	ch := a.scheme.chrome()
+func (a *app) diffHeader(cmp *comparison) {
+	c := ui.Current()
 	oldName, newName := cmp.oldName, cmp.src.name()
 	oldPath, newPath := cmp.oldPath, cmp.src.path
 	if cmp.unsaved {
 		oldName, newName = locales.CompareOnDisk(oldName), locales.CompareEdited(newName)
 		oldPath, newPath = "", ""
 	}
-	small := uiFontSize(c, -1)
 	side := func(name, path string, editable bool) {
-		ui.Text(c, name).FontSize(small).TextColor(ch.text).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
+		ui.Text(name).Style(
+			s.SingleLine(true), s.Ellipsis("…"), s.Shrink(1), s.MinWidth(0),
+			s.Dynamic(func() s.Attr {
+				a.l.rev.Get()
+				c.Theme()
+				return s.Of(s.FontSize(a.uiFontSize(-1)), s.TextColor(a.scheme.chrome().text))
+			}),
+		)
 		if path != "" {
-			ui.Text(c, a.proj.rel(path)).FontSize(uiFontSize(c, -2)).TextColor(ch.muted).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
+			ui.Text(a.proj.rel(path)).Style(
+				s.SingleLine(true), s.Ellipsis("…"), s.Shrink(1), s.MinWidth(0),
+				s.Dynamic(func() s.Attr {
+					a.l.rev.Get()
+					c.Theme()
+					return s.Of(s.FontSize(a.uiFontSize(-2)), s.TextColor(a.scheme.chrome().muted))
+				}),
+			)
 		}
 		if editable {
-			ui.Box(c).Padding(1, 6).Radius(4).Shrink(0).Background(a.scheme.accent.Alpha(0.15)).Children(func() {
-				ui.Text(c, locales.CompareEditable()).FontSize(uiFontSize(c, -3)).TextColor(a.scheme.accent)
+			ui.Box().Style(
+				s.Padding(1, 6), s.Radius(4), s.NoShrink(true),
+				s.Background(func() s.Color {
+					a.l.rev.Get()
+					c.Theme()
+					return a.scheme.accent.Alpha(0.15)
+				}),
+			).Children(func() {
+				ui.Text(locales.CompareEditable()).Style(s.Dynamic(func() s.Attr {
+					a.l.rev.Get()
+					c.Theme()
+					return s.Of(s.FontSize(a.uiFontSize(-3)), s.TextColor(a.scheme.accent))
+				}))
 			})
 		}
 	}
-	pane := func(fill func()) ui.Element {
-		return ui.Row(c).Padding(0, 12).Gap(8).AlignItems(ui.Center).MinWidth(0).Children(fill)
+	pane := func(fill func(), extra ...s.Attr) ui.Element {
+		attrs := append([]s.Attr{s.Padding(0, 12), s.Gap(8), s.Align(s.Center), s.MinWidth(0)}, extra...)
+		return ui.Row().Style(attrs...).Children(fill)
 	}
-	ui.Row(c).FillWidth().Height(max(30, small+18)).Shrink(0).AlignItems(ui.Stretch).Background(ch.bg).
-		BorderWidth(0, 0, 1, 0).BorderColor(ch.line).Children(func() {
-		if cmp.diff.Layout == editor.DiffUnified {
+	ui.Row().Style(
+		s.Width(s.Fill), s.NoShrink(true), s.Align(s.Stretch), s.BorderWidth(0, 0, 1, 0),
+		s.Dynamic(func() s.Attr {
+			a.l.rev.Get()
+			c.Theme()
+			ch := a.scheme.chrome()
+			return s.Of(s.Height(max(30, a.uiFontSize(-1)+18)), s.Background(ch.bg), s.BorderColor(ch.line))
+		}),
+	).Children(func() {
+		ui.Show(func() bool {
+			a.statusRev.Get()
+			return cmp.diff.Layout == editor.DiffUnified
+		}, func() {
 			pane(func() {
 				side(oldName, oldPath, false)
-				ui.Text(c, "→").FontSize(small).TextColor(ch.muted).Shrink(0)
+				ui.Text("→").Style(s.NoShrink(true), s.Dynamic(func() s.Attr {
+					a.l.rev.Get()
+					c.Theme()
+					return s.Of(s.FontSize(a.uiFontSize(-1)), s.TextColor(a.scheme.chrome().muted))
+				}))
 				side(newName, newPath, true)
-			}).Grow(1)
-			return
-		}
-		// The halves line up with the sides, which the diff splits evenly.
-		pane(func() { side(oldName, oldPath, false) }).Grow(1).Basis(0)
-		ui.Box(c).Width(1).Background(ch.line)
-		pane(func() { side(newName, newPath, true) }).Grow(1).Basis(0)
+			}, s.Grow(1))
+		}, func() {
+			// The halves line up with the sides, which the diff splits evenly.
+			pane(func() { side(oldName, oldPath, false) }, s.Grow(1), s.Basis(0))
+			ui.Box().Style(s.Width(1), s.Background(func() s.Color {
+				a.l.rev.Get()
+				c.Theme()
+				return a.scheme.chrome().line
+			}))
+			pane(func() { side(newName, newPath, true) }, s.Grow(1), s.Basis(0))
+		})
 	})
 }
 
 // revertAction is the one action on an unsaved change, built as the
 // diff's own are.
-func (a *app) revertAction(c *ui.Context, bar ui.Element, h *editor.DiffHunkActions) {
-	t := c.Theme()
+func (a *app) revertAction(bar ui.Element, h *editor.DiffHunkActions) {
+	c := ui.Current()
 	bar.Children(func() {
-		btnH := a.set.fontSize()*a.set.lineHeight() - 4
-		btn := ui.ButtonBase(c).Padding(0, t.Space(2)).Height(btnH).Radius(t.Radius-2).
-			Background(t.Surface).Border(1, t.Border).Label(locales.CompareRevert())
-		btn.Children(func() { ui.Text(c, locales.CompareRevert()).FontSize(min(uiFontSize(c, -2), max(8, btnH-4))) })
-		if btn.Clicked() {
+		btn := ui.ButtonBase().Style(
+			s.Background(s.Palette.Surface), s.BorderWidth(1), s.BorderColor(s.Palette.Border),
+			s.Dynamic(func() s.Attr {
+				a.l.rev.Get()
+				t := c.Theme()
+				btnH := a.set.fontSize()*a.set.lineHeight() - 4
+				return s.Of(s.Padding(0, t.Space(2)), s.Height(btnH), s.Radius(t.Radius-2))
+			}),
+		).Label(locales.CompareRevert())
+		btn.Children(func() {
+			ui.Text(locales.CompareRevert()).Style(s.FontSize(func() float32 {
+				a.l.rev.Get()
+				c.Theme()
+				btnH := a.set.fontSize()*a.set.lineHeight() - 4
+				return min(a.uiFontSize(-2), max(8, btnH-4))
+			}))
+		})
+		btn.OnClick(func() {
 			h.Revert()
-		}
+		})
 	})
 }
 
-func (a *app) diffCounts(c *ui.Context, cmp *comparison) {
-	n := len(cmp.diff.Hunks())
-	text := locales.StatusDifferences(n)
-	if cmp.unsaved {
-		text = locales.StatusChanges(n)
-	}
-	added, deleted := cmp.diff.Stats()
-	small := uiFontSize(c, -1)
-	ui.Text(c, text).FontSize(small).TextColor(a.shell(c).muted)
-	ui.Text(c, "+"+strconv.Itoa(added)).FontSize(small).TextColor(a.scheme.tokens[editor.TokenInserted].Color)
-	ui.Text(c, "−"+strconv.Itoa(deleted)).FontSize(small).TextColor(a.scheme.danger())
+func (a *app) diffCounts(cmp *comparison) {
+	c := ui.Current()
+	ui.Text(func() string {
+		n := len(cmp.diff.Hunks())
+		if cmp.unsaved {
+			return locales.StatusChanges(n)
+		}
+		return locales.StatusDifferences(n)
+	}).Style(s.Dynamic(func() s.Attr {
+		a.l.rev.Get()
+		c.Theme()
+		return s.Of(s.FontSize(a.uiFontSize(-1)), s.TextColor(a.shell().muted))
+	}))
+	ui.Text(func() string {
+		added, _ := cmp.diff.Stats()
+		return "+" + strconv.Itoa(added)
+	}).Style(s.Dynamic(func() s.Attr {
+		a.l.rev.Get()
+		c.Theme()
+		return s.Of(s.FontSize(a.uiFontSize(-1)), s.TextColor(a.scheme.tokens[editor.TokenInserted].Color))
+	}))
+	ui.Text(func() string {
+		_, deleted := cmp.diff.Stats()
+		return "−" + strconv.Itoa(deleted)
+	}).Style(s.Dynamic(func() s.Attr {
+		a.l.rev.Get()
+		c.Theme()
+		return s.Of(s.FontSize(a.uiFontSize(-1)), s.TextColor(a.scheme.danger()))
+	}))
 }
 
-func (a *app) diffLayoutButton(c *ui.Context, cmp *comparison) {
+func (a *app) diffLayoutButton(cmp *comparison) {
 	name := func(l editor.DiffLayout) string {
 		if l == editor.DiffUnified {
 			return locales.CompareUnified()
@@ -263,11 +348,14 @@ func (a *app) diffLayoutButton(c *ui.Context, cmp *comparison) {
 		return locales.CompareSideBySide()
 	}
 	df := &cmp.diff
-	a.statusMenu(c, name(df.Layout), locales.StatusDiffLayout(name(df.Layout)), func(m *ui.Menu) {
+	a.statusMenu(name(df.Layout), locales.StatusDiffLayout(name(df.Layout)), func(m *ui.Menu) {
 		for _, l := range []editor.DiffLayout{editor.DiffSplit, editor.DiffUnified} {
-			if m.Item(name(l)).Checked(l == df.Layout).Chosen() {
-				df.Layout = l
-			}
+			layoutOpt := l
+			m.Item(name(layoutOpt)).Checked(layoutOpt == df.Layout).OnClick(func() {
+				df.Layout = layoutOpt
+				df.Refresh()
+				a.touchStatus()
+			})
 		}
 	})
 }

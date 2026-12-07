@@ -128,11 +128,15 @@ func (a *app) readGit() {
 func (a *app) background(work func() func()) {
 	if a.win == nil {
 		work()()
+		a.touchAll()
 		return
 	}
 	go func() {
 		done := work()
-		a.win.Update(done)
+		a.win.Update(func() {
+			done()
+			a.touchAll()
+		})
 	}()
 }
 

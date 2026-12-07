@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"lime/locales"
@@ -24,24 +25,37 @@ const (
 )
 
 type changes struct {
-	root     string
-	files    [3][]change
-	gen      int // counts the readings, for the last to win
-	list     ui.ListState
-	sel      ui.Selection[changeKey]
-	cur      int
-	rows     []changeRow
-	rowsGen  int // dataGen reflected in rows; 0 means unbuilt
-	dataGen  int
-	rowsTree bool
-	closed   map[changeKey]bool
-	message  string
-	amend    bool
-	draft    string
+	root       string
+	files      [3][]change
+	gen        int // counts the readings, for the last to win
+	sel        *ui.Set[changeKey]
+	cur        int
+	rows       []changeRow
+	rowsGen    int // dataGen reflected in rows; 0 means unbuilt
+	dataGen    int
+	rowsTree   bool
+	closed     map[changeKey]bool
+	message    string
+	messageSig *ui.Signal[string]
+	amend      bool
+	amendSig   *ui.Signal[bool]
+	draft      string
 
 	amendGen    int
 	amendLoaded bool
 	committing  bool
+}
+
+func (w *changes) ensureSignals() {
+	if w.sel == nil {
+		w.sel = ui.NewSet[changeKey]()
+	}
+	if w.messageSig == nil {
+		w.messageSig = ui.NewSignal(w.message)
+	}
+	if w.amendSig == nil {
+		w.amendSig = ui.NewSignal(w.amend)
+	}
 }
 
 // changeKey names a row of the Changes tab: a section's header, of no
@@ -372,20 +386,20 @@ func (a *app) stageChosen() {
 func (a *app) changeMenu(m *ui.Menu) {
 	w := &a.changes
 	toStage, toUnstage := w.chosen(unstaged), w.chosen(staged)
-	if m.Item(locales.ChangesStage()).Disabled(len(toStage) == 0).Chosen() {
+	m.Item(locales.ChangesStage()).Disabled(len(toStage) == 0).OnClick(func() {
 		a.stageFiles(toStage, false)
-	}
-	if m.Item(locales.ChangesUnstage()).Disabled(len(toUnstage) == 0).Chosen() {
+	})
+	m.Item(locales.ChangesUnstage()).Disabled(len(toUnstage) == 0).OnClick(func() {
 		a.stageFiles(toUnstage, true)
-	}
+	})
 	// The website's git restores nothing, and browsers have no Trash.
 	if runtime.GOOS == "js" {
 		return
 	}
 	m.Separator()
-	if m.Item(locales.ChangesDiscard()).Disabled(len(toStage) == 0).Chosen() {
+	m.Item(locales.ChangesDiscard()).Disabled(len(toStage) == 0).OnClick(func() {
 		a.confirmDiscard(toStage)
-	}
+	})
 }
 
 func (a *app) confirm(message, detail, button string, yes func()) {
@@ -498,38 +512,76 @@ const (
 	historyTab
 )
 
-func (a *app) gitTabs(c *ui.Context) {
-	ch := a.shell(c)
+func (a *app) gitTabs() {
+	c := ui.Current()
 	labels := []string{locales.GitChanges(), locales.GitHistory()}
-	ui.Row(c).FillWidth().Padding(0, 8, 8, 8).AlignItems(ui.Center).Children(func() {
-		tabs := ui.TabsBase(c.Key("gitTabs"), &a.gitTab, len(labels))
-		tabs.List.Gap(2).Padding(2).Radius(7).Background(ch.bg).Border(1, ch.line).Children(func() {
-			small := uiFontSize(c, -1)
+	ui.Watch(func() int { return a.gitTabSig.Get() }, func(v, _ int) {
+		if a.gitTab != v {
+			a.gitTab = v
+			a.touchSide()
+		}
+	})
+	ui.Row().Style(s.Width(s.Fill), s.Padding(0, 8, 8, 8), s.Align(s.Center)).Children(func() {
+		tabs := ui.TabsBase(a.gitTabSig)
+		tabs.List.Key("gitTabs").Style(
+			s.Gap(2), s.Padding(2), s.Radius(7), s.BorderWidth(1),
+			s.Dynamic(func() s.Attr {
+				a.l.rev.Get()
+				c.Theme()
+				ch := a.shell()
+				return s.Of(s.Background(ch.bg), s.BorderColor(ch.line))
+			}),
+		).Children(func() {
 			for i, label := range labels {
-				t := tabs.Tab(i).Height(max(24, small+12)).Padding(0, 12).Radius(5).Center().Label(label).Transition(colorFade)
-				fg := ch.muted
-				switch {
-				case i == a.gitTab:
-					fg = ch.text
-					bg := ch.panel
-					if a.scheme.dark {
-						bg = ch.panel.Mix(ch.text, 0.14)
-					}
-					t.Background(bg).Shadow(0, 1, 2, 0, black.Alpha(0.15))
-				case t.Hovered():
-					t.Background(ch.hover)
-				}
-				t.Children(func() { ui.Text(c, label).FontSize(small).TextColor(fg) })
+				idx := i
+				t := tabs.Tab().Style(
+					s.Padding(0, 12), s.Radius(5), s.Align(s.Center), s.Justify(s.Center),
+					s.Hover(s.Background(s.Palette.SurfaceHover)),
+					colorFadeAnim,
+					s.Dynamic(func() s.Attr {
+						a.l.rev.Get()
+						c.Theme()
+						ch := a.shell()
+						attrs := []s.Attr{s.Height(max(24, a.uiFontSize(-1)+12))}
+						if idx == a.gitTabSig.Get() {
+							bg := ch.panel
+							if a.scheme.dark {
+								bg = ch.panel.Mix(ch.text, 0.14)
+							}
+							attrs = append(attrs, s.Background(bg), s.Shadow(s.BoxShadow{X: 0, Y: 1, Blur: 2, Color: black.Alpha(0.15)}))
+						} else {
+							attrs = append(attrs, s.Background(s.Transparent), s.Shadow(s.BoxShadow{}))
+						}
+						return s.Of(attrs...)
+					}),
+				).Label(label)
+				t.Children(func() {
+					ui.Text(label).Style(s.Dynamic(func() s.Attr {
+						a.l.rev.Get()
+						c.Theme()
+						ch := a.shell()
+						fg := ch.muted
+						if idx == a.gitTabSig.Get() {
+							fg = ch.text
+						}
+						return s.Of(s.FontSize(a.uiFontSize(-1)), s.TextColor(fg))
+					}))
+				})
 			}
 		})
-		ui.Box(c).Grow(1)
-		if a.gitTab == changesTab {
-			a.barButton(c, treeViewIcon, locales.ChangesViewAsTree(), a.set.GitTreeView, func() {
+		ui.Box().Style(s.Grow(1))
+		ui.Show(func() bool { return a.gitTabSig.Get() == changesTab }, func() {
+			a.barButton(treeViewIcon, locales.ChangesViewAsTree(), func() bool {
+				a.l.rev.Get()
+				return a.set.GitTreeView
+			}, func() {
 				a.set.GitTreeView = !a.set.GitTreeView
-				a.changes.sel.Clear()
+				if a.changes.sel != nil {
+					a.changes.sel.Clear()
+				}
 				a.l.saveSettings()
 			})
-		}
+		})
 	})
 }
 
@@ -537,43 +589,59 @@ var treeViewIcon = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/sv
 	<path fill="none" stroke="#4c4f69" stroke-linecap="round" stroke-linejoin="round" d="M2.5 3.5h11M7.5 8h6M7.5 12.5h6M4.5 4v8.5h1M4.5 8h1" />
 </svg>`))
 
-func (a *app) changesView(c *ui.Context) {
-	a.changesList(c)
-	a.commitBox(c)
+func (a *app) changesView() {
+	a.changes.ensureSignals()
+	a.changesList()
+	a.commitBox()
 }
 
-func (a *app) changesList(c *ui.Context) {
+func (a *app) changesList() {
+	c := ui.Current()
 	w := &a.changes
-	w.ensureRows(a.set.GitTreeView)
-	if len(w.rows) == 0 {
-		ui.Column(c).Grow(1).FillWidth().Padding(16).Center().Children(func() {
-			ui.Text(c, locales.ChangesNone()).FontSize(uiFontSize(c, -1)).TextColor(a.shell(c).muted).TextAlign(ui.Center)
+	w.ensureSignals()
+	getRows := func() []changeRow {
+		a.sideRev.Get()
+		a.l.rev.Get()
+		w.ensureRows(a.set.GitTreeView)
+		return slices.Clone(w.rows)
+	}
+	ui.Show(func() bool { return len(getRows()) == 0 }, func() {
+		ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.Padding(16), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+			ui.Text(locales.ChangesNone()).Style(s.TextAlign(s.Center), s.Dynamic(func() s.Attr {
+				a.l.rev.Get()
+				c.Theme()
+				return s.Of(s.FontSize(a.uiFontSize(-1)), s.TextColor(a.shell().muted))
+			}))
 		})
-		return
-	}
-	w.list.Selected = &w.cur
-	w.list.Header = func(i int) bool { return w.rows[i].header() }
-	colors := a.scheme.editorTheme()
-	list := ui.List(c.Key("changes"), &w.list, len(w.rows)).ItemKey(func(i int) any { return w.rows[i].key }).Selection(&w.sel).
-		Rows(func(r ui.ListRow) {
-			a.changeRow(c, w.rows[r.Index], r.Emphasized(), colors.Added, colors.Deleted, colors.Modified)
+	}, func() {
+		list := ui.List(getRows, func(r changeRow) changeKey {
+			return r.key
+		}, func(r changeRow, lr ui.ListRow) {
+			a.changeRow(r, lr)
+		}).Header(func(r changeRow) bool {
+			return r.header()
+		}).SelectMany(w.sel).OnActivate(func(r changeRow) {
+			if idx := slices.IndexFunc(w.rows, func(x changeRow) bool { return x.key == r.key }); idx >= 0 {
+				w.cur = idx
+			}
+			a.showChange(r)
 		})
-	list.Grow(1).FillWidth().Label(locales.GitChanges())
-	if list.Changed() && w.cur >= 0 && w.cur < len(w.rows) {
-		a.showChange(w.rows[w.cur])
-	}
-	if w.list.Shortcut(c, 0, ui.KeySpace) {
-		a.stageChosen()
-	}
-	for _, open := range []bool{false, true} {
-		key := ui.KeyLeft
-		if open {
-			key = ui.KeyRight
-		}
-		if w.list.Shortcut(c, 0, key) && w.cur >= 0 && w.cur < len(w.rows) && w.rows[w.cur].dir != "" {
-			w.toggle(w.rows[w.cur].key, open)
-		}
-	}
+		list.Style(s.Grow(1), s.Width(s.Fill)).Label(locales.GitChanges())
+		el := list.Element
+		el.OnShortcut(0, ui.KeySpace, func() { a.stageChosen() })
+		el.OnShortcut(0, ui.KeyLeft, func() {
+			if w.cur >= 0 && w.cur < len(w.rows) && w.rows[w.cur].dir != "" {
+				w.toggle(w.rows[w.cur].key, false)
+				a.touchSide()
+			}
+		})
+		el.OnShortcut(0, ui.KeyRight, func() {
+			if w.cur >= 0 && w.cur < len(w.rows) && w.rows[w.cur].dir != "" {
+				w.toggle(w.rows[w.cur].key, true)
+				a.touchSide()
+			}
+		})
+	})
 }
 
 // commitArgs are the arguments of the git that commits the changes
@@ -602,6 +670,9 @@ func (a *app) amendChanged() {
 	w.amendLoaded = false
 	if !w.amend {
 		w.message, w.draft = w.draft, ""
+		if w.messageSig != nil {
+			w.messageSig.Set(w.message)
+		}
 		return
 	}
 	before := w.message
@@ -615,6 +686,9 @@ func (a *app) amendChanged() {
 			}
 			if err != nil {
 				w.amend, w.draft = false, ""
+				if w.amendSig != nil {
+					w.amendSig.Set(false)
+				}
 				msg, _, _ := strings.Cut(err.Error(), "\n")
 				a.notifyError(msg)
 				return
@@ -622,6 +696,9 @@ func (a *app) amendChanged() {
 			w.amendLoaded = true
 			if w.message == before {
 				w.message = strings.TrimSpace(body)
+				if w.messageSig != nil {
+					w.messageSig.Set(w.message)
+				}
 			}
 		}
 	})
@@ -656,6 +733,9 @@ func (a *app) uncommit() {
 				a.gitRunIn(root, "", func() {
 					if w.root == root && w.message == "" {
 						w.message = body
+						if w.messageSig != nil {
+							w.messageSig.Set(body)
+						}
 					}
 				}, "reset", "--soft", "HEAD~1")
 			})
@@ -676,17 +756,36 @@ func (w *changes) finishCommit(msg, draft string, gen int) {
 	}
 	if w.message == msg {
 		w.message = draft
+		if w.messageSig != nil {
+			w.messageSig.Set(draft)
+		}
 	}
 	w.amend, w.amendLoaded, w.draft = false, false, ""
+	if w.amendSig != nil {
+		w.amendSig.Set(false)
+	}
 }
 
 // commitBox is the message of the commit to make and its button. The
 // message clears once the commit is made, unless edited meanwhile, or
 // after amending, is the one typed before.
-func (a *app) commitBox(c *ui.Context) {
+func (a *app) commitBox() {
+	c := ui.Current()
 	w := &a.changes
-	ch := a.shell(c)
-	_, label, ready := w.commitArgs()
+	w.ensureSignals()
+	ui.Watch(func() string { return w.messageSig.Get() }, func(v, _ string) {
+		if w.message != v {
+			w.message = v
+			a.touchSide()
+		}
+	})
+	ui.Watch(func() bool { return w.amendSig.Get() }, func(v, _ bool) {
+		if w.amend != v {
+			w.amend = v
+			a.amendChanged()
+			a.touchSide()
+		}
+	})
 	commit := func() {
 		args, _, ready := w.commitArgs()
 		if !ready {
@@ -698,9 +797,11 @@ func (a *app) commitBox(c *ui.Context) {
 		clearCommitting := func() {
 			if w.root == root {
 				w.committing = false
+				a.touchSide()
 			}
 		}
 		w.committing = true
+		a.touchSide()
 		run := func() {
 			if !current() {
 				clearCommitting()
@@ -732,105 +833,206 @@ func (a *app) commitBox(c *ui.Context) {
 			}
 		})
 	}
-	ui.Column(c).FillWidth().Shrink(0).Padding(8).Gap(8).BorderWidth(1, 0, 0, 0).BorderColor(ch.line).Children(func() {
-		ui.TextArea(c.Key("commitMessage"), &w.message).MinHeight(0).Lines(2, 10).FillWidth().
-			Placeholder(locales.ChangesMessage()).Label(locales.ChangesMessage()).OnShortcut(ui.Cmd, ui.KeyEnter, commit)
-		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Checkbox(c.Key("amend"), &w.amend, locales.ChangesAmend()).Shrink(0).OnClick(a.amendChanged)
-			th := c.Theme()
-			btn := ui.ButtonBase(c.Key("commit")).Grow(1).Height(max(28, th.FontSize+15)).Radius(6).Center().Background(th.Accent).
-				Transition(colorFade).Label(label).Disabled(!ready).OnClick(commit)
-			switch {
-			case !ready:
-				btn.Opacity(0.5)
-			case btn.Hovered():
-				btn.Background(th.Accent.Mix(th.AccentText, 0.1))
-			}
-			btn.Children(func() { ui.Text(c, label).TextColor(th.AccentText) })
+	commitLabel := func() string {
+		a.sideRev.Get()
+		w.messageSig.Get()
+		w.amendSig.Get()
+		_, label, _ := w.commitArgs()
+		return label
+	}
+	commitReady := func() bool {
+		a.sideRev.Get()
+		w.messageSig.Get()
+		w.amendSig.Get()
+		_, _, ready := w.commitArgs()
+		return ready
+	}
+	ui.Column().Style(
+		s.Width(s.Fill), s.NoShrink(true), s.Padding(8), s.Gap(8), s.BorderWidth(1, 0, 0, 0),
+		s.BorderColor(func() s.Color {
+			a.l.rev.Get()
+			c.Theme()
+			return a.shell().line
+		}),
+	).Children(func() {
+		ui.TextArea(w.messageSig).Lines(2, 10).Placeholder(locales.ChangesMessage()).
+			Key("commitMessage").Style(s.MinHeight(0), s.Width(s.Fill)).
+			Label(locales.ChangesMessage()).OnShortcut(ui.Cmd, ui.KeyEnter, commit)
+		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
+			ui.Checkbox(w.amendSig, locales.ChangesAmend()).Key("amend").Style(s.NoShrink(true))
+			btn := ui.ButtonBase().Key("commit").Style(
+				s.Grow(1), s.Radius(6), s.Align(s.Center), s.Justify(s.Center),
+				s.Background(s.Palette.Accent),
+				s.Hover(s.Background(s.Palette.AccentHover)),
+				s.Disabled(s.Opacity(0.5)),
+				colorFadeAnim,
+				s.Height(func() s.Length {
+					a.l.rev.Get()
+					return s.Px(max(28, c.Theme().FontSize+15))
+				}),
+			).Label(commitLabel).Disabled(func() bool { return !commitReady() }).OnClick(commit)
+			btn.Children(func() { ui.Text(commitLabel).Style(s.TextColor(s.Palette.AccentText)) })
 		})
 	})
 }
 
-func (a *app) stageBox(c *ui.Context, sec section, files func() []change, all bool) {
-	on := sec == staged
+func (a *app) stageBox(sec section, files func() []change, all bool) {
+	on := ui.NewSignal(sec == staged)
 	var label string
 	switch {
-	case all && on:
+	case all && sec == staged:
 		label = locales.ChangesUnstageAll()
 	case all:
 		label = locales.ChangesStageAll()
-	case on:
+	case sec == staged:
 		label = locales.ChangesUnstage()
 	default:
 		label = locales.ChangesStage()
 	}
-	ui.Checkbox(c, &on, "").Shrink(0).Label(label).Tooltip(label).OnClick(func() { a.stageFiles(files(), sec == staged) })
+	ui.Checkbox(on, "").Style(s.NoShrink(true)).Label(label).Tooltip(label).OnClick(func() {
+		on.Set(sec == staged)
+		a.stageFiles(files(), sec == staged)
+	})
 }
 
-func (a *app) changeRow(c *ui.Context, r changeRow, emphasized bool, added, deleted, modified ui.Color) {
-	th := c.Theme()
-	ch := a.shell(c)
-	rowH := max(th.Space(7), th.FontSize+14)
+func (a *app) changeRow(r changeRow, lr ui.ListRow) {
+	c := ui.Current()
+	rowH := func() float32 {
+		a.l.rev.Get()
+		th := c.Theme()
+		return max(th.Space(7), th.FontSize+14)
+	}
 	if r.header() {
 		label := [...]string{locales.ChangesConflicts(), locales.ChangesStaged(), locales.ChangesUnstaged()}[r.key.sec]
-		ui.Row(c).FillWidth().Height(rowH).Padding(0, th.Space(3)).AlignItems(ui.Center).Background(ch.bg).Children(func() {
-			ui.Text(c, label).FontSize(uiFontSize(c, -2)).Bold().TextColor(ch.muted).SingleLine()
-			ui.Box(c).Grow(1)
+		ui.Row().Style(
+			s.Width(s.Fill), s.Align(s.Center),
+			s.Dynamic(func() s.Attr {
+				a.l.rev.Get()
+				th := c.Theme()
+				return s.Of(s.Height(rowH()), s.Padding(0, th.Space(3)), s.Background(a.shell().bg))
+			}),
+		).Children(func() {
+			ui.Text(label).Style(
+				s.FontWeight(s.Bold), s.SingleLine(true),
+				s.Dynamic(func() s.Attr {
+					a.l.rev.Get()
+					c.Theme()
+					return s.Of(s.FontSize(a.uiFontSize(-2)), s.TextColor(a.shell().muted))
+				}),
+			)
+			ui.Box().Style(s.Grow(1))
 			if r.key.sec != conflicted {
 				sec := r.key.sec
-				a.stageBox(c, sec, func() []change { return a.changes.files[sec] }, true)
+				a.stageBox(sec, func() []change { return a.changes.files[sec] }, true)
 			}
 		})
 		return
 	}
-	text, muted := ch.text, ch.muted
-	if emphasized {
-		text, muted = th.AccentText, th.AccentText.Alpha(0.8)
-	}
-	indent := th.Space(3) + (treeIcon+treeGap)*float32(r.depth)
-	if r.dir != "" {
-		open := !a.changes.closed[r.key]
-		ic := a.folderIcon(open)
-		if emphasized {
-			ic.color = text
+	emphasized := func() bool { return lr.Selected() }
+	textColor := func() s.Color {
+		a.l.rev.Get()
+		c.Theme()
+		if emphasized() {
+			return s.Palette.AccentText
 		}
+		return a.shell().text
+	}
+	mutedColor := func() s.Color {
+		a.l.rev.Get()
+		c.Theme()
+		if emphasized() {
+			return s.Palette.AccentText.Alpha(0.8)
+		}
+		return a.shell().muted
+	}
+	rowPadStyle := s.Dynamic(func() s.Attr {
+		a.l.rev.Get()
+		th := c.Theme()
+		indent := th.Space(3) + (treeIcon+treeGap)*float32(r.depth)
+		return s.Of(s.Height(rowH()), s.Padding(0, th.Space(3), 0, indent))
+	})
+	if r.dir != "" {
 		sec, dir := r.key.sec, r.dir
-		ui.Row(c).FillWidth().Height(rowH).Gap(treeGap).Padding(0, th.Space(3)).PaddingStart(indent).AlignItems(ui.Center).
-			Expanded(open).OnClick(func() { a.changes.toggle(r.key, !open) }).ContextMenu(a.changeMenu).Children(func() {
-			ic.view(c, treeIcon, ic.tint(muted))
-			ui.Text(c, path.Base(dir)).TextColor(text).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
-			ui.Box(c).Grow(1)
-			a.stageBox(c, sec, func() []change { return a.changes.under(sec, dir) }, false)
+		isOpen := func() bool {
+			a.sideRev.Get()
+			return !a.changes.closed[r.key]
+		}
+		lr.Element().Expanded(isOpen).ContextMenu(a.changeMenu).OnPointer(func(ev ui.PointerEvent) {
+			if ev.Kind == ui.PointerRelease && ev.Button == 0 && ev.Mods&(ui.Cmd|ui.Shift) == 0 {
+				a.changes.cur = lr.Index()
+				a.changes.toggle(r.key, !isOpen())
+				a.touchSide()
+			}
+		})
+		ui.Row().Style(s.Width(s.Fill), s.Gap(treeGap), s.Align(s.Center), rowPadStyle).Children(func() {
+			ui.Dynamic(func() {
+				a.l.rev.Get()
+				c.Theme()
+				ic := a.folderIcon(isOpen())
+				if emphasized() {
+					ic.color = textColor()
+				}
+				ic.view(treeIcon, ic.tint(mutedColor()))
+			})
+			ui.Text(path.Base(dir)).Style(s.TextColor(textColor), s.SingleLine(true), s.Ellipsis("…"), s.Shrink(1), s.MinWidth(0))
+			ui.Box().Style(s.Grow(1))
+			a.stageBox(sec, func() []change { return a.changes.under(sec, dir) }, false)
 		})
 		return
 	}
-	tint := modified
-	switch r.file.status {
-	case 'A', '?':
-		tint = added
-	case 'D', 'U':
-		tint = deleted
-	}
-	if emphasized {
-		tint = th.AccentText
-	}
 	p := r.file.path
 	file := *r.file
-	ui.Row(c).FillWidth().Height(rowH).Gap(treeGap).Padding(0, th.Space(3)).PaddingStart(indent).AlignItems(ui.Center).
-		ContextMenu(a.changeMenu).Children(func() {
-		ic := a.fileIcon(p)
-		if emphasized {
-			ic.view(c, treeIcon, text)
-		} else {
-			ic.view(c, treeIcon, ic.tint(muted))
+	lr.Element().ContextMenu(a.changeMenu).OnPointer(func(ev ui.PointerEvent) {
+		if ev.Kind == ui.PointerRelease && ev.Button == 0 && ev.Mods&(ui.Cmd|ui.Shift) == 0 {
+			a.changes.cur = lr.Index()
+			a.showChange(r)
 		}
-		ui.Text(c, path.Base(p)).TextColor(text).SingleLine().Ellipsis("…").Shrink(0).MaxWidth(180)
-		small := uiFontSize(c, -1)
-		if dir := path.Dir(p); dir != "." && !a.set.GitTreeView {
-			ui.Text(c, dir).FontSize(small).TextColor(muted).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
-		}
-		ui.Box(c).Grow(1)
-		ui.Text(c, string(r.file.status)).Font(a.codeFont()).FontSize(small).TextColor(tint).Shrink(0)
-		a.stageBox(c, r.key.sec, func() []change { return []change{file} }, false)
+	})
+	ui.Row().Style(s.Width(s.Fill), s.Gap(treeGap), s.Align(s.Center), rowPadStyle).Children(func() {
+		ui.Dynamic(func() {
+			a.l.rev.Get()
+			c.Theme()
+			ic := a.fileIcon(p)
+			if emphasized() {
+				ic.view(treeIcon, textColor())
+			} else {
+				ic.view(treeIcon, ic.tint(mutedColor()))
+			}
+		})
+		ui.Text(path.Base(p)).Style(s.TextColor(textColor), s.SingleLine(true), s.Ellipsis("…"), s.NoShrink(true), s.MaxWidth(180))
+		ui.Show(func() bool {
+			a.l.rev.Get()
+			return path.Dir(p) != "." && !a.set.GitTreeView
+		}, func() {
+			ui.Text(path.Dir(p)).Style(
+				s.SingleLine(true), s.Ellipsis("…"), s.Shrink(1), s.MinWidth(0),
+				s.Dynamic(func() s.Attr {
+					a.l.rev.Get()
+					c.Theme()
+					return s.Of(s.FontSize(a.uiFontSize(-1)), s.TextColor(mutedColor()))
+				}),
+			)
+		})
+		ui.Box().Style(s.Grow(1))
+		ui.Text(string(file.status)).Style(
+			s.NoShrink(true),
+			s.Dynamic(func() s.Attr {
+				a.l.rev.Get()
+				c.Theme()
+				colors := a.scheme.editorTheme()
+				tint := colors.Modified
+				switch file.status {
+				case 'A', '?':
+					tint = colors.Added
+				case 'D', 'U':
+					tint = colors.Deleted
+				}
+				if emphasized() {
+					tint = s.Palette.AccentText
+				}
+				return s.Of(s.Font(a.codeFont()), s.FontSize(a.uiFontSize(-1)), s.TextColor(tint))
+			}),
+		)
+		a.stageBox(r.key.sec, func() []change { return []change{file} }, false)
 	})
 }

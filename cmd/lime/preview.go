@@ -2,13 +2,17 @@ package main
 
 import (
 	"bytes"
+	"image"
 	"io"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"golang.org/x/image/bmp"
+	"golang.org/x/image/webp"
 
 	"lime/locales"
 )
@@ -51,6 +55,21 @@ func fileKind(path string) docKind {
 	return textDoc
 }
 
+func decodeImageBitmap(b []byte) (*ui.Bitmap, error) {
+	if img, err := ui.DecodeBitmap(b); err == nil {
+		return img, nil
+	}
+	var decoded image.Image
+	var err error
+	if decoded, err = webp.Decode(bytes.NewReader(b)); err != nil {
+		decoded, err = bmp.Decode(bytes.NewReader(b))
+	}
+	if err != nil {
+		return nil, err
+	}
+	return ui.NewBitmap(decoded), nil
+}
+
 func (a *app) loadImage(d *doc) {
 	if d.img != nil || d.loading || a.win == nil {
 		return
@@ -61,7 +80,7 @@ func (a *app) loadImage(d *doc) {
 		b, err := os.ReadFile(path)
 		var img *ui.Bitmap
 		if err == nil {
-			img, err = ui.DecodeBitmap(b)
+			img, err = decodeImageBitmap(b)
 		}
 		a.win.Update(func() {
 			d.loading = false
@@ -69,24 +88,40 @@ func (a *app) loadImage(d *doc) {
 				d.kind = binaryDoc
 			}
 			d.img = img
+			bump(d.rev)
 			// The tab may have moved to another window.
 			a.l.redraw()
 		})
 	}()
 }
 
-func (a *app) preview(c *ui.Context, gi int, d *doc) {
-	s := a.scheme
-	box := ui.Column(c.Key(key(d))).Grow(1).FillWidth().MinHeight(0).Padding(24).Center().Background(s.bg).
-		OnClick(func() { a.focusGroup(gi) })
+func (a *app) preview(gi int, d *doc) {
+	c := ui.Current()
+	box := ui.Column().Key(key(d)).Style(
+		style.Grow(1), style.Width(style.Fill), style.MinHeight(0),
+		style.Padding(24), style.Align(style.Center), style.Justify(style.Center),
+		style.Background(func() style.Color {
+			a.l.rev.Get()
+			c.Theme()
+			return a.scheme.bg
+		}),
+	).OnClick(func() { a.focusGroup(gi) })
+	if d.kind == imageDoc && d.img == nil {
+		a.loadImage(d)
+	}
 	box.Children(func() {
-		switch {
-		case d.kind == binaryDoc:
-			ui.Text(c, locales.PreviewBinary()).TextColor(s.chrome().muted)
-		case d.img != nil:
-			ui.Image(c, d.img).Fill().Fit(ui.ScaleDown)
-		default:
-			a.loadImage(d)
-		}
+		ui.Dynamic(func() {
+			d.rev.Get()
+			switch {
+			case d.kind == binaryDoc:
+				ui.Text(locales.PreviewBinary()).Style(style.TextColor(func() style.Color {
+					a.l.rev.Get()
+					c.Theme()
+					return a.scheme.chrome().muted
+				}))
+			case d.img != nil:
+				ui.Image(d.img).Fit(ui.ScaleDown).Style(style.Width(style.Fill), style.Height(style.Fill))
+			}
+		})
 	})
 }
