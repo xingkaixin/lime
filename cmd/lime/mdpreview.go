@@ -36,9 +36,10 @@ type mdPreview struct {
 }
 
 type mdPart struct {
-	text string
-	head int
-	key  partKey
+	text      string
+	headLevel int
+	headSlug  string
+	key       partKey
 }
 
 // partKey is how the list knows a part as the text changes: by its text,
@@ -158,22 +159,23 @@ func (p *mdPreview) show(text string, ver uint64) {
 			}
 		}
 	}
-	start, head, end := 0, 0, 0
+	start, headLevel, headSlug, end := 0, 0, "", 0
 	for i := range d.Children(0) {
 		b := d.Block(i)
 		addDefs(text[end:b.Start])
 		end = b.End
 		at := strings.LastIndexByte(text[:b.Start], '\n') + 1
 		if at > start && (b.Kind == parser.Heading || at-start >= previewPart) {
-			p.parts = append(p.parts, mdPart{text: text[start:at], head: head})
-			start, head = at, 0
+			p.parts = append(p.parts, mdPart{text: text[start:at], headLevel: headLevel, headSlug: headSlug})
+			start, headLevel, headSlug = at, 0, ""
 		}
 		if at == start && b.Kind == parser.Heading {
-			head = i
+			headLevel = b.Level
+			headSlug = markdown.Slug(parser.PlainText(d.Inlines(i)))
 		}
 	}
 	addDefs(text[end:])
-	p.parts = append(p.parts, mdPart{text: text[start:], head: head})
+	p.parts = append(p.parts, mdPart{text: text[start:], headLevel: headLevel, headSlug: headSlug})
 	seen := map[string]int{}
 	for k := range p.parts {
 		t := p.parts[k].text
@@ -314,7 +316,7 @@ func (p *mdPreview) scrollAnchorNow() {
 	if p.heading == "" {
 		return
 	}
-	if k := slices.IndexFunc(p.parts, func(pt mdPart) bool { return pt.head > 0 && isHeading(p.doc, pt.head, p.heading) }); k >= 0 {
+	if k := slices.IndexFunc(p.parts, func(pt mdPart) bool { return pt.headLevel > 0 && pt.headSlug == strings.ToLower(p.heading) }); k >= 0 {
 		if p.listEl != nil {
 			p.listEl.ScrollTo(k, style.Start)
 		}
@@ -386,10 +388,8 @@ func (a *app) previewTab(d *doc) {
 						k := r.Index()
 						d.rev.Get()
 						top, bottom := th.BlockSpacing*th.FontSize, float32(0)
-						if k >= 0 && k < len(p.parts) {
-							if h := p.parts[k].head; h > 0 && p.doc != nil {
-								top = max(top, th.Headings[p.doc.Block(h).Level-1].Top*th.FontSize)
-							}
+						if pt.headLevel > 0 {
+							top = max(top, th.Headings[pt.headLevel-1].Top*th.FontSize)
 						}
 						if k == 0 {
 							top = 24

@@ -126,7 +126,7 @@ func TestPreviewAnchorScroll(t *testing.T) {
 	tt := ui.NewTester(a.view, 900, 600)
 
 	p := a.current().md
-	if len(p.parts) != 1 || p.parts[0].head != 0 {
+	if len(p.parts) != 1 || p.parts[0].headLevel != 0 {
 		t.Fatalf("expected unsplit preview, got %d parts", len(p.parts))
 	}
 	r, ok := tt.Find("See the end.")
