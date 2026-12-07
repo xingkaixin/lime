@@ -1,6 +1,7 @@
 package main
 
 import (
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 )
@@ -11,12 +12,12 @@ import (
 type scheme struct {
 	name        string
 	dark        bool
-	bg, fg      ui.Color
-	caret, sel  ui.Color
-	accent      ui.Color
-	activeGuide ui.Color
-	find        ui.Color
-	bracket     ui.Color
+	bg, fg      style.Color
+	caret, sel  style.Color
+	accent      style.Color
+	activeGuide style.Color
+	find        style.Color
+	bracket     style.Color
 	tokens      map[editor.TokenKind]editor.TokenStyle
 
 	code  *editor.Theme
@@ -27,8 +28,8 @@ type scheme struct {
 var schemes = []*scheme{
 	{
 		name: "GitHub Dark", dark: true,
-		bg: ui.Hex("#0d1117"), fg: ui.Hex("#e6edf3"), caret: ui.Hex("#2f81f7"), sel: ui.Hex("#264f78"),
-		accent: ui.Hex("#2f81f7"), activeGuide: ui.Hex("#6e7681"), find: ui.Hex("#9e6a03"), bracket: ui.Hex("#8b949e"),
+		bg: style.Hex("#0d1117"), fg: style.Hex("#e6edf3"), caret: style.Hex("#2f81f7"), sel: style.Hex("#264f78"),
+		accent: style.Hex("#2f81f7"), activeGuide: style.Hex("#6e7681"), find: style.Hex("#9e6a03"), bracket: style.Hex("#8b949e"),
 		tokens: tokens(map[editor.TokenKind]string{
 			editor.TokenKeyword: "#ff7b72", editor.TokenType: "#ffa657", editor.TokenFunction: "#d2a8ff",
 			editor.TokenProperty: "#79c0ff", editor.TokenConstant: "#79c0ff", editor.TokenNumber: "#79c0ff",
@@ -41,8 +42,8 @@ var schemes = []*scheme{
 	},
 	{
 		name: "GitHub Light",
-		bg:   ui.Hex("#ffffff"), fg: ui.Hex("#1f2328"), caret: ui.Hex("#0969da"), sel: ui.Hex("#0969da").Alpha(0.2),
-		accent: ui.Hex("#0969da"), activeGuide: ui.Hex("#8c959f"), find: ui.Hex("#d4a72c"), bracket: ui.Hex("#6e7781"),
+		bg:   style.Hex("#ffffff"), fg: style.Hex("#1f2328"), caret: style.Hex("#0969da"), sel: style.Hex("#0969da").Alpha(0.2),
+		accent: style.Hex("#0969da"), activeGuide: style.Hex("#8c959f"), find: style.Hex("#d4a72c"), bracket: style.Hex("#6e7781"),
 		tokens: tokens(map[editor.TokenKind]string{
 			editor.TokenKeyword: "#cf222e", editor.TokenType: "#953800", editor.TokenFunction: "#8250df",
 			editor.TokenProperty: "#0550ae", editor.TokenConstant: "#0550ae", editor.TokenNumber: "#0550ae",
@@ -55,8 +56,8 @@ var schemes = []*scheme{
 	},
 	{
 		name: "GitHub Dark Dimmed", dark: true,
-		bg: ui.Hex("#22272e"), fg: ui.Hex("#adbac7"), caret: ui.Hex("#539bf5"), sel: ui.Hex("#539bf5").Alpha(0.2),
-		accent: ui.Hex("#539bf5"), activeGuide: ui.Hex("#636e7b"), find: ui.Hex("#c69026"), bracket: ui.Hex("#768390"),
+		bg: style.Hex("#22272e"), fg: style.Hex("#adbac7"), caret: style.Hex("#539bf5"), sel: style.Hex("#539bf5").Alpha(0.2),
+		accent: style.Hex("#539bf5"), activeGuide: style.Hex("#636e7b"), find: style.Hex("#c69026"), bracket: style.Hex("#768390"),
 		tokens: tokens(map[editor.TokenKind]string{
 			editor.TokenKeyword: "#f47067", editor.TokenType: "#f69d50", editor.TokenFunction: "#dcbdfb",
 			editor.TokenProperty: "#6cb6ff", editor.TokenConstant: "#6cb6ff", editor.TokenNumber: "#6cb6ff",
@@ -69,8 +70,8 @@ var schemes = []*scheme{
 	},
 	{
 		name: "GitHub Dark High Contrast", dark: true,
-		bg: ui.Hex("#0a0c10"), fg: ui.Hex("#f0f3f6"), caret: ui.Hex("#71b7ff"), sel: ui.Hex("#ffffff").Alpha(0.2),
-		accent: ui.Hex("#71b7ff"), activeGuide: ui.Hex("#9ea7b3"), find: ui.Hex("#f0b72f"), bracket: ui.Hex("#bdc4cc"),
+		bg: style.Hex("#0a0c10"), fg: style.Hex("#f0f3f6"), caret: style.Hex("#71b7ff"), sel: style.Hex("#ffffff").Alpha(0.2),
+		accent: style.Hex("#71b7ff"), activeGuide: style.Hex("#9ea7b3"), find: style.Hex("#f0b72f"), bracket: style.Hex("#bdc4cc"),
 		tokens: tokens(map[editor.TokenKind]string{
 			editor.TokenKeyword: "#ff9492", editor.TokenType: "#ffb757", editor.TokenFunction: "#dbb7ff",
 			editor.TokenProperty: "#91cbff", editor.TokenConstant: "#91cbff", editor.TokenNumber: "#91cbff",
@@ -83,8 +84,8 @@ var schemes = []*scheme{
 	},
 	{
 		name: "GitHub Light High Contrast",
-		bg:   ui.Hex("#ffffff"), fg: ui.Hex("#0e1116"), caret: ui.Hex("#0349b4"), sel: ui.Hex("#0e1116").Alpha(0.2),
-		accent: ui.Hex("#0349b4"), activeGuide: ui.Hex("#88929d"), find: ui.Hex("#b58407"), bracket: ui.Hex("#66707b"),
+		bg:   style.Hex("#ffffff"), fg: style.Hex("#0e1116"), caret: style.Hex("#0349b4"), sel: style.Hex("#0e1116").Alpha(0.2),
+		accent: style.Hex("#0349b4"), activeGuide: style.Hex("#88929d"), find: style.Hex("#b58407"), bracket: style.Hex("#66707b"),
 		tokens: tokens(map[editor.TokenKind]string{
 			editor.TokenKeyword: "#a0111f", editor.TokenType: "#702c00", editor.TokenFunction: "#622cbc",
 			editor.TokenProperty: "#023b95", editor.TokenConstant: "#023b95", editor.TokenNumber: "#023b95",
@@ -97,8 +98,8 @@ var schemes = []*scheme{
 	},
 	{
 		name: "Mariana", dark: true,
-		bg: ui.Hex("#303841"), fg: ui.Hex("#d8dee9"), caret: ui.Hex("#f9ae58"), sel: ui.Hex("#596673").Alpha(0.7),
-		accent: ui.Hex("#5c99d6"), activeGuide: ui.Hex("#5fb4b4"), find: ui.Hex("#fac761"), bracket: ui.Hex("#f9ae58"),
+		bg: style.Hex("#303841"), fg: style.Hex("#d8dee9"), caret: style.Hex("#f9ae58"), sel: style.Hex("#596673").Alpha(0.7),
+		accent: style.Hex("#5c99d6"), activeGuide: style.Hex("#5fb4b4"), find: style.Hex("#fac761"), bracket: style.Hex("#f9ae58"),
 		tokens: tokens(map[editor.TokenKind]string{
 			editor.TokenKeyword: "#c695c6", editor.TokenType: "#6699cc/i", editor.TokenFunction: "#5fb4b4",
 			editor.TokenConstant: "#ec5f66/i", editor.TokenNumber: "#f9ae58", editor.TokenString: "#99c794",
@@ -110,8 +111,8 @@ var schemes = []*scheme{
 	},
 	{
 		name: "Monokai", dark: true,
-		bg: ui.Hex("#282923"), fg: ui.Hex("#f8f8f2"), caret: ui.Hex("#f8f8f0"), sel: ui.Hex("#555449").Alpha(0.7),
-		accent: ui.Hex("#67d8ef"), activeGuide: ui.Hex("#9f570f"), find: ui.Hex("#ffe894"), bracket: ui.Hex("#f8f8f2"),
+		bg: style.Hex("#282923"), fg: style.Hex("#f8f8f2"), caret: style.Hex("#f8f8f0"), sel: style.Hex("#555449").Alpha(0.7),
+		accent: style.Hex("#67d8ef"), activeGuide: style.Hex("#9f570f"), find: style.Hex("#ffe894"), bracket: style.Hex("#f8f8f2"),
 		tokens: tokens(map[editor.TokenKind]string{
 			editor.TokenKeyword: "#f92472", editor.TokenType: "#67d8ef/i", editor.TokenFunction: "#a6e22c",
 			editor.TokenConstant: "#ac80ff", editor.TokenNumber: "#ac80ff", editor.TokenString: "#e7db74",
@@ -123,8 +124,8 @@ var schemes = []*scheme{
 	},
 	{
 		name: "Breakers",
-		bg:   ui.Hex("#fcfdfd"), fg: ui.Hex("#333333"), caret: ui.Hex("#5fb4b4"), sel: ui.Hex("#d8dcdf").Alpha(0.7),
-		accent: ui.Hex("#5c99d6"), activeGuide: ui.Hex("#5fb4b4"), find: ui.Hex("#fac761"), bracket: ui.Hex("#f9ae58"),
+		bg:   style.Hex("#fcfdfd"), fg: style.Hex("#333333"), caret: style.Hex("#5fb4b4"), sel: style.Hex("#d8dcdf").Alpha(0.7),
+		accent: style.Hex("#5c99d6"), activeGuide: style.Hex("#5fb4b4"), find: style.Hex("#fac761"), bracket: style.Hex("#f9ae58"),
 		tokens: tokens(map[editor.TokenKind]string{
 			editor.TokenKeyword: "#c695c6", editor.TokenType: "#6699cc/i", editor.TokenFunction: "#5fb4b4",
 			editor.TokenConstant: "#ec5f66/i", editor.TokenNumber: "#f9ae58", editor.TokenString: "#80b979",
@@ -136,8 +137,8 @@ var schemes = []*scheme{
 	},
 	{
 		name: "Celeste",
-		bg:   ui.Hex("#ffffff"), fg: ui.Hex("#000000"), caret: ui.Hex("#ff4d97"), sel: ui.Hex("#333333").Alpha(0.08),
-		accent: ui.Hex("#f58a3d"), activeGuide: ui.Hex("#e46767"), find: ui.Hex("#ffdd33"), bracket: ui.Hex("#f58a3d"),
+		bg:   style.Hex("#ffffff"), fg: style.Hex("#000000"), caret: style.Hex("#ff4d97"), sel: style.Hex("#333333").Alpha(0.08),
+		accent: style.Hex("#f58a3d"), activeGuide: style.Hex("#e46767"), find: style.Hex("#ffdd33"), bracket: style.Hex("#f58a3d"),
 		tokens: tokens(map[editor.TokenKind]string{
 			editor.TokenKeyword: "#000000/i", editor.TokenType: "#000000/i", editor.TokenFunction: "#f58a3d",
 			editor.TokenConstant: "#000000/i", editor.TokenNumber: "#e46767", editor.TokenString: "#957350",
@@ -149,8 +150,8 @@ var schemes = []*scheme{
 	},
 	{
 		name: "Sixteen",
-		bg:   ui.Hex("#ffffff"), fg: ui.Hex("#545454"), caret: ui.Hex("#383838"), sel: ui.Hex("#d6d6d6").Alpha(0.7),
-		accent: ui.Hex("#3c97dd"), activeGuide: ui.Hex("#86c1b9"), find: ui.Hex("#f4c725"), bracket: ui.Hex("#f09642"),
+		bg:   style.Hex("#ffffff"), fg: style.Hex("#545454"), caret: style.Hex("#383838"), sel: style.Hex("#d6d6d6").Alpha(0.7),
+		accent: style.Hex("#3c97dd"), activeGuide: style.Hex("#86c1b9"), find: style.Hex("#f4c725"), bracket: style.Hex("#f09642"),
 		tokens: tokens(map[editor.TokenKind]string{
 			editor.TokenKeyword: "#ba8caf", editor.TokenType: "#545454/i", editor.TokenFunction: "#3c97dd",
 			editor.TokenConstant: "#f09642", editor.TokenNumber: "#f09642", editor.TokenString: "#9dbf40",
@@ -164,8 +165,8 @@ var schemes = []*scheme{
 	// does not draw: they take ui-2 and yellow, which show without one.
 	{
 		name: "Flexoki Dark", dark: true,
-		bg: ui.Hex("#100f0f"), fg: ui.Hex("#cecdc3"), caret: ui.Hex("#fffcf0"), sel: ui.Hex("#343331"),
-		accent: ui.Hex("#4385be"), activeGuide: ui.Hex("#575653"), find: ui.Hex("#d0a215"), bracket: ui.Hex("#879a39"),
+		bg: style.Hex("#100f0f"), fg: style.Hex("#cecdc3"), caret: style.Hex("#fffcf0"), sel: style.Hex("#343331"),
+		accent: style.Hex("#4385be"), activeGuide: style.Hex("#575653"), find: style.Hex("#d0a215"), bracket: style.Hex("#879a39"),
 		tokens: tokens(map[editor.TokenKind]string{
 			editor.TokenKeyword: "#879a39", editor.TokenType: "#da702c", editor.TokenFunction: "#da702c",
 			editor.TokenConstant: "#d0a215", editor.TokenNumber: "#8b7ec8", editor.TokenString: "#3aa99f",
@@ -177,8 +178,8 @@ var schemes = []*scheme{
 	},
 	{
 		name: "Flexoki Light",
-		bg:   ui.Hex("#fffcf0"), fg: ui.Hex("#100f0f"), caret: ui.Hex("#100f0f"), sel: ui.Hex("#dad8ce"),
-		accent: ui.Hex("#205ea6"), activeGuide: ui.Hex("#b7b5ac"), find: ui.Hex("#ad8301"), bracket: ui.Hex("#66800b"),
+		bg:   style.Hex("#fffcf0"), fg: style.Hex("#100f0f"), caret: style.Hex("#100f0f"), sel: style.Hex("#dad8ce"),
+		accent: style.Hex("#205ea6"), activeGuide: style.Hex("#b7b5ac"), find: style.Hex("#ad8301"), bracket: style.Hex("#66800b"),
 		tokens: tokens(map[editor.TokenKind]string{
 			editor.TokenKeyword: "#66800b", editor.TokenType: "#bc5215", editor.TokenFunction: "#bc5215",
 			editor.TokenConstant: "#ad8301", editor.TokenNumber: "#5e409d", editor.TokenString: "#24837b",
@@ -190,8 +191,8 @@ var schemes = []*scheme{
 	},
 	{
 		name: "Pierre Dark", dark: true,
-		bg: ui.Hex("#0a0a0a"), fg: ui.Hex("#fafafa"), caret: ui.Hex("#009fff"), sel: ui.Hex("#009fff").Alpha(0.3),
-		accent: ui.Hex("#009fff"), activeGuide: ui.Hex("#636363"), find: ui.Hex("#ffca00"), bracket: ui.Hex("#009fff"),
+		bg: style.Hex("#0a0a0a"), fg: style.Hex("#fafafa"), caret: style.Hex("#009fff"), sel: style.Hex("#009fff").Alpha(0.3),
+		accent: style.Hex("#009fff"), activeGuide: style.Hex("#636363"), find: style.Hex("#ffca00"), bracket: style.Hex("#009fff"),
 		tokens: tokens(map[editor.TokenKind]string{
 			editor.TokenKeyword: "#ff678d", editor.TokenType: "#d568ea", editor.TokenFunction: "#9d6afb",
 			editor.TokenProperty: "#ffa359", editor.TokenConstant: "#ffd452", editor.TokenNumber: "#68cdf2",
@@ -204,8 +205,8 @@ var schemes = []*scheme{
 	},
 	{
 		name: "Pierre Light",
-		bg:   ui.Hex("#ffffff"), fg: ui.Hex("#0a0a0a"), caret: ui.Hex("#009fff"), sel: ui.Hex("#009fff").Alpha(0.18),
-		accent: ui.Hex("#009fff"), activeGuide: ui.Hex("#8a8a8a"), find: ui.Hex("#d5a910"), bracket: ui.Hex("#009fff"),
+		bg:   style.Hex("#ffffff"), fg: style.Hex("#0a0a0a"), caret: style.Hex("#009fff"), sel: style.Hex("#009fff").Alpha(0.18),
+		accent: style.Hex("#009fff"), activeGuide: style.Hex("#8a8a8a"), find: style.Hex("#d5a910"), bracket: style.Hex("#009fff"),
 		tokens: tokens(map[editor.TokenKind]string{
 			editor.TokenKeyword: "#d32a61", editor.TokenType: "#a631be", editor.TokenFunction: "#693acf",
 			editor.TokenProperty: "#d47628", editor.TokenConstant: "#d5a910", editor.TokenNumber: "#1ca1c7",
@@ -221,7 +222,7 @@ var schemes = []*scheme{
 func tokens(m map[editor.TokenKind]string) map[editor.TokenKind]editor.TokenStyle {
 	out := make(map[editor.TokenKind]editor.TokenStyle, len(m))
 	for k, s := range m {
-		out[k] = editor.TokenStyle{Color: ui.Hex(s[:7]), Italic: len(s) > 7 && s[8] == 'i', Bold: len(s) > 7 && s[8] == 'b'}
+		out[k] = editor.TokenStyle{Color: style.Hex(s[:7]), Italic: len(s) > 7 && s[8] == 'i', Bold: len(s) > 7 && s[8] == 'b'}
 	}
 	return out
 }
@@ -250,26 +251,26 @@ func (s *settings) theme(dark bool) *scheme {
 	return schemeNamed(fallback)
 }
 
-var black = ui.RGB(0, 0, 0)
+var black = style.RGB(0, 0, 0)
 
-func (s *scheme) danger() ui.Color { return s.tokens[editor.TokenDeleted].Color }
+func (s *scheme) danger() style.Color { return s.tokens[editor.TokenDeleted].Color }
 
 type chrome struct {
-	bg, hover, line, panel, tab ui.Color
-	text, muted                 ui.Color
+	bg, hover, line, panel, tab style.Color
+	text, muted                 style.Color
 }
 
 func (s *scheme) chrome() chrome {
 	if s.chSet {
 		return s.ch
 	}
-	shade := func(dark, light float32) ui.Color {
+	shade := func(dark, light float32) style.Color {
 		if s.dark {
 			return s.bg.Mix(black, dark)
 		}
 		return s.bg.Mix(black, light)
 	}
-	panel := s.bg.Mix(ui.RGB(255, 255, 255), 0.06)
+	panel := s.bg.Mix(style.RGB(255, 255, 255), 0.06)
 	if !s.dark {
 		panel = s.bg
 	}
@@ -283,10 +284,10 @@ func (s *scheme) chrome() chrome {
 
 // shell is the chrome of the side bar, the tab bars and the status bar,
 // which leave the window's material showing where it shows.
-func (a *app) shell(c *ui.Context) chrome {
+func (a *app) shell() chrome {
 	ch := a.scheme.chrome()
-	if c.Vibrancy() {
-		ch.bg, ch.hover, ch.tab = ui.Transparent, ch.text.Alpha(0.08), ch.tab.Alpha(0.5)
+	if a.ctx != nil && a.ctx.Vibrancy().Get() {
+		ch.bg, ch.hover, ch.tab = style.Transparent, ch.text.Alpha(0.08), ch.tab.Alpha(0.5)
 	}
 	return ch
 }

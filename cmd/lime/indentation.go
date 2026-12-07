@@ -43,33 +43,33 @@ func (a *app) indentOf(d *doc) (size int, spaces bool) {
 	return d.st.TabSize, indentUnit(d.st) != "\t"
 }
 
-func (a *app) indentButton(c *ui.Context, d *doc) {
+func (a *app) indentButton(d *doc) {
 	size, spaces := a.indentOf(d)
 	text := locales.StatusTabSize(size)
 	if spaces {
 		text = locales.StatusSpaces(size)
 	}
-	a.statusMenu(c, text, text, func(m *ui.Menu) {
-		if m.Item(locales.MenuIndentUsingSpaces()).Checked(spaces).Chosen() {
+	a.statusMenu(text, text, func(m *ui.Menu) {
+		m.Item(locales.MenuIndentUsingSpaces()).Checked(spaces).OnClick(func() {
 			a.run("toggle_setting translate_tabs_to_spaces")
-		}
+		})
 		m.Separator()
 		for n := 1; n <= 8; n++ {
-			if m.Item(locales.MenuTabWidth(n)).Checked(n == size).Chosen() {
+			m.Item(locales.MenuTabWidth(n)).Checked(n == size).OnClick(func() {
 				a.run(tabWidth(n))
-			}
+			})
 		}
 		m.Separator()
-		if m.Item(locales.MenuGuessIndentation()).Chosen() {
+		m.Item(locales.MenuGuessIndentation()).OnClick(func() {
 			a.run("detect_indentation")
-		}
+		})
 		m.Separator()
-		if m.Item(locales.MenuConvertToSpaces()).Chosen() {
+		m.Item(locales.MenuConvertToSpaces()).OnClick(func() {
 			a.run("expand_tabs")
-		}
-		if m.Item(locales.MenuConvertToTabs()).Chosen() {
+		})
+		m.Item(locales.MenuConvertToTabs()).OnClick(func() {
 			a.run("unexpand_tabs")
-		}
+		})
 	})
 }
 

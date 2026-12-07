@@ -51,7 +51,7 @@ func mouseGesture(button int, mods ui.Modifiers) gesture {
 }
 
 //go:linkname editorInput github.com/egoist/mygo/ui/editor.(*editor).input
-func editorInput(ed unsafe.Pointer, ev ui.InputEvent) bool
+func editorInput(ed unsafe.Pointer, ev editor.InputEvent) bool
 
 var editorOffset = func() uintptr {
 	f, ok := reflect.TypeFor[editor.State]().FieldByName("ed")
@@ -61,70 +61,43 @@ var editorOffset = func() uintptr {
 	return f.Offset
 }()
 
-var diffEdsOffset, diffEdSize = func() (uintptr, uintptr) {
-	f, ok := reflect.TypeFor[editor.DiffState]().FieldByName("eds")
-	if !ok || f.Type.Kind() != reflect.Array || f.Type.Len() != 2 {
-		panic("editor.DiffState has no eds [2]editor field")
-	}
-	ed, _ := reflect.TypeFor[editor.State]().FieldByName("ed")
-	if f.Type.Elem() != ed.Type {
-		panic("editor.DiffState.eds retyped")
-	}
-	return f.Offset, f.Type.Elem().Size()
-}()
-
-func diffActiveEditor(d *editor.DiffState) unsafe.Pointer {
-	return unsafe.Add(unsafe.Pointer(d), diffEdsOffset+uintptr(d.ActiveSide())*diffEdSize)
-}
-
-func editorFieldAt[T any](names ...string) func(unsafe.Pointer) *T {
-	ed, ok := reflect.TypeFor[editor.State]().FieldByName("ed")
-	if !ok {
-		panic("editor.State has no ed field")
-	}
-	t, off := ed.Type, uintptr(0)
-	for _, n := range names {
-		f, ok := t.FieldByName(n)
-		if !ok {
-			panic("MyGo's editor has no " + n)
-		}
-		t, off = f.Type, off+f.Offset
-	}
-	if t != reflect.TypeFor[T]() {
-		panic("MyGo's editor retyped " + t.String())
-	}
-	return func(ed unsafe.Pointer) *T { return (*T)(unsafe.Add(ed, off)) }
-}
-
-func editorField[T any](names ...string) func(*editor.State) *T {
-	at := editorFieldAt[T](names...)
-	return func(st *editor.State) *T { return at(unsafe.Add(unsafe.Pointer(st), editorOffset)) }
-}
-
-var (
-	findQueryAt     = editorFieldAt[string]("find", "query")
-	findCaseSensAt  = editorFieldAt[bool]("find", "caseSens")
-	findWholeWordAt = editorFieldAt[bool]("find", "wholeWord")
-	findRegexAt     = editorFieldAt[bool]("find", "regex")
-	findStaleAt     = editorFieldAt[bool]("find", "stale")
-)
-
-// input takes the input of the editor element e of d, as Sublime Text's
-// mousemap has it, and ends a chord whose second key is not one.
-func (a *app) input(e ui.Element, d *doc) {
+// bindInput wires Sublime Text's mousemap and chord cancellation onto d.st.
+func (a *app) bindInput(d *doc) {
 	st := d.st
 	ed := unsafe.Add(unsafe.Pointer(st), editorOffset)
-	e.HandleInput(func(ev ui.InputEvent) bool {
+	var remapping bool
+	st.OnInput = func(ev editor.InputEvent) bool {
+		if remapping {
+			return false
+		}
+		if trimEditorClip() {
+			scheduleRelease()
+		}
 		switch ev.Kind {
-		case ui.InputKeyDown:
-			// A modifier pressed alone, as Cmd pressed again for Cmd+K Cmd+U,
-			// comes with no key and is part of the chord's second key.
-			if a.chord && (ev.Key != ui.KeyUnknown || ev.PhysicalKey != ui.KeyUnknown) {
-				a.chord = false
+		case editor.InputText:
+			if a.chord {
 				return true
 			}
-		case ui.InputPointerDown:
-			a.chord = false
+			a.typing(d, ev)
+			return false
+		case editor.InputKeyDown:
+			if !a.chord {
+				return false
+			}
+			if ev.Key == ui.KeyUnknown {
+				return false
+			}
+			if ev.Mods == 0 && (ev.Key == ui.KeyEscape || ev.Key == ui.KeyK) {
+				a.setChord(false)
+				return true
+			}
+			if a.runChordKey(ev.Mods, ev.Key) {
+				return true
+			}
+			a.setChord(false)
+			return true
+		case editor.InputPointerDown:
+			a.setChord(false)
 			switch mouseGesture(ev.Button, ev.Mods) {
 			case pressAddCaret:
 				ev.Mods = ui.Alt
@@ -132,21 +105,29 @@ func (a *app) input(e ui.Element, d *doc) {
 				ev.Button, ev.Mods, ev.Clicks = 0, ui.Alt|ui.Shift, 1
 				d.columns = true
 			case pressSubtract:
+				remapping = true
 				subtract(ed, st, ev)
+				remapping = false
 				return true
+			default:
+				return false
 			}
-		case ui.InputPointerMove, ui.InputPointerUp:
+			remapping = true
+			ok := editorInput(ed, ev)
+			remapping = false
+			return ok
+		case editor.InputPointerMove, editor.InputPointerUp:
 			if d.columns {
 				ev.Button = 0
-				d.columns = ev.Kind == ui.InputPointerMove
+				d.columns = ev.Kind == editor.InputPointerMove
+				remapping = true
+				ok := editorInput(ed, ev)
+				remapping = false
+				return ok
 			}
 		}
-		ok := editorInput(ed, ev)
-		if trimEditorClip() {
-			scheduleRelease()
-		}
-		return ok
-	})
+		return false
+	}
 }
 
 //go:linkname editorClip github.com/egoist/mygo/ui/editor.lastClip
@@ -180,11 +161,11 @@ func trimEditorClip() bool {
 // subtract takes away the selection under the press ev, as Sublime
 // Text's Cmd+Shift+click does, leaving a caret there when it was the
 // only one.
-func subtract(ed unsafe.Pointer, st *editor.State, ev ui.InputEvent) {
+func subtract(ed unsafe.Pointer, st *editor.State, ev editor.InputEvent) {
 	sels := slices.Clone(st.Selections())
 	ev.Mods, ev.Clicks = 0, 1
 	editorInput(ed, ev)
-	ev.Kind = ui.InputPointerUp
+	ev.Kind = editor.InputPointerUp
 	editorInput(ed, ev)
 	at := st.Cursor()
 	rest := slices.DeleteFunc(sels, func(s editor.Selection) bool {
@@ -192,5 +173,6 @@ func subtract(ed unsafe.Pointer, st *editor.State, ev ui.InputEvent) {
 	})
 	if len(rest) > 0 {
 		st.SetSelections(rest...)
+		st.Refresh()
 	}
 }

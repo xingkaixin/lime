@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -25,51 +26,87 @@ type tabDrag struct {
 	edge  time.Time
 }
 
-func (a *app) dragTab(row ui.Element, g *group, i int, d *doc) bool {
-	t := a.drag
-	if t != nil && t.d != d {
-		return false
-	}
-	if _, _, held := row.Dragged(); !held {
-		if t != nil {
-			a.drag = nil
-			if t.on && a.win != nil {
-				// After the frame, which goes through the tabs.
-				a.win.Update(func() {
-					a.dropTab(t)
-					a.l.redraw()
-				})
+func (a *app) handleTabPointer(row ui.Element, g *group, d *doc, ev ui.PointerEvent) {
+	if ev.Button == 2 {
+		if ev.Kind == ui.PointerRelease {
+			bounds := d.tabEl.Bounds()
+			if ev.X >= 0 && ev.Y >= 0 && ev.X < bounds.W && ev.Y < bounds.H {
+				a.closeDoc(d)
 			}
 		}
-		return false
+		return
 	}
-	x, y, _ := row.PointerPosition()
-	wx, wy := row.LocalToWindow(x, y)
-	if t == nil {
-		a.drag = &tabDrag{d: d, g: g, grab: ui.Point{X: x, Y: y}, start: ui.Point{X: wx, Y: wy}}
-		return false
+	if ev.Button != 0 {
+		return
 	}
-	t.g, t.at = g, ui.Point{X: wx, Y: wy}
-	if !t.on {
-		if dx, dy := wx-t.start.X, wy-t.start.Y; dx*dx+dy*dy < 16 {
-			return false
+	switch ev.Kind {
+	case ui.PointerPress:
+		a.drag = &tabDrag{
+			d:     d,
+			g:     g,
+			grab:  ui.Point{X: ev.X, Y: ev.Y},
+			start: ev.Window,
+			at:    ev.Window,
 		}
-		t.on = true
-		a.show(d)
+	case ui.PointerMove:
+		t := a.drag
+		if t == nil || t.d != d {
+			return
+		}
+		t.g, t.at = g, ev.Window
+		if !t.on {
+			dx, dy := ev.Window.X-t.start.X, ev.Window.Y-t.start.Y
+			if dx*dx+dy*dy < 16 {
+				return
+			}
+			t.on = true
+			a.show(d)
+			if a.alone() {
+				p := mygo.Screen.CursorScreenPoint()
+				wx, wy := a.win.Position()
+				t.off = mygo.Point{X: p.X - wx, Y: p.Y - wy}
+			}
+		}
 		if a.alone() {
 			p := mygo.Screen.CursorScreenPoint()
-			wx, wy := a.win.Position()
-			t.off = mygo.Point{X: p.X - wx, Y: p.Y - wy}
+			a.win.SetPosition(p.X-t.off.X, p.Y-t.off.Y)
+			return
+		}
+		if g.barEl.Valid() {
+			if b := g.barEl.LayoutBounds(); b.W > 0 {
+				g.bar = b
+			}
+		}
+		if len(g.docs) > 0 && g.docs[0].tabEl.Valid() {
+			if w := g.docs[0].tabEl.LayoutBounds().W; w > 0 {
+				g.tabW = w
+			}
+		}
+		b := g.bar
+		t.out = t.at.Y < b.Y-b.H/2 || t.at.Y > b.Y+b.H*3/2 || t.at.X < b.X || t.at.X > b.X+b.W
+		a.makeWay(g)
+		if t.out {
+			t.edge = time.Time{}
+			a.stopDragScroll(g)
+		} else {
+			a.startDragScroll(g)
+		}
+		a.touchDrag()
+	case ui.PointerRelease, ui.PointerCancel:
+		t := a.drag
+		if t == nil || t.d != d {
+			return
+		}
+		a.stopDragScroll(g)
+		a.drag = nil
+		a.touchDrag()
+		if ev.Kind == ui.PointerRelease && t.on && a.win != nil {
+			a.win.Update(func() {
+				a.dropTab(t)
+				a.l.redraw()
+			})
 		}
 	}
-	if a.alone() {
-		p := mygo.Screen.CursorScreenPoint()
-		a.win.SetPosition(p.X-t.off.X, p.Y-t.off.Y)
-		return false
-	}
-	b := g.bar
-	t.out = t.at.Y < b.Y-b.H/2 || t.at.Y > b.Y+b.H*3/2 || t.at.X < b.X || t.at.X > b.X+b.W
-	return true
 }
 
 func (a *app) alone() bool { return a.win != nil && a.docCount() == 1 }
@@ -94,6 +131,7 @@ func (a *app) makeWay(g *group) {
 	// The tab goes where the pointer shows it: the tabs scroll only as it
 	// is held at an end (dragScroll).
 	g.at = g.active
+	a.touchTabs()
 }
 
 const (
@@ -101,10 +139,50 @@ const (
 	dragSpeed = 600
 )
 
-func (a *app) dragScroll(c *ui.Context, g *group, room, over float32) {
+func (a *app) stopDragScroll(g *group) {
+	if g.dragTickCancel != nil {
+		g.dragTickCancel()
+		g.dragTickCancel = nil
+	}
+}
+
+func (a *app) startDragScroll(g *group) {
+	if g.dragTickCancel != nil || a.ctx == nil {
+		return
+	}
+	g.dragTickCancel = a.ctx.After(16*time.Millisecond, func() {
+		g.dragTickCancel = nil
+		a.stepDragScroll(g)
+	})
+}
+
+func (a *app) stepDragScroll(g *group) {
+	a.stopDragScroll(g)
+	avail := g.bar.W - newTabSlotW
+	if avail <= 0 || float32(len(g.docs))*tabMinW <= avail {
+		return
+	}
+	room := max(avail-tabNavWidth, 0)
+	over := float32(len(g.docs))*tabMinW - room
+	if over <= 0 {
+		return
+	}
+	if !a.dragScroll(g, room, over) {
+		return
+	}
+	g.setScroll(max(min(g.scroll, over), 0))
+	a.makeWay(g)
+	a.startDragScroll(g)
+}
+
+func (a *app) dragScroll(g *group, room, over float32) bool {
+	c := a.ctx
+	if c == nil {
+		return false
+	}
 	t := a.drag
 	if t == nil || t.g != g {
-		return
+		return false
 	}
 	x := t.at.X - g.bar.X
 	var dir float32
@@ -117,36 +195,82 @@ func (a *app) dragScroll(c *ui.Context, g *group, room, over float32) {
 	}
 	if dir == 0 {
 		t.edge = time.Time{}
-		return
+		return false
 	}
 	now := c.Now()
 	if !t.edge.IsZero() {
 		g.scroll += dir * dragSpeed * float32(now.Sub(t.edge).Seconds())
 	}
 	t.edge = now
-	// The pointer held still sends no events to draw the next frame.
-	c.Invalidate()
+	return true
 }
 
-func (a *app) draggedTab(c *ui.Context) {
-	t := a.drag
-	if t == nil || !t.on || a.alone() {
-		return
-	}
-	s, ch := a.scheme, a.scheme.chrome()
-	b := t.g.bar
-	x, y := t.at.X-t.grab.X, t.at.Y-t.grab.Y
-	if !t.out {
-		x, y = min(max(x, b.X), b.X+b.W-t.g.tabW), b.Y
-	}
-	ghost := ui.Row(c).Absolute().Left(x).Top(y).Width(t.g.tabW).Height(b.H).PassThrough().
-		AlignItems(ui.Center).Gap(6).Padding(0, 6, 0, 14).Background(s.bg).Shadow(0, 1, 4, 0, ui.RGB(0, 0, 0).Alpha(0.15))
-	if t.out {
-		ghost.Opacity(0.9).Shadow(0, 4, 12, 0, ui.RGB(0, 0, 0).Alpha(0.25))
-	}
-	ghost.Children(func() {
-		a.tabIcon(c, t.d, ch.text)
-		tabTitle(c, t.d, tabDirs(t.g.docs)[t.d], ch.text)
+func (a *app) draggedTab() {
+	c := ui.Current()
+	ui.Show(func() bool {
+		a.dragRev.Get()
+		t := a.drag
+		return t != nil && t.on && !a.alone()
+	}, func() {
+		ui.DynamicOn(func() *doc {
+			a.dragRev.Get()
+			if a.drag == nil {
+				return nil
+			}
+			return a.drag.d
+		}, func(d *doc) {
+			if d == nil {
+				return
+			}
+			ghost := ui.Row().Style(
+				style.Position(style.Absolute),
+				style.Align(style.Center), style.Gap(6), style.Padding(0, 6, 0, 14),
+				style.Dynamic(func() style.Attr {
+					a.dragRev.Get()
+					a.l.rev.Get()
+					c.Theme()
+					t := a.drag
+					if t == nil || t.g == nil {
+						return style.Of(style.Opacity(0))
+					}
+					s := a.scheme
+					b := t.g.bar
+					x, y := t.at.X-t.grab.X, t.at.Y-t.grab.Y
+					if !t.out {
+						x, y = min(max(x, b.X), b.X+b.W-t.g.tabW), b.Y
+					}
+					shadow := style.BoxShadow{X: 0, Y: 1, Blur: 4, Spread: 0, Color: style.RGB(0, 0, 0).Alpha(0.15)}
+					opacity := float32(1)
+					if t.out {
+						shadow = style.BoxShadow{X: 0, Y: 4, Blur: 12, Spread: 0, Color: style.RGB(0, 0, 0).Alpha(0.25)}
+						opacity = 0.9
+					}
+					return style.Of(
+						style.Left(x), style.Top(y),
+						style.Width(t.g.tabW), style.Height(b.H),
+						style.Background(s.bg), style.Shadow(shadow), style.Opacity(opacity),
+					)
+				}),
+			).PassThrough(true)
+			ghost.Children(func() {
+				a.tabIcon(d, func() style.Color {
+					a.l.rev.Get()
+					c.Theme()
+					return a.scheme.chrome().text
+				})
+				a.tabTitle(d, func() string {
+					a.tabsRev.Get()
+					if a.drag != nil && a.drag.g != nil {
+						return tabDirs(a.drag.g.docs)[d]
+					}
+					return ""
+				}, func() style.Color {
+					a.l.rev.Get()
+					c.Theme()
+					return a.scheme.chrome().text
+				})
+			})
+		})
 	})
 }
 

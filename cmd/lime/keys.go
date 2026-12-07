@@ -152,7 +152,7 @@ func sublimeOnly(keys []editor.Binding) []editor.Binding {
 		have[key{b.Mods, b.Key}] = true
 	}
 	for _, b := range editor.DefaultBindings() {
-		if k := (key{b.Mods, b.Key}); b.ThenKey == 0 && !have[k] {
+		if k := (key{b.Mods, b.Key}); !have[k] {
 			have[k] = true
 			keys = append(keys, bind(b.Mods, b.Key, editor.NoCommand))
 		}

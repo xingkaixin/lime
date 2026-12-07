@@ -12,60 +12,45 @@ import (
 	"lime/locales"
 )
 
-func (a *app) tabMenu(c *ui.Context, m *ui.Menu, g *group, d *doc) {
+func (a *app) tabMenu(m *ui.Menu, g *group, d *doc) {
+	c := ui.Current()
 	all := func(*doc) bool { return true }
-	if m.Item(locales.MenuCloseTab()).Chosen() {
-		a.closeDoc(d)
-	}
-	if m.Item(locales.MenuCloseOtherTabs()).Disabled(len(g.docs) <= 1).Chosen() {
-		a.closeOtherTabs(g, d)
-	}
+	m.Item(locales.MenuCloseTab()).OnClick(func() { a.closeDoc(d) })
+	m.Item(locales.MenuCloseOtherTabs()).Disabled(len(g.docs) <= 1).OnClick(func() { a.closeOtherTabs(g, d) })
 	i := slices.Index(g.docs, d)
-	if m.Item(locales.MenuCloseTabsToLeft()).Disabled(i == 0).Chosen() {
-		a.closeTabs(g.docs[:i], all)
-	}
-	if m.Item(locales.MenuCloseTabsToRight()).Disabled(i == len(g.docs)-1).Chosen() {
-		a.closeTabs(g.docs[i+1:], all)
-	}
+	m.Item(locales.MenuCloseTabsToLeft()).Disabled(i <= 0).OnClick(func() {
+		if idx := slices.Index(g.docs, d); idx > 0 {
+			a.closeTabs(g.docs[:idx], all)
+		}
+	})
+	m.Item(locales.MenuCloseTabsToRight()).Disabled(i < 0 || i == len(g.docs)-1).OnClick(func() {
+		if idx := slices.Index(g.docs, d); idx >= 0 && idx < len(g.docs)-1 {
+			a.closeTabs(g.docs[idx+1:], all)
+		}
+	})
 	m.Separator()
-	if m.Item(locales.MenuCloseUnmodifiedTabs()).Chosen() {
-		a.closeTabs(g.docs, all)
-	}
-	if m.Item(locales.MenuCloseDeletedTabs()).Chosen() {
-		a.closeTabs(g.docs, (*doc).deleted)
-	}
+	m.Item(locales.MenuCloseUnmodifiedTabs()).OnClick(func() { a.closeTabs(g.docs, all) })
+	m.Item(locales.MenuCloseDeletedTabs()).OnClick(func() { a.closeTabs(g.docs, (*doc).deleted) })
 	m.Separator()
-	if m.Item(locales.MenuNewFile()).Chosen() {
+	m.Item(locales.MenuNewFile()).OnClick(func() {
 		a.focusGroup(slices.Index(a.groups, g))
 		a.newFile()
-	}
-	if m.Item(locales.MenuOpenFile()).Chosen() {
+	})
+	m.Item(locales.MenuOpenFile()).OnClick(func() {
 		a.focusGroup(slices.Index(a.groups, g))
 		a.promptOpen()
-	}
+	})
 	if d.markdown() {
 		m.Separator()
-		if m.Item(locales.MenuOpenPreview()).Chosen() {
-			a.openPreview(d, false)
-		}
-		if m.Item(locales.MenuOpenPreviewToTheSide()).Chosen() {
-			a.openPreview(d, true)
-		}
+		m.Item(locales.MenuOpenPreview()).OnClick(func() { a.openPreview(d, false) })
+		m.Item(locales.MenuOpenPreviewToTheSide()).OnClick(func() { a.openPreview(d, true) })
 	}
 	m.Separator()
-	if m.Item(locales.MenuCopyPath()).Disabled(d.path == "").Chosen() {
-		c.Services().WriteClipboard(d.path)
-	}
-	if m.Item(locales.MenuRevealInSideBar()).Disabled(d.path == "" || !a.proj.holds(d.path)).Chosen() {
-		a.revealInSideBar(d.path)
-	}
-	if m.Item(locales.MenuRevealInFinder()).Disabled(d.path == "").Chosen() {
-		mygo.Shell.ShowItemInFolder(d.path)
-	}
+	m.Item(locales.MenuCopyPath()).Disabled(d.path == "").OnClick(func() { c.WriteClipboard(d.path) })
+	m.Item(locales.MenuRevealInSideBar()).Disabled(d.path == "" || !a.proj.holds(d.path)).OnClick(func() { a.revealInSideBar(d.path) })
+	m.Item(locales.MenuRevealInFinder()).Disabled(d.path == "").OnClick(func() { mygo.Shell.ShowItemInFolder(d.path) })
 	m.Separator()
-	if m.Item(locales.MenuFileHistory()).Disabled(!a.tracked(d.path)).Chosen() {
-		a.fileHistory(d.path)
-	}
+	m.Item(locales.MenuFileHistory()).Disabled(!a.tracked(d.path)).OnClick(func() { a.fileHistory(d.path) })
 	a.permalinkMenu(m, d)
 }
 
@@ -85,60 +70,38 @@ func (d *doc) deleted() bool {
 	return errors.Is(err, fs.ErrNotExist)
 }
 
-func (a *app) fileMenu(c *ui.Context, m *ui.Menu, path string) {
-	if m.Item(locales.MenuRename()).Chosen() {
-		a.promptRename(path)
-	}
-	if m.Item(locales.MenuDeleteFile()).Chosen() {
-		a.trash(path, false)
-	}
-	if m.Item(locales.MenuRevealInFinder()).Chosen() {
-		mygo.Shell.ShowItemInFolder(path)
-	}
-	if m.Item(locales.MenuCopyPath()).Chosen() {
-		c.Services().WriteClipboard(path)
-	}
+func (a *app) fileMenu(m *ui.Menu, path string) {
+	c := ui.Current()
+	m.Item(locales.MenuRename()).OnClick(func() { a.promptRename(path) })
+	m.Item(locales.MenuDeleteFile()).OnClick(func() { a.trash(path, false) })
+	m.Item(locales.MenuRevealInFinder()).OnClick(func() { mygo.Shell.ShowItemInFolder(path) })
+	m.Item(locales.MenuCopyPath()).OnClick(func() { c.WriteClipboard(path) })
 	m.Separator()
-	if m.Item(locales.MenuFileHistory()).Disabled(!a.tracked(path)).Chosen() {
-		a.fileHistory(path)
-	}
+	m.Item(locales.MenuFileHistory()).Disabled(!a.tracked(path)).OnClick(func() { a.fileHistory(path) })
 }
 
-func (a *app) folderMenu(c *ui.Context, m *ui.Menu, dir string, root bool) {
-	if m.Item(locales.MenuNewFile()).Chosen() {
-		a.startCreate(dir, false)
+func (a *app) folderMenu(m *ui.Menu, dir string, root bool) {
+	c := ui.Current()
+	m.Item(locales.MenuNewFile()).OnClick(func() { a.startCreate(dir, false) })
+	m.Item(locales.MenuRename()).OnClick(func() { a.promptRename(dir) })
+	m.Item(locales.MenuOpenFolder()).OnClick(func() { mygo.Shell.OpenPath(dir) })
+	if terminalSupported {
+		m.Item(locales.MenuOpenInTerminal()).OnClick(func() { a.openTerminalInDir(dir) })
 	}
-	if m.Item(locales.MenuRename()).Chosen() {
-		a.promptRename(dir)
-	}
-	if m.Item(locales.MenuOpenFolder()).Chosen() {
-		mygo.Shell.OpenPath(dir)
-	}
-	if terminalSupported && m.Item(locales.MenuOpenInTerminal()).Chosen() {
-		a.openTerminalInDir(dir)
-	}
-	if m.Item(locales.MenuCopyPath()).Chosen() {
-		c.Services().WriteClipboard(dir)
-	}
+	m.Item(locales.MenuCopyPath()).OnClick(func() { c.WriteClipboard(dir) })
 	m.Separator()
-	if m.Item(locales.MenuNewFolder()).Chosen() {
-		a.startCreate(dir, true)
-	}
-	if m.Item(locales.MenuDeleteFolder()).Chosen() {
-		a.trash(dir, true)
-	}
+	m.Item(locales.MenuNewFolder()).OnClick(func() { a.startCreate(dir, true) })
+	m.Item(locales.MenuDeleteFolder()).OnClick(func() { a.trash(dir, true) })
 	m.Separator()
-	if m.Item(locales.MenuFindInFolder()).Chosen() {
-		a.showFindInFiles(dir)
-	}
+	m.Item(locales.MenuFindInFolder()).OnClick(func() { a.showFindInFiles(dir) })
 	if !root {
 		return
 	}
 	m.Separator()
-	if m.Item(locales.MenuRemoveFolder()).Chosen() {
+	m.Item(locales.MenuRemoveFolder()).OnClick(func() {
 		a.proj.folders = slices.DeleteFunc(a.proj.folders, func(f string) bool { return f == dir })
 		a.indexFolders()
-	}
+	})
 }
 
 // projectMenu makes new files and folders in the first folder, as VS Code's
@@ -146,18 +109,10 @@ func (a *app) folderMenu(c *ui.Context, m *ui.Menu, dir string, root bool) {
 func (a *app) projectMenu(m *ui.Menu) {
 	if len(a.proj.folders) > 0 {
 		dir := a.proj.folders[0]
-		if m.Item(locales.MenuNewFile()).Chosen() {
-			a.startCreate(dir, false)
-		}
-		if m.Item(locales.MenuNewFolder()).Chosen() {
-			a.startCreate(dir, true)
-		}
+		m.Item(locales.MenuNewFile()).OnClick(func() { a.startCreate(dir, false) })
+		m.Item(locales.MenuNewFolder()).OnClick(func() { a.startCreate(dir, true) })
 		m.Separator()
 	}
-	if m.Item(locales.MenuAddFolderToProject()).Chosen() {
-		a.promptAddFolder()
-	}
-	if m.Item(locales.MenuRefreshFolders()).Chosen() {
-		a.refreshFolders()
-	}
+	m.Item(locales.MenuAddFolderToProject()).OnClick(func() { a.promptAddFolder() })
+	m.Item(locales.MenuRefreshFolders()).OnClick(func() { a.refreshFolders() })
 }

@@ -729,5 +729,6 @@ func indentUnit(st *editor.State) string {
 func (a *app) run(id string) {
 	if c := commandByID[id]; c != nil {
 		c.run(a)
+		a.touchAll()
 	}
 }
