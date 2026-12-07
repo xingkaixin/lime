@@ -547,7 +547,8 @@ func (a *app) commitTab(gi int, d *doc) {
 			c.Theme()
 			return a.scheme.bg
 		}),
-	).OnFocus(func(in bool) {
+	)
+	ui.Watch(func() bool { return col.FocusWithin() }, func(in, _ bool) {
 		if in && a.current() != d {
 			a.show(d)
 		}

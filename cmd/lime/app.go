@@ -232,7 +232,6 @@ type group struct {
 	dirsCache map[*doc]string
 	dirsDocs  []*doc
 	dirsPaths []string
-	docsBuf   []*doc
 }
 
 func (g *group) setScroll(v float32) {
@@ -311,6 +310,7 @@ func (a *app) adopt(g *group) {
 	}
 	g.blank = nil
 	b.st.NoFolding = false
+	a.set.display(b.st)
 	b.st.Refresh()
 	g.docs = append(g.docs, b)
 	a.show(b)
@@ -455,11 +455,8 @@ type app struct {
 	messageDialog func(mygo.MessageOptions) (mygo.MessageResult, error)
 	saveDialog    func(mygo.SaveDialogOptions) (string, error)
 
-	uiThemeScheme   *scheme
-	uiThemeFont     string
-	uiThemeFontSize float32
-	uiThemeBase     *ui.Theme
-	uiThemeCached   *ui.Theme
+	uiThemeBase   *ui.Theme
+	uiThemeCached *ui.Theme
 
 	boundKM        *keymap
 	boundKeys      []boundShortcut
@@ -699,8 +696,10 @@ func (a *app) syncFocus(ctrlHeld bool) {
 	if p.d == nil {
 		return
 	}
-	if gi := slices.Index(a.groups, p.g); gi >= 0 {
+	if gi := slices.Index(a.groups, p.g); gi >= 0 && gi != a.focus {
 		a.focus = gi
+		a.touchTabs()
+		a.touchStatus()
 	}
 	if a.cycle == nil && p.d != p.g.blank && (len(a.mru) == 0 || a.mru[0] != p.d) {
 		a.touch(p.d)

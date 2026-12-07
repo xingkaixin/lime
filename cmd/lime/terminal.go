@@ -237,12 +237,15 @@ func (a *app) showTerminal() {
 	}
 	a.term.open = true
 	a.focusTerminal()
+	a.touchLayout()
 }
 
 func (a *app) hideTerminal() {
 	a.endTerminalFind(false)
 	a.term.open = false
 	a.term.wantFocus = false
+	a.touchLayout()
+	a.touchTerm()
 	a.focusGroup(a.focus)
 }
 
@@ -911,13 +914,13 @@ func (a *app) terminalBody() {
 			c.Theme()
 			tab.sess.syncAppearance(a.scheme, a.set)
 		})
-		tab.sess.view().Key(key(tab)).Ref(&tab.el).Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0)).
-			OnFocus(func(in bool) {
-				if in != a.termFocused {
-					a.termFocused = in
-					a.touchTerm()
-				}
-			})
+		tab.sess.view().Key(key(tab)).Ref(&tab.el).Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0))
+		ui.Watch(func() bool { return tab.el.Focused() }, func(in, _ bool) {
+			if in != a.termFocused {
+				a.termFocused = in
+				a.touchTerm()
+			}
+		})
 		ui.Effect(func() {
 			a.termRev.Get()
 			if a.term.wantFocus {

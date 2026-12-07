@@ -347,7 +347,8 @@ func (a *app) previewTab(d *doc) {
 			c.Theme()
 			return a.scheme.bg
 		}),
-	).OnFocus(func(in bool) {
+	)
+	ui.Watch(func() bool { return col.FocusWithin() }, func(in, _ bool) {
 		if in && a.current() != d {
 			a.show(d)
 		}
@@ -380,13 +381,15 @@ func (a *app) previewTab(d *doc) {
 					return slices.Clone(p.parts)
 				}, func(pt mdPart) partKey {
 					return pt.key
-				}, func(pt mdPart, r ui.ListRow) {
+				}, func(_ mdPart, r ui.ListRow) {
 					ui.Column().Style(style.Dynamic(func() style.Attr {
 						k := r.Index()
 						d.rev.Get()
 						top, bottom := th.BlockSpacing*th.FontSize, float32(0)
-						if pt.head > 0 && p.doc != nil {
-							top = max(top, th.Headings[p.doc.Block(pt.head).Level-1].Top*th.FontSize)
+						if k >= 0 && k < len(p.parts) {
+							if h := p.parts[k].head; h > 0 && p.doc != nil {
+								top = max(top, th.Headings[p.doc.Block(h).Level-1].Top*th.FontSize)
+							}
 						}
 						if k == 0 {
 							top = 24
@@ -396,7 +399,14 @@ func (a *app) previewTab(d *doc) {
 						}
 						return style.Padding(top, 32, bottom, 32)
 					})).Children(func() {
-						markdown.View(pt.text, opts)
+						markdown.View(func() string {
+							d.rev.Get()
+							k := r.Index()
+							if k < 0 || k >= len(p.parts) {
+								return ""
+							}
+							return p.parts[k].text
+						}, opts)
 					})
 				})
 				p.listEl = list

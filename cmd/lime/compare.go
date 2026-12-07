@@ -187,7 +187,8 @@ func (a *app) diffView(gi int, d *doc) {
 		c.Theme()
 		syncDiff()
 	})
-	col := ui.Column().Key(key(d)).Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0)).OnFocus(func(in bool) {
+	col := ui.Column().Key(key(d)).Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0))
+	ui.Watch(func() bool { return col.FocusWithin() }, func(in, _ bool) {
 		if in && a.current() != d {
 			a.show(d)
 		}

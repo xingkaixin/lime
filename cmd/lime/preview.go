@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"image"
 	"io"
 	"os"
 	"path/filepath"
@@ -11,8 +10,8 @@ import (
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
-	"golang.org/x/image/bmp"
-	"golang.org/x/image/webp"
+	_ "golang.org/x/image/bmp"
+	_ "golang.org/x/image/webp"
 
 	"lime/locales"
 )
@@ -55,21 +54,6 @@ func fileKind(path string) docKind {
 	return textDoc
 }
 
-func decodeImageBitmap(b []byte) (*ui.Bitmap, error) {
-	if img, err := ui.DecodeBitmap(b); err == nil {
-		return img, nil
-	}
-	var decoded image.Image
-	var err error
-	if decoded, err = webp.Decode(bytes.NewReader(b)); err != nil {
-		decoded, err = bmp.Decode(bytes.NewReader(b))
-	}
-	if err != nil {
-		return nil, err
-	}
-	return ui.NewBitmap(decoded), nil
-}
-
 func (a *app) loadImage(d *doc) {
 	if d.img != nil || d.loading || a.win == nil {
 		return
@@ -80,7 +64,7 @@ func (a *app) loadImage(d *doc) {
 		b, err := os.ReadFile(path)
 		var img *ui.Bitmap
 		if err == nil {
-			img, err = decodeImageBitmap(b)
+			img, err = ui.DecodeBitmap(b)
 		}
 		a.win.Update(func() {
 			d.loading = false

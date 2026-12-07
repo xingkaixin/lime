@@ -143,11 +143,6 @@ func TestClosedTabClearsGroupCaches(t *testing.T) {
 	if g.dirsCache != nil {
 		t.Fatal("dirsCache retained entries after dropping below 2 tabs")
 	}
-	for _, d := range g.docsBuf[:cap(g.docsBuf)] {
-		if d != nil {
-			t.Fatal("docsBuf tail retained pointer to closed doc")
-		}
-	}
 	for _, d := range g.dirsDocs[:cap(g.dirsDocs)] {
 		if d != nil {
 			t.Fatal("dirsDocs tail retained pointer to closed doc")

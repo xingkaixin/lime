@@ -1465,6 +1465,7 @@ func (r *results) show(d *doc, text string, hits []hit, spans [][2]int) {
 	d.saved = d.st.Buffer.Snapshot()
 	d.st.Select(0, 0)
 	r.hits, r.spans, r.marks, r.color, r.at = hits, spans, nil, style.Color{}, -1
+	bump(d.rev)
 }
 
 func (a *app) resultsTab() *doc {
@@ -1482,14 +1483,18 @@ func (a *app) resultsTab() *doc {
 }
 
 func (a *app) resultsView(g *group, d *doc) {
+	c := ui.Current()
 	r := d.results
-	if col := a.scheme.find.Alpha(0.3); col != r.color {
-		r.color, r.marks = col, make([]editor.TextBackground, len(r.spans))
-		for i, sp := range r.spans {
-			r.marks[i] = editor.TextBackground{Start: sp[0], End: sp[1], Color: col}
+	syncMarks := func() {
+		if col := a.scheme.find.Alpha(0.3); r.marks == nil || col != r.color {
+			r.color, r.marks = col, make([]editor.TextBackground, len(r.spans))
+			for i, sp := range r.spans {
+				r.marks[i] = editor.TextBackground{Start: sp[0], End: sp[1], Color: col}
+			}
 		}
+		d.st.TextBackgrounds = r.marks
 	}
-	d.st.TextBackgrounds = r.marks
+	syncMarks()
 	d.st.OnInput = func(ev editor.InputEvent) bool {
 		switch {
 		case ev.Kind == editor.InputKeyDown && ev.Key == ui.KeyEnter && ev.Mods == 0:
@@ -1507,8 +1512,10 @@ func (a *app) resultsView(g *group, d *doc) {
 	d.st.Refresh()
 	ui.Effect(func() {
 		a.l.rev.Get()
+		c.Theme()
+		d.rev.Get()
 		a.configureEditor(d, g)
-		d.st.TextBackgrounds = r.marks
+		syncMarks()
 		d.st.NoScrollbars = !a.set.ShowScrollBars
 		d.st.Refresh()
 	})

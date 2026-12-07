@@ -118,6 +118,7 @@ func (a *app) readBlame(d *doc) {
 		root, lines := blameFile(path, saved, enc)
 		return func() {
 			b.reading = false
+			defer bump(d.rev)
 			// Saved again since: the next frame reads it again.
 			if d.saved.Version() != v || d.path != path {
 				return
