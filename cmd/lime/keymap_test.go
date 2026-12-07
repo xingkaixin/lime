@@ -63,11 +63,11 @@ func TestRecordKey(t *testing.T) {
 	a.add("", "alpha\n")
 	tt := ui.NewTester(a.view, 900, 600)
 	st := a.current().st
-	a.showSettings()
 	a.prefs.page, a.prefs.query = pageShortcuts, "Duplicate Line"
+	a.showSettings()
 	tt.Frame()
 	r, _ := tt.Find("Duplicate Line")
-	tt.Move(r.X+r.W/2, r.Y+r.H/2)
+	tt.MoveTo(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
 	if err := tt.Click("Add Shortcut"); err != nil {
 		t.Fatal(err)
 	}

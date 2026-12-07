@@ -326,12 +326,12 @@ func BenchmarkGitMarksLookup(b *testing.B) {
 		bases: map[string]gitBase{
 			root: {
 				marks: map[string]gitMark{
-					"cmd/lime/app.go":   gitModified,
-					"cmd/lime":          gitModified,
-					"cmd":               gitModified,
-					"vendor":            gitIgnored,
+					"cmd/lime/app.go":    gitModified,
+					"cmd/lime":           gitModified,
+					"cmd":                gitModified,
+					"vendor":             gitIgnored,
 					"website/index.html": gitAdded,
-					"website":           gitAdded,
+					"website":            gitAdded,
 				},
 			},
 		},

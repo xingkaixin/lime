@@ -488,13 +488,13 @@ func TestSettingsAtomicSaveAndUIControls(t *testing.T) {
 		}
 	}
 
-	clickRole := func(role ui.Role, name string) {
+	clickRole := func(role ui.AccessRole, name string) {
 		t.Helper()
 		info, ok := tt.AccessByRole(role, name)
 		if !ok {
 			t.Fatalf("missing control %q with role %v", name, role)
 		}
-		tt.ClickAt(info.Bounds.X+info.Bounds.W/2, info.Bounds.Y+info.Bounds.H/2)
+		tt.ClickAt(ui.Point{X: info.Bounds.X + info.Bounds.W/2, Y: info.Bounds.Y + info.Bounds.H/2})
 	}
 	if !bool(a.set.ScrollPastEnd) || !a.set.WordWrap {
 		t.Fatalf("unexpected defaults: word_wrap=%v scroll_past_end=%v", a.set.WordWrap, a.set.ScrollPastEnd)

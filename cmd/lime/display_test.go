@@ -50,6 +50,7 @@ func TestDisplaySettings(t *testing.T) {
 		t.Fatal("scroll bars shown by default")
 	}
 	a.set.Rulers, a.set.HighlightLine, a.set.ShowScrollBars = []int{80}, true, true
+	a.l.redraw()
 	tt.Frame()
 	if !slices.Equal(d.st.WrapGuides, []int{80}) || d.st.NoActiveLine || d.st.NoScrollbars {
 		t.Fatalf("rulers %v, no line highlight %v, no scroll bars %v", d.st.WrapGuides, d.st.NoActiveLine, d.st.NoScrollbars)
@@ -59,6 +60,7 @@ func TestDisplaySettings(t *testing.T) {
 	}
 	rd := a.resultsTab()
 	a.set.ShowScrollBars = false
+	a.l.redraw()
 	tt.Frame()
 	if !rd.st.NoScrollbars {
 		t.Fatal("results tab shows scroll bars when disabled")

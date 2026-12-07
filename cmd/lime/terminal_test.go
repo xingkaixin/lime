@@ -20,8 +20,8 @@ type fakeTermSession struct {
 	lastScheme *scheme
 }
 
-func (f *fakeTermSession) view(c *ui.Context) ui.Element {
-	return ui.Box(c).Focusable().Label("FakeTerminal")
+func (f *fakeTermSession) view() ui.Element {
+	return ui.Box().Focusable().Label("FakeTerminal")
 }
 
 func (f *fakeTermSession) syncAppearance(s *scheme, _ *settings) {
@@ -29,13 +29,13 @@ func (f *fakeTermSession) syncAppearance(s *scheme, _ *settings) {
 	f.lastScheme = s
 }
 
-func (f *fakeTermSession) dir() string         { return f.opts.dir }
-func (f *fakeTermSession) clearScreen() bool   { f.cleared++; return true }
-func (f *fakeTermSession) search(q string)     { f.searched = q }
-func (f *fakeTermSession) searchNext()         { f.nextCount++ }
-func (f *fakeTermSession) searchPrev()         { f.prevCount++ }
-func (f *fakeTermSession) endSearch()          { f.endCount++ }
-func (f *fakeTermSession) close() error        { f.closed = true; return nil }
+func (f *fakeTermSession) dir() string       { return f.opts.dir }
+func (f *fakeTermSession) clearScreen() bool { f.cleared++; return true }
+func (f *fakeTermSession) search(q string)   { f.searched = q }
+func (f *fakeTermSession) searchNext()       { f.nextCount++ }
+func (f *fakeTermSession) searchPrev()       { f.prevCount++ }
+func (f *fakeTermSession) endSearch()        { f.endCount++ }
+func (f *fakeTermSession) close() error      { f.closed = true; return nil }
 
 func installFakeTerminals(a *app) *[]*fakeTermSession {
 	var created []*fakeTermSession
