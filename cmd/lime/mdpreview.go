@@ -381,7 +381,7 @@ func (a *app) previewTab(d *doc) {
 					return slices.Clone(p.parts)
 				}, func(pt mdPart) partKey {
 					return pt.key
-				}, func(_ mdPart, r ui.ListRow) {
+				}, func(pt mdPart, r ui.ListRow) {
 					ui.Column().Style(style.Dynamic(func() style.Attr {
 						k := r.Index()
 						d.rev.Get()
@@ -399,14 +399,7 @@ func (a *app) previewTab(d *doc) {
 						}
 						return style.Padding(top, 32, bottom, 32)
 					})).Children(func() {
-						markdown.View(func() string {
-							d.rev.Get()
-							k := r.Index()
-							if k < 0 || k >= len(p.parts) {
-								return ""
-							}
-							return p.parts[k].text
-						}, opts)
+						markdown.View(pt.text, opts)
 					})
 				})
 				p.listEl = list
