@@ -81,6 +81,22 @@ func (a *app) bindInput(d *doc) {
 			a.typing(d, ev)
 			return false
 		case editor.InputKeyDown:
+			if len(a.cycle) > 1 && (ev.Mods == 0 || ev.Mods == ui.Ctrl) {
+				switch ev.Key {
+				case ui.KeyDown:
+					a.cycleTabs(1)
+					return true
+				case ui.KeyUp:
+					a.cycleTabs(-1)
+					return true
+				case ui.KeyEscape:
+					a.cancelCycle()
+					return true
+				case ui.KeyEnter:
+					a.commitCycle()
+					return true
+				}
+			}
 			if !a.chord {
 				return false
 			}
