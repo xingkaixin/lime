@@ -70,9 +70,9 @@ func (d *doc) deleted() bool {
 	return errors.Is(err, fs.ErrNotExist)
 }
 
-func (a *app) fileMenu(m *ui.Menu, path string) {
+func (a *app) fileMenu(m *ui.Menu, root int, path string) {
 	c := ui.Current()
-	m.Item(locales.MenuRename()).OnClick(func() { a.promptRename(path) })
+	m.Item(locales.MenuRename()).OnClick(func() { a.startRename(root, path, false) })
 	m.Item(locales.MenuDuplicate()).OnClick(func() { a.duplicate(path) })
 	m.Item(locales.MenuDeleteFile()).OnClick(func() { a.trash(path, false) })
 	m.Item(locales.MenuRevealInFinder()).OnClick(func() { mygo.Shell.ShowItemInFolder(path) })
@@ -81,11 +81,11 @@ func (a *app) fileMenu(m *ui.Menu, path string) {
 	m.Item(locales.MenuFileHistory()).Disabled(!a.tracked(path)).OnClick(func() { a.fileHistory(path) })
 }
 
-func (a *app) folderMenu(m *ui.Menu, dir string, root bool) {
+func (a *app) folderMenu(m *ui.Menu, root int, dir string, isRoot bool) {
 	c := ui.Current()
 	m.Item(locales.MenuNewFile()).OnClick(func() { a.startCreate(dir, false) })
-	m.Item(locales.MenuRename()).OnClick(func() { a.promptRename(dir) })
-	if !root {
+	m.Item(locales.MenuRename()).OnClick(func() { a.startRename(root, dir, true) })
+	if !isRoot {
 		m.Item(locales.MenuDuplicate()).OnClick(func() { a.duplicate(dir) })
 	}
 	m.Item(locales.MenuOpenFolder()).OnClick(func() { mygo.Shell.OpenPath(dir) })
@@ -98,7 +98,7 @@ func (a *app) folderMenu(m *ui.Menu, dir string, root bool) {
 	m.Item(locales.MenuDeleteFolder()).OnClick(func() { a.trash(dir, true) })
 	m.Separator()
 	m.Item(locales.MenuFindInFolder()).OnClick(func() { a.showFindInFiles(dir) })
-	if !root {
+	if !isRoot {
 		return
 	}
 	m.Separator()

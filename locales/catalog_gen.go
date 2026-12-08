@@ -1126,13 +1126,13 @@ func (msgs Messages) MenuRefreshFolders() string {
 	return Catalog.Format(msgs.locale, "menuRefreshFolders", nil)
 }
 
-// MenuRename says "Rename…"
+// MenuRename says "Rename"
 // in the language the app shows.
 func MenuRename() string {
 	return i18n.Say(func(l string) string { return In(l).MenuRename() })
 }
 
-// MenuRename says "Rename…"
+// MenuRename says "Rename"
 // in the language of msgs.
 func (msgs Messages) MenuRename() string {
 	return Catalog.Format(msgs.locale, "menuRename", nil)
@@ -3128,16 +3128,40 @@ func (msgs Messages) DialogUnableToSave(name string) string {
 	return Catalog.Format(msgs.locale, "dialogUnableToSave", map[string]any{"name": name})
 }
 
-// DialogUnableToRename says "Unable to rename {name}"
+// RenameInvalidSeparator says "Name cannot contain / or \\"
 // in the language the app shows.
-func DialogUnableToRename(name string) string {
-	return i18n.Say(func(l string) string { return In(l).DialogUnableToRename(name) })
+func RenameInvalidSeparator() string {
+	return i18n.Say(func(l string) string { return In(l).RenameInvalidSeparator() })
 }
 
-// DialogUnableToRename says "Unable to rename {name}"
+// RenameInvalidSeparator says "Name cannot contain / or \\"
 // in the language of msgs.
-func (msgs Messages) DialogUnableToRename(name string) string {
-	return Catalog.Format(msgs.locale, "dialogUnableToRename", map[string]any{"name": name})
+func (msgs Messages) RenameInvalidSeparator() string {
+	return Catalog.Format(msgs.locale, "renameInvalidSeparator", nil)
+}
+
+// RenameInvalidName says "Invalid name"
+// in the language the app shows.
+func RenameInvalidName() string {
+	return i18n.Say(func(l string) string { return In(l).RenameInvalidName() })
+}
+
+// RenameInvalidName says "Invalid name"
+// in the language of msgs.
+func (msgs Messages) RenameInvalidName() string {
+	return Catalog.Format(msgs.locale, "renameInvalidName", nil)
+}
+
+// RenameNameExists says "{name} already exists"
+// in the language the app shows.
+func RenameNameExists(name string) string {
+	return i18n.Say(func(l string) string { return In(l).RenameNameExists(name) })
+}
+
+// RenameNameExists says "{name} already exists"
+// in the language of msgs.
+func (msgs Messages) RenameNameExists(name string) string {
+	return Catalog.Format(msgs.locale, "renameNameExists", map[string]any{"name": name})
 }
 
 // DialogUnableToMove says "Unable to move {name}"

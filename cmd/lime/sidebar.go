@@ -49,6 +49,7 @@ func (a *app) sideBar() {
 			}
 		}, func(kind sideKind) {
 			if kind != sideFiles {
+				a.proj.rename = nil
 				if len(a.proj.watches) > 0 || len(a.proj.dirs) > 0 || a.proj.treeValid {
 					a.proj.forgetHidden()
 					a.proj.treeValid = false
@@ -110,6 +111,9 @@ func (a *app) togglePanel(p sidePanel) {
 // showPanel shows p in the window's side bar, and new windows open with
 // the side bar as it is now.
 func (a *app) showPanel(p sidePanel) {
+	if p != filesPanel {
+		a.proj.rename = nil
+	}
 	if p == gitPanel && a.side != gitPanel {
 		if a.gitTab == historyTab {
 			a.readHistory()
@@ -349,6 +353,9 @@ func (a *app) treeCacheFresh() bool {
 	if p.treeCreate != p.create || (p.create != nil && p.treeCreateDir != p.create.dir) {
 		return false
 	}
+	if p.treeRename != p.rename {
+		return false
+	}
 	if !slices.Equal(p.treeFolders, p.folders) {
 		return false
 	}
@@ -375,9 +382,13 @@ func (a *app) flattenTree() []treeRowItem {
 		open := p.isOpen(dir, depth == 0)
 		isOpen := *open
 		opens = append(opens, treeOpenSnap{ptr: open, val: isOpen})
-		rows = append(rows, treeRowItem{
+		row := treeRowItem{
 			root: root, path: dir, name: name, parent: dir, depth: depth, isDir: true, open: open,
-		})
+		}
+		if p.rename != nil && p.rename.root == root && p.rename.path == dir {
+			row.rename = p.rename
+		}
+		rows = append(rows, row)
 		if !isOpen {
 			return
 		}
@@ -391,9 +402,13 @@ func (a *app) flattenTree() []treeRowItem {
 				walk(root, e.path, e.name, depth+1)
 				continue
 			}
-			rows = append(rows, treeRowItem{
+			fRow := treeRowItem{
 				root: root, path: e.path, name: e.name, parent: dir, depth: depth + 1,
-			})
+			}
+			if p.rename != nil && p.rename.root == root && p.rename.path == e.path {
+				fRow.rename = p.rename
+			}
+			rows = append(rows, fRow)
 		}
 	}
 	for i, f := range p.folders {
@@ -410,6 +425,7 @@ func (a *app) flattenTree() []treeRowItem {
 	} else {
 		p.treeCreateDir = ""
 	}
+	p.treeRename = p.rename
 	p.treeFolderExcl = append(p.treeFolderExcl[:0], a.set.folderExcludes()...)
 	p.treeFileExcl = append(p.treeFileExcl[:0], a.set.fileExcludes()...)
 	p.forgetHidden()
@@ -428,14 +444,24 @@ func (a *app) filesTree() {
 		}
 		return slices.Clone(a.flattenTree())
 	}
-	list := ui.List(getRows, func(it treeRowItem) any {
+	var list *ui.ListElement[treeRowItem, any]
+	list = ui.List(getRows, func(it treeRowItem) any {
 		if it.create != nil {
 			return it.create
 		}
+		if it.rename != nil {
+			return it.rename
+		}
 		return treeRowKey{it.root, it.path}
-	}, func(it treeRowItem, _ ui.ListRow) {
+	}, func(it treeRowItem, lr ui.ListRow) {
 		if it.create != nil {
 			a.treeInput(it.create, it.depth)
+			return
+		}
+		if it.rename != nil {
+			a.treeRenameInput(it.rename, it.depth, it.open, func() {
+				list.ScrollTo(lr.Index(), 0)
+			})
 			return
 		}
 		dragTarget := it.parent
@@ -457,7 +483,7 @@ func (a *app) filesTree() {
 					*open = !*open
 					a.touchSide()
 				}).
-				ContextMenu(func(m *ui.Menu) { a.folderMenu(m, it.path, it.depth == 0) })
+				ContextMenu(func(m *ui.Menu) { a.folderMenu(m, it.root, it.path, it.depth == 0) })
 			row.OnDrop[treeDrag](func(p treeDrag, _ ui.Point) {
 				if canDrop(string(p), dragTarget) {
 					a.dropInto(string(p), dragTarget, c.Modifiers()&copyMods != 0)
@@ -479,7 +505,7 @@ func (a *app) filesTree() {
 			return cur != nil && cur.path != "" && cur.path == it.path
 		}, dragOver).
 			OnClick(func() { a.open([]string{it.path}) }).
-			ContextMenu(func(m *ui.Menu) { a.fileMenu(m, it.path) })
+			ContextMenu(func(m *ui.Menu) { a.fileMenu(m, it.root, it.path) })
 		row.OnDrop[treeDrag](func(p treeDrag, _ ui.Point) {
 			if canDrop(string(p), dragTarget) {
 				a.dropInto(string(p), dragTarget, c.Modifiers()&copyMods != 0)
@@ -579,6 +605,103 @@ func (a *app) treeInput(cr *creation, depth int) {
 			in.Label(locales.MenuNewFolder())
 		} else {
 			in.Label(locales.MenuNewFile())
+		}
+	})
+}
+
+func (a *app) treeRenameInput(rn *renaming, depth int, open *bool, reveal func()) {
+	c := ui.Current()
+	ui.Watch(func() string { return rn.nameSig.Get() }, func(string, string) {
+		if rn.errSig.Peek() != "" {
+			rn.errSig.Set("")
+		}
+	})
+	ui.Column().Key(rn).Style(s.Width(s.Fill)).Children(func() {
+		ui.Row().Style(
+			s.Width(s.Fill), s.Gap(treeGap), s.Align(s.Center),
+			s.Dynamic(func() s.Attr {
+				a.l.rev.Get()
+				t := c.Theme()
+				return s.Of(
+					s.Height(max(t.Space(7), t.FontSize+14)),
+					s.Padding(0, t.Space(2), 0, t.Space(2)+(treeIcon+treeGap)*float32(depth)),
+				)
+			}),
+		).Children(func() {
+			ui.Dynamic(func() {
+				a.l.rev.Get()
+				a.sideRev.Get()
+				c.Theme()
+				var ic rowIcon
+				if rn.dir {
+					ic = a.folderIcon(open != nil && *open)
+				} else {
+					name := rn.nameSig.Get()
+					if name == "" {
+						name = filepath.Base(rn.path)
+					}
+					ic = a.fileIcon(filepath.Join(filepath.Dir(rn.path), name))
+				}
+				ic.view(treeIcon, ic.tint(a.scheme.chrome().muted))
+			})
+			in := ui.TextInputBase(rn.nameSig)
+			in.OnSubmit(a.finishRename).AutoFocus().Style(
+				s.Grow(1), s.MinWidth(0),
+				s.Background(s.Palette.Background), s.BorderWidth(1), s.TextColor(s.Palette.Text),
+				s.Dynamic(func() s.Attr {
+					a.l.rev.Get()
+					t := c.Theme()
+					pad := t.Space(0.5)
+					border := s.Palette.Accent
+					if rn.errSig.Get() != "" {
+						border = a.scheme.danger()
+					}
+					return s.Of(
+						s.BorderColor(border),
+						s.Padding(pad), s.Margin(0, -pad-1), s.Radius(t.Space(1)),
+					)
+				}),
+			).OnShortcut(0, ui.KeyEscape, a.cancelRename).
+				OnPressOutside(a.cancelRename).
+				OnFocusLeave(a.cancelRename)
+			if !rn.selected {
+				rn.selected = true
+				in.SetTextSelection(0, renameStemEnd(filepath.Base(rn.path), rn.dir))
+			}
+			in.Label(locales.MenuRename())
+		})
+		ui.Show(func() bool { return rn.errSig.Get() != "" }, func() {
+			ui.Box().Style(
+				s.Width(s.Fill),
+				s.Dynamic(func() s.Attr {
+					a.l.rev.Get()
+					t := c.Theme()
+					indent := t.Space(2) + (treeIcon+treeGap)*float32(depth) + treeIcon + treeGap
+					return s.Of(s.Padding(2, t.Space(2), 4, indent))
+				}),
+			).Children(func() {
+				ui.Text(rn.errSig).Style(
+					s.Width(s.Fill), s.BorderWidth(1),
+					s.Dynamic(func() s.Attr {
+						a.l.rev.Get()
+						t := c.Theme()
+						danger := a.scheme.danger()
+						return s.Of(
+							s.FontSize(a.uiFontSize(-1)),
+							s.TextColor(danger),
+							s.Background(danger.Alpha(0.12)),
+							s.BorderColor(danger.Alpha(0.45)),
+							s.Padding(3, 6),
+							s.Radius(t.Space(1)),
+						)
+					}),
+				)
+			})
+		})
+	})
+	ui.Effect(func() {
+		if rn.errSig.Get() != "" {
+			reveal()
 		}
 	})
 }
