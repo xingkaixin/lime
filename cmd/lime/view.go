@@ -24,7 +24,7 @@ func (a *app) view() {
 		a.gitTabSig = ui.NewSignal(a.gitTab)
 	}
 
-	sysDark := c.Theme().Dark
+	sysDark := ui.Untrack(c.Theme).Dark
 	applyTheme := func() {
 		a.syncThemeSource()
 		uiSize := a.set.uiFontSize()
