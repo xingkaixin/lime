@@ -94,6 +94,7 @@
   "menuAddFolderToProject": "将文件夹添加到项目…",
   "menuRefreshFolders": "刷新文件夹",
   "menuRename": "重命名…",
+  "menuDuplicate": "复制",
   "menuDeleteFile": "删除文件",
   "menuRevealInFinder": "在访达中显示",
   "menuRevealInSideBar": "在侧边栏中显示",

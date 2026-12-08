@@ -97,6 +97,7 @@
   "menuAddFolderToProject": "Add Folder to Project…",
   "menuRefreshFolders": "Refresh Folders",
   "menuRename": "Rename…",
+  "menuDuplicate": "Duplicate",
   "menuDeleteFile": "Delete File",
   "menuRevealInFinder": "Reveal in Finder",
   "menuRevealInSideBar": "Reveal in Side Bar",

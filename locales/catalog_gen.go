@@ -1138,6 +1138,18 @@ func (msgs Messages) MenuRename() string {
 	return Catalog.Format(msgs.locale, "menuRename", nil)
 }
 
+// MenuDuplicate says "Duplicate"
+// in the language the app shows.
+func MenuDuplicate() string {
+	return i18n.Say(func(l string) string { return In(l).MenuDuplicate() })
+}
+
+// MenuDuplicate says "Duplicate"
+// in the language of msgs.
+func (msgs Messages) MenuDuplicate() string {
+	return Catalog.Format(msgs.locale, "menuDuplicate", nil)
+}
+
 // MenuDeleteFile says "Delete File"
 // in the language the app shows.
 func MenuDeleteFile() string {

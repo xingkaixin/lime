@@ -1285,6 +1285,79 @@ func TestSideBarDrag(t *testing.T) {
 	}
 }
 
+func TestSideBarDuplicate(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "a.txt")
+	os.WriteFile(file, []byte("hello\n"), 0o644)
+	sub := filepath.Join(dir, "sub")
+	os.Mkdir(sub, 0o755)
+	os.WriteFile(filepath.Join(sub, "nested.txt"), []byte("nested\n"), 0o644)
+	dotted := filepath.Join(dir, "v1.0")
+	os.Mkdir(dotted, 0o755)
+
+	for _, tc := range []struct {
+		name  string
+		isDir bool
+		want  string
+	}{
+		{"app.test.ts", false, "app.test_1.ts"},
+		{".env", false, ".env_1"},
+		{".env.local", false, ".env_1.local"},
+		{"Makefile", false, "Makefile_1"},
+	} {
+		got, err := duplicatePath(filepath.Join(dir, tc.name), tc.isDir)
+		if err != nil || got != filepath.Join(dir, tc.want) {
+			t.Errorf("duplicatePath(%q, %v) = %q, %v; want %q", tc.name, tc.isDir, filepath.Base(got), err, tc.want)
+		}
+	}
+
+	a := newApp("")
+	a.open([]string{dir, file})
+	tt := ui.NewTester(a.view, 900, 600)
+
+	a.duplicate(file)
+	tt.Frame()
+	dup1 := filepath.Join(dir, "a_1.txt")
+	b, err := os.ReadFile(dup1)
+	if err != nil || string(b) != "hello\n" {
+		t.Fatalf("first file duplicate: %q, %v", b, err)
+	}
+	if a.current().path != file {
+		t.Fatalf("duplicating file changed current tab to %s", a.current().path)
+	}
+	if !tt.HasText("a_1.txt") {
+		t.Fatalf("side bar missing a_1.txt: %q", tt.Texts())
+	}
+
+	a.duplicate(file)
+	tt.Frame()
+	dup2 := filepath.Join(dir, "a_1_1.txt")
+	if b, err := os.ReadFile(dup2); err != nil || string(b) != "hello\n" {
+		t.Fatalf("second file duplicate: %q, %v", b, err)
+	}
+	if !tt.HasText("a_1_1.txt") {
+		t.Fatalf("side bar missing a_1_1.txt: %q", tt.Texts())
+	}
+
+	a.duplicate(sub)
+	a.duplicate(sub)
+	tt.Frame()
+	for _, want := range []string{"sub_1", "sub_1_1"} {
+		b, err := os.ReadFile(filepath.Join(dir, want, "nested.txt"))
+		if err != nil || string(b) != "nested\n" {
+			t.Fatalf("folder duplicate %s/nested.txt: %q, %v", want, b, err)
+		}
+		if !tt.HasText(want) {
+			t.Fatalf("side bar missing %s: %q", want, tt.Texts())
+		}
+	}
+
+	a.duplicate(dotted)
+	if _, err := os.Stat(filepath.Join(dir, "v1.0_1")); err != nil {
+		t.Fatalf("dotted folder duplicate: %v", err)
+	}
+}
+
 func TestReloadChanged(t *testing.T) {
 	dir := t.TempDir()
 	clean, edited := filepath.Join(dir, "clean.txt"), filepath.Join(dir, "edited.txt")

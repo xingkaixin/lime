@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -1216,6 +1217,74 @@ func (a *app) transferError(path string, copy bool, err error) {
 		title = locales.DialogUnableToCopy(filepath.Base(path))
 	}
 	go mygo.Dialog.Error(title, err.Error())
+}
+
+func (a *app) duplicate(path string) {
+	path = filepath.Clean(path)
+	run := func() (string, error) {
+		fi, err := os.Lstat(path)
+		if err != nil {
+			return "", err
+		}
+		to, err := duplicatePath(path, fi.IsDir())
+		if err != nil {
+			return "", err
+		}
+		if err := copyNew(path, to); err != nil {
+			return "", err
+		}
+		return to, nil
+	}
+	done := func(to string, err error) {
+		if err != nil {
+			a.transferError(path, true, err)
+		} else {
+			a.revealInSideBar(to)
+		}
+		parent := filepath.Dir(path)
+		for _, w := range a.l.wins {
+			if w == a || w.proj.holds(parent) {
+				w.refreshFolders()
+				w.touchSide()
+				if w != a && w.win != nil {
+					w.win.Update(func() {})
+				}
+			}
+		}
+	}
+	if a.win == nil {
+		done(run())
+		return
+	}
+	go func() {
+		to, err := run()
+		a.win.Update(func() { done(to, err) })
+	}()
+}
+
+// duplicatePath returns path with "_1" appended to its base name (before a
+// file's extension) until no item exists at that path.
+func duplicatePath(path string, isDir bool) (string, error) {
+	dir, name := filepath.Split(filepath.Clean(path))
+	ext := ""
+	if !isDir {
+		ext = filepath.Ext(name)
+		if ext == name {
+			ext = ""
+		}
+	}
+	stem := strings.TrimSuffix(name, ext)
+	for {
+		stem += "_1"
+		p := filepath.Join(dir, stem+ext)
+		_, err := os.Lstat(p)
+		if errors.Is(err, fs.ErrNotExist) {
+			return p, nil
+		}
+		if err != nil {
+			return "", err
+		}
+	}
 }
 
 // keepBoth returns to with the first number from 2 after its name that
