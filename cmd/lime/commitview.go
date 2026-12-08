@@ -1087,10 +1087,9 @@ func (a *app) commitMessage(cv *commitView, d *doc) {
 }
 
 func (a *app) fileHeader(cv *commitView, d *doc, f *commitFile) {
-	c := ui.Current()
 	ch := a.scheme.chrome()
 	row := ui.Row().Style(
-		style.Width(style.Fill), style.Height(max(32, c.Theme().FontSize+19)),
+		style.Width(style.Fill), style.Height(max(32, a.set.uiFontSize()+19)),
 		style.Padding(0, 12), style.Gap(8), style.Align(style.Center),
 		style.Background(ch.bg), style.BorderColor(ch.line), style.BorderWidth(1, 0, 1, 0),
 	).Role(ui.RoleButton).Label(f.path).Expanded(func() bool {
