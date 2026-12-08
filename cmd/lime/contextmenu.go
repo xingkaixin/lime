@@ -73,6 +73,7 @@ func (d *doc) deleted() bool {
 func (a *app) fileMenu(m *ui.Menu, path string) {
 	c := ui.Current()
 	m.Item(locales.MenuRename()).OnClick(func() { a.promptRename(path) })
+	m.Item(locales.MenuDuplicate()).OnClick(func() { a.duplicate(path) })
 	m.Item(locales.MenuDeleteFile()).OnClick(func() { a.trash(path, false) })
 	m.Item(locales.MenuRevealInFinder()).OnClick(func() { mygo.Shell.ShowItemInFolder(path) })
 	m.Item(locales.MenuCopyPath()).OnClick(func() { c.WriteClipboard(path) })
@@ -84,6 +85,9 @@ func (a *app) folderMenu(m *ui.Menu, dir string, root bool) {
 	c := ui.Current()
 	m.Item(locales.MenuNewFile()).OnClick(func() { a.startCreate(dir, false) })
 	m.Item(locales.MenuRename()).OnClick(func() { a.promptRename(dir) })
+	if !root {
+		m.Item(locales.MenuDuplicate()).OnClick(func() { a.duplicate(dir) })
+	}
 	m.Item(locales.MenuOpenFolder()).OnClick(func() { mygo.Shell.OpenPath(dir) })
 	if terminalSupported {
 		m.Item(locales.MenuOpenInTerminal()).OnClick(func() { a.openTerminalInDir(dir) })
