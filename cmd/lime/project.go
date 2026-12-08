@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -110,6 +111,7 @@ type treeRowItem struct {
 	isDir  bool
 	open   *bool
 	create *creation
+	rename *renaming
 }
 
 type treeOpenSnap struct {
@@ -132,6 +134,7 @@ type project struct {
 	filesGen       int
 	gen            int
 	create         *creation
+	rename         *renaming
 	treeRows       []treeRowItem
 	treeGen        int
 	treeBuiltGen   int
@@ -139,6 +142,7 @@ type project struct {
 	treeFolders    []string
 	treeCreate     *creation
 	treeCreateDir  string
+	treeRename     *renaming
 	treeOpen       []treeOpenSnap
 	treeFolderExcl []string
 	treeFileExcl   []string
@@ -1060,18 +1064,84 @@ func moved(p, from, to string) string {
 	return p
 }
 
-func (a *app) promptRename(path string) {
-	a.openPanel(&panel{prompt: locales.PromptNewName(), query: filepath.Base(path), submit: func(name string) {
-		if name == "" || name == filepath.Base(path) {
-			return
+type renaming struct {
+	root     int
+	path     string
+	dir      bool
+	nameSig  *ui.Signal[string]
+	errSig   *ui.Signal[string]
+	selected bool
+}
+
+func (a *app) startRename(root int, path string, dir bool) {
+	a.proj.create = nil
+	a.proj.rename = &renaming{
+		root:    root,
+		path:    path,
+		dir:     dir,
+		nameSig: ui.NewSignal(filepath.Base(path)),
+		errSig:  ui.NewSignal(""),
+	}
+	a.touchSide()
+}
+
+func (a *app) cancelRename() {
+	if a.proj.rename == nil {
+		return
+	}
+	a.proj.rename = nil
+	a.touchSide()
+}
+
+func renameStemEnd(name string, dir bool) int {
+	if dir {
+		return utf8.RuneCountInString(name)
+	}
+	if dot := strings.LastIndexByte(name, '.'); dot > 0 {
+		return utf8.RuneCountInString(name[:dot])
+	}
+	return utf8.RuneCountInString(name)
+}
+
+func validateRename(path, name string) (ok bool, errMsg string) {
+	if name == filepath.Base(path) {
+		return false, ""
+	}
+	if name == "" || name == "." || name == ".." {
+		return false, locales.RenameInvalidName()
+	}
+	if strings.ContainsAny(name, "/\\") {
+		return false, locales.RenameInvalidSeparator()
+	}
+	return true, ""
+}
+
+func (a *app) finishRename() {
+	rn := a.proj.rename
+	if rn == nil {
+		return
+	}
+	name := rn.nameSig.Peek()
+	ok, errMsg := validateRename(rn.path, name)
+	if errMsg != "" {
+		rn.errSig.Set(errMsg)
+		return
+	}
+	if !ok {
+		a.cancelRename()
+		return
+	}
+	to := filepath.Join(filepath.Dir(rn.path), name)
+	if err := renameNew(rn.path, to); err != nil {
+		if errors.Is(err, fs.ErrExist) {
+			rn.errSig.Set(locales.RenameNameExists(name))
+		} else {
+			rn.errSig.Set(err.Error())
 		}
-		to := filepath.Join(filepath.Dir(path), name)
-		if err := renameNew(path, to); err != nil {
-			go mygo.Dialog.Error(locales.DialogUnableToRename(filepath.Base(path)), err.Error())
-			return
-		}
-		a.renamed(path, to)
-	}})
+		return
+	}
+	a.proj.rename = nil
+	a.renamed(rn.path, to)
 }
 
 // renameNew renames from to to, but not over another file as os.Rename
@@ -1345,6 +1415,7 @@ type creation struct {
 
 func (a *app) startCreate(dir string, folder bool) {
 	*a.proj.isOpen(dir, true) = true
+	a.proj.rename = nil
 	a.proj.create = &creation{dir: dir, folder: folder, nameSig: ui.NewSignal("")}
 	a.touchSide()
 }

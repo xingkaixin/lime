@@ -96,7 +96,7 @@
   "menuCloseProject": "Close Project",
   "menuAddFolderToProject": "Add Folder to Project…",
   "menuRefreshFolders": "Refresh Folders",
-  "menuRename": "Rename…",
+  "menuRename": "Rename",
   "menuDuplicate": "Duplicate",
   "menuDeleteFile": "Delete File",
   "menuRevealInFinder": "Reveal in Finder",
@@ -311,8 +311,10 @@
   "@dialogUnableToSave": {
     "placeholders": { "name": { "type": "String", "example": "main.go" } }
   },
-  "dialogUnableToRename": "Unable to rename {name}",
-  "@dialogUnableToRename": {
+  "renameInvalidSeparator": "Name cannot contain / or \\",
+  "renameInvalidName": "Invalid name",
+  "renameNameExists": "{name} already exists",
+  "@renameNameExists": {
     "placeholders": { "name": { "type": "String", "example": "main.go" } }
   },
   "dialogUnableToMove": "Unable to move {name}",

@@ -666,10 +666,13 @@ func TestRenameFolder(t *testing.T) {
 	if err := tt.RightClick("src"); err != nil {
 		t.Fatal(err)
 	}
-	if err := tt.ChooseMenuItem("Rename…"); err != nil {
+	if err := tt.ChooseMenuItem("Rename"); err != nil {
 		t.Fatal(err)
 	}
-	tt.Key(ui.Cmd, ui.KeyA)
+	tt.Frame()
+	if a.panel != nil {
+		t.Fatal("rename opened the floating panel instead of inline input")
+	}
 	tt.Type("lib")
 	tt.Key(0, ui.KeyEnter)
 	lib := filepath.Join(dir, "lib")
@@ -685,6 +688,191 @@ func TestRenameFolder(t *testing.T) {
 	a.applyReloads(rs)
 	if got := d.st.Buffer.String(); got != updated || d.dirty() {
 		t.Fatalf("renamed tab: %q, dirty %v", got, d.dirty())
+	}
+}
+
+func TestRenameStemEnd(t *testing.T) {
+	cases := []struct {
+		name string
+		dir  bool
+		want int
+	}{
+		{"sidebar.go", false, 7},
+		{"sidebar.test.ts", false, 12},
+		{".gitignore", false, 10},
+		{"Makefile", false, 8},
+		{"文档.go", false, 2},
+		{"v1.2", true, 4},
+	}
+	for _, tc := range cases {
+		if got := renameStemEnd(tc.name, tc.dir); got != tc.want {
+			t.Errorf("renameStemEnd(%q, %v) = %d, want %d", tc.name, tc.dir, got, tc.want)
+		}
+	}
+}
+
+func TestInlineRenameInSideBar(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"sidebar.go", "other.go"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("package main\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a := newApp("")
+	a.addFolder(dir)
+	tt := ui.NewTester(a.view, 800, 500)
+
+	startRename := func(label string) {
+		t.Helper()
+		if err := tt.RightClick(label); err != nil {
+			t.Fatal(err)
+		}
+		if err := tt.ChooseMenuItem("Rename"); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+	}
+
+	// Smart stem selection keeps .go when typing directly.
+	startRename("sidebar.go")
+	tt.Type("panel")
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	if _, err := os.Stat(filepath.Join(dir, "panel.go")); err != nil {
+		t.Fatalf("panel.go not found: %v", err)
+	}
+	if a.proj.rename != nil {
+		t.Fatal("rename stayed active after successful submit")
+	}
+
+	// Duplicate name and path separator keep editing active with inline error, then typing clears error.
+	startRename("panel.go")
+	tt.Type("other")
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	if a.proj.rename == nil || a.proj.rename.errSig.Peek() == "" {
+		t.Fatal("duplicate rename did not keep input with inline error")
+	}
+	if !tt.HasText("other.go already exists") {
+		t.Fatal("duplicate rename error text not shown")
+	}
+	tt.Key(ui.Cmd, ui.KeyA)
+	tt.Type("sub/bad.go")
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	if a.proj.rename == nil || !tt.HasText("Name cannot contain / or \\") {
+		t.Fatal("separator error not shown inline")
+	}
+	tt.Key(ui.Cmd, ui.KeyA)
+	tt.Type("view.go")
+	tt.Frame()
+	if got := a.proj.rename.errSig.Peek(); got != "" {
+		t.Fatalf("error did not clear on edit: %q", got)
+	}
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	if _, err := os.Stat(filepath.Join(dir, "view.go")); err != nil {
+		t.Fatalf("view.go not found: %v", err)
+	}
+
+	// Escape and outside click cancel without renaming.
+	startRename("view.go")
+	tt.Type("discarded")
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if a.proj.rename != nil {
+		t.Fatal("Escape did not cancel rename")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "view.go")); err != nil {
+		t.Fatal("Escape unexpectedly renamed file")
+	}
+
+	startRename("view.go")
+	tt.Type("discarded")
+	tt.ClickAt(ui.Point{X: 500, Y: 300})
+	tt.Frame()
+	if a.proj.rename != nil {
+		t.Fatal("clicking outside did not cancel rename")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "view.go")); err != nil {
+		t.Fatal("clicking outside unexpectedly renamed file")
+	}
+
+	// Empty name shows inline validation error and keeps editing open.
+	startRename("view.go")
+	tt.Key(ui.Cmd, ui.KeyA)
+	tt.Key(0, ui.KeyBackspace)
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	if a.proj.rename == nil || !tt.HasText("Invalid name") {
+		t.Fatal("empty rename did not keep input with Invalid name error")
+	}
+	// Toggling the sidebar off clears active rename so reopening does not restore it.
+	a.togglePanel(filesPanel)
+	tt.Frame()
+	if a.proj.rename != nil {
+		t.Fatal("hiding sidebar did not clear active rename")
+	}
+	a.togglePanel(filesPanel)
+	tt.Frame()
+	if a.proj.rename != nil {
+		t.Fatal("reopening sidebar restored stale rename")
+	}
+
+	// Leading-space filename submitted without edits stays intact.
+	spaced := " lead.txt"
+	if err := os.WriteFile(filepath.Join(dir, spaced), []byte("hi\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	a.refreshFolders()
+	tt.Frame()
+	startRename(spaced)
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	if _, err := os.Stat(filepath.Join(dir, spaced)); err != nil {
+		t.Fatalf("leading-space file was modified without edits: %v", err)
+	}
+}
+
+func TestInlineRenameErrorScrollsIntoViewAtBottom(t *testing.T) {
+	dir := t.TempDir()
+	for i := range 20 {
+		name := fmt.Sprintf("file_%02d.go", i)
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("package main\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a := newApp("")
+	a.addFolder(dir)
+	tt := ui.NewTester(a.view, 800, 240)
+	last := "file_19.go"
+	tt.Scroll(ui.Point{X: 80, Y: 100}, 0, 2000)
+	tt.Frame()
+	if err := tt.RightClick(last); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.ChooseMenuItem("Rename"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	tt.Type("file_00")
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	tt.Frame()
+	if !tt.Focused("Rename") {
+		t.Fatal("rename input lost focus after inline error")
+	}
+	msg := "file_00.go already exists"
+	full, ok := tt.Find(msg)
+	if !ok {
+		t.Fatalf("error text %q not found", msg)
+	}
+	info, ok := tt.AccessNamed(msg)
+	if !ok {
+		t.Fatalf("error text %q missing from accessibility tree", msg)
+	}
+	if info.Offscreen || info.Bounds.H < full.H-1 {
+		t.Fatalf("error banner clipped/offscreen at bottom of sidebar: full=%v visible=%v offscreen=%v", full, info.Bounds, info.Offscreen)
 	}
 }
 
