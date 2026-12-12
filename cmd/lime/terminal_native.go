@@ -40,6 +40,7 @@ func newNativeTermSession(o termSessionOpts) (termSession, error) {
 		NoExitMessage:    true,
 		Padding:          terminal.Padding{X: 10, Y: 6},
 		OnTitle:          o.onTitle,
+		OnKey:            o.onKey,
 		OnExit:           o.onExit,
 		OpenLink:         o.openLink,
 	}

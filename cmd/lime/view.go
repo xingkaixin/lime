@@ -237,18 +237,8 @@ func (a *app) view() {
 
 	if mac {
 		// MyGo leaves Option characters to text inputs before window shortcuts.
-		// Give explicit bindings the keys the focused editor or terminal left.
 		root.OnKey(func(k ui.KeyEvent) bool {
-			if a.chord || k.Mods&^ui.Shift != ui.Alt || !c.FocusTakesText() {
-				return false
-			}
-			for _, b := range a.boundKeys {
-				if b.mods == k.Mods && b.key == k.Key && (!a.termFocused || terminalAllowsShortcut(b.id, b.mods, b.key)) {
-					b.fn()
-					return true
-				}
-			}
-			return false
+			return !a.termFocused && k.Mods&ui.Alt != 0 && c.FocusTakesText() && a.optionShortcut(k.Mods, k.Key)
 		})
 	}
 
@@ -1677,6 +1667,19 @@ func (a *app) shortcuts() {
 			ui.Shortcut(b.mods, b.key, b.fn)
 		}
 	})
+}
+
+func (a *app) optionShortcut(mods ui.Modifiers, key ui.Key) bool {
+	if !mac || a.chord || mods&^ui.Shift != ui.Alt {
+		return false
+	}
+	for _, b := range a.boundKeys {
+		if b.mods == mods && b.key == key && (!a.termFocused || terminalAllowsShortcut(b.id, mods, key)) {
+			b.fn()
+			return true
+		}
+	}
+	return false
 }
 
 func terminalAllowsShortcut(id string, mods ui.Modifiers, key ui.Key) bool {
