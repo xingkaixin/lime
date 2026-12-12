@@ -34,7 +34,7 @@ type doc struct {
 	watchPath    string
 	watchDir     string
 	st           *editor.State
-	columns      bool
+	columns      *columnDrag
 	peak         int
 	saved        editor.Snapshot
 	disk         stamp
@@ -1787,9 +1787,6 @@ func (l *lime) tick() {
 }
 
 func (l *lime) reclaimMemory(changed bool) {
-	if trimEditorClip() {
-		l.needReclaim = true
-	}
 	for _, a := range l.wins {
 		for _, d := range a.allDocs() {
 			n := d.st.Buffer.Len()

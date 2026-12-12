@@ -32,6 +32,7 @@ type termSessionOpts struct {
 	dir      string
 	scheme   *scheme
 	set      *settings
+	onKey    func(ui.Modifiers, ui.Key) bool
 	onTitle  func(title string)
 	onExit   func(code int)
 	onSearch func(s termSearchStatus)
@@ -282,6 +283,7 @@ func (a *app) openTerminalInDir(dir string) *termTab {
 		dir:    dir,
 		scheme: a.scheme,
 		set:    a.set,
+		onKey:  a.optionShortcut,
 		onTitle: func(title string) {
 			if win == nil {
 				tab.title = title

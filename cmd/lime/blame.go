@@ -486,11 +486,9 @@ func (b *blaming) eachBlock(d *doc, fn func(top float64, bl *blamed)) {
 }
 
 func lineAt(st *editor.State, y float64) int {
-	first, last := st.VisibleLines()
+	// During autoscroll VisibleLines still describes the previous frame.
 	y += st.ScrollY()
-	line := first
-	for l := first; l <= last && st.LineTop(l) <= y; l++ {
-		line = l
-	}
-	return line
+	return max(0, sort.Search(st.Buffer.LineCount(), func(i int) bool {
+		return st.LineTop(i) > y
+	})-1)
 }
