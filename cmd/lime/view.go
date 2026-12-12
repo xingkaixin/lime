@@ -235,6 +235,23 @@ func (a *app) view() {
 		a.open(files)
 	})
 
+	if mac {
+		// MyGo leaves Option characters to text inputs before window shortcuts.
+		// Give explicit bindings the keys the focused editor or terminal left.
+		root.OnKey(func(k ui.KeyEvent) bool {
+			if a.chord || k.Mods&^ui.Shift != ui.Alt || !c.FocusTakesText() {
+				return false
+			}
+			for _, b := range a.boundKeys {
+				if b.mods == k.Mods && b.key == k.Key && (!a.termFocused || terminalAllowsShortcut(b.id, b.mods, b.key)) {
+					b.fn()
+					return true
+				}
+			}
+			return false
+		})
+	}
+
 	root.Children(func() {
 		ui.Show(func() bool {
 			a.layoutRev.Get()
