@@ -551,11 +551,10 @@ func TestAutosaveSkipsLargeUnsavedAndCoalesces(t *testing.T) {
 	}
 }
 
-func TestMemoryReclaimAndClipTrim(t *testing.T) {
+func TestMemoryReclaim(t *testing.T) {
 	prevDelay := releaseDelay
 	prevFree := freeOSMemory
 	prevHeap := unreturnedHeap
-	prevClip := editorClip
 	t.Cleanup(func() {
 		releaseMu.Lock()
 		if releaseTimer != nil {
@@ -566,7 +565,6 @@ func TestMemoryReclaimAndClipTrim(t *testing.T) {
 		freeOSMemory = prevFree
 		releaseMu.Unlock()
 		unreturnedHeap = prevHeap
-		editorClip = prevClip
 	})
 
 	var calls atomic.Int32
@@ -584,20 +582,6 @@ func TestMemoryReclaimAndClipTrim(t *testing.T) {
 			}
 			time.Sleep(2 * time.Millisecond)
 		}
-	}
-
-	editorClip.text = "small"
-	editorClip.pieces = []string{"small"}
-	editorClip.lines = []bool{false}
-	if trimEditorClip() || editorClip.text != "small" {
-		t.Fatal("trimEditorClip cleared small clipboard cache")
-	}
-
-	editorClip.text = strings.Repeat("x", largeFile+1)
-	editorClip.pieces = []string{editorClip.text}
-	editorClip.lines = []bool{false}
-	if !trimEditorClip() || editorClip.text != "" || editorClip.pieces != nil || editorClip.lines != nil {
-		t.Fatal("trimEditorClip did not clear oversized clipboard cache")
 	}
 
 	l := newLime("")

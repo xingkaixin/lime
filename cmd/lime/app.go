@@ -1787,9 +1787,6 @@ func (l *lime) tick() {
 }
 
 func (l *lime) reclaimMemory(changed bool) {
-	if trimEditorClip() {
-		l.needReclaim = true
-	}
 	for _, a := range l.wins {
 		for _, d := range a.allDocs() {
 			n := d.st.Buffer.Len()

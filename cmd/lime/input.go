@@ -70,9 +70,6 @@ func (a *app) bindInput(d *doc) {
 		if remapping {
 			return false
 		}
-		if trimEditorClip() {
-			scheduleRelease()
-		}
 		switch ev.Kind {
 		case editor.InputText:
 			if a.chord {
@@ -144,34 +141,6 @@ func (a *app) bindInput(d *doc) {
 		}
 		return false
 	}
-}
-
-//go:linkname editorClip github.com/egoist/mygo/ui/editor.lastClip
-var editorClip struct {
-	text   string
-	pieces []string
-	lines  []bool
-}
-
-func init() {
-	t := reflect.TypeOf(editorClip)
-	want := []reflect.Type{reflect.TypeFor[string](), reflect.TypeFor[[]string](), reflect.TypeFor[[]bool]()}
-	if t.NumField() != len(want) {
-		panic("editorClip field count mismatch")
-	}
-	for i, wt := range want {
-		if t.Field(i).Type != wt {
-			panic("editorClip field type mismatch")
-		}
-	}
-}
-
-func trimEditorClip() bool {
-	if len(editorClip.text) <= largeFile {
-		return false
-	}
-	editorClip.text, editorClip.pieces, editorClip.lines = "", nil, nil
-	return true
 }
 
 // subtract takes away the selection under the press ev, as Sublime
