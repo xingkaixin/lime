@@ -1,11 +1,13 @@
 package main
 
 import (
+	"cmp"
 	"runtime"
 	"slices"
 	"sort"
 	"unicode/utf8"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 )
@@ -21,9 +23,6 @@ const (
 )
 
 func mouseGesture(button int, mods ui.Modifiers) gesture {
-	if button == 0 && mods == ui.Alt|ui.Shift {
-		return pressColumns
-	}
 	if mac {
 		switch {
 		case button == 2:
@@ -51,7 +50,7 @@ func mouseGesture(button int, mods ui.Modifiers) gesture {
 // bindInput wires Sublime Text's mousemap and chord cancellation onto d.st.
 func (a *app) bindInput(d *doc) {
 	st := d.st
-	st.MultiCursorModifier = ui.Cmd
+	st.NoDefinitionClick = true
 	st.OnInput = func(ev editor.InputEvent) bool {
 		switch ev.Kind {
 		case editor.InputText:
@@ -96,7 +95,20 @@ func (a *app) bindInput(d *doc) {
 			a.setChord(false)
 			d.columns = nil
 			gesture := mouseGesture(ev.Button, ev.Mods)
-			if gesture == pressAsIs || ev.X < st.TextX() || ev.X >= d.textRight() {
+			if gesture == pressAsIs {
+				// Only a plain Cmd/Ctrl click adds a caret. Keep Shift variants
+				// on MyGo's default mapping so Ctrl+Shift still extends a selection.
+				mod := ui.Alt
+				if ev.Mods == ui.Cmd {
+					mod = ui.Cmd
+				}
+				if st.MultiCursorModifier != mod {
+					st.MultiCursorModifier = mod
+					st.Refresh()
+				}
+				return false
+			}
+			if ev.X < st.TextX() || ev.X >= d.textRight() {
 				return false
 			}
 			switch gesture {
@@ -137,9 +149,10 @@ func subtract(st *editor.State, p ui.Point) {
 }
 
 type columnDrag struct {
-	line int
-	x    float32
-	to   ui.Point
+	halfCell float32
+	line     int
+	x        float32
+	to       ui.Point
 }
 
 func (d *doc) textRight() float32 {
@@ -153,6 +166,9 @@ func (d *doc) textRight() float32 {
 func (d *doc) startColumns(p ui.Point) {
 	st := d.st
 	drag := &columnDrag{line: lineAt(st, float64(p.Y)), x: p.X + st.ScrollX(), to: p}
+	// OffsetAt allows half a digit past the line end. Keep that tolerance offscreen.
+	font := style.Of(style.Font(cmp.Or(st.Font.Family, "monospace")), style.FontSize(st.Font.Size))
+	drag.halfCell = ui.ShapeText("0", font, 0).Width / 2
 	d.columns = drag
 	drag.selectColumns(st)
 	el := d.editorEl
@@ -196,8 +212,8 @@ func (drag *columnDrag) selectColumns(st *editor.State) {
 			continue
 		}
 		end := text.LineEnd(line)
-		a, aok := columnOffset(st, text, start, end, r, x0)
-		b, bok := columnOffset(st, text, start, end, r, x1)
+		a, aok := drag.columnOffset(st, text, start, end, r, x0)
+		b, bok := drag.columnOffset(st, text, start, end, r, x1)
 		if line == drag.line || aok || bok {
 			sels = append(sels, editor.Selection{Anchor: a, Head: b})
 		}
@@ -213,7 +229,7 @@ func (drag *columnDrag) selectColumns(st *editor.State) {
 // columnOffset returns the nearest caret and whether the column reaches
 // this line. OffsetAt only hits visible text, so use the caret rectangles
 // when the drag has scrolled either endpoint off screen.
-func columnOffset(st *editor.State, text editor.Snapshot, start, end int, first ui.Rect, x float32) (int, bool) {
+func (drag *columnDrag) columnOffset(st *editor.State, text editor.Snapshot, start, end int, first ui.Rect, x float32) (int, bool) {
 	if at, ok := st.OffsetAt(ui.Point{X: x, Y: first.Y + first.H/2}); ok {
 		return at, true
 	}
@@ -222,7 +238,7 @@ func columnOffset(st *editor.State, text editor.Snapshot, start, end int, first 
 	}
 	last, _ := st.Rect(end)
 	if first.Y == last.Y && x >= last.X {
-		return end, x == last.X
+		return end, x <= last.X+drag.halfCell
 	}
 	i := start + sort.Search(end-start, func(i int) bool {
 		off := start + i
