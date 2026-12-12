@@ -4,14 +4,14 @@ Lime wraps MyGo's editor input, completion, and command pipelines to match Subli
 
 ## Mouse Gestures & Navigation
 
-- **Sublime Text mousemap remapping**: MyGo's editor follows Zed's mouse modifier conventions, so `mouseGesture` remaps pointer presses to Sublime Text's per-platform mousemaps (`cmd/lime/input.go`). On macOS, `Cmd+click` adds a caret (rewritten to `Alt`), `Cmd+Shift+click` subtracts a selection, and middle-click or `Alt+click` / `Alt+Cmd+click` starts column selection; on Windows and Linux, `Ctrl+click` adds a caret, `Alt+click` subtracts a selection, and `Ctrl+Alt+Shift+click`, `Shift+right-click`, or (on Windows) middle-click starts column selection.
-- **Selection subtraction**: `subtract` implements Sublime Text's `Cmd+Shift+click` (macOS) and `Alt+click` (non-macOS) by dispatching a plain click to resolve the target offset, removing any existing selection containing that offset, and leaving a single caret at the click position when it was the only selection (`cmd/lime/input.go`).
+- **Sublime Text mouse gestures** use MyGo's `MultiCursorModifier` for `Cmd+click` on macOS and `Ctrl+click` elsewhere. Lime handles column selection in `State.OnInput` (`cmd/lime/input.go`). On macOS, drag with the middle button, `Alt`, or `Alt+Cmd`. On Windows and Linux, drag with `Ctrl+Alt+Shift` or `Shift+right-click`. Windows also supports middle-button drag.
+- **Selection subtraction** uses `OffsetAt` to locate a `Cmd+Shift+click` on macOS or an `Alt+click` elsewhere. Clicking past the text targets the end of the line. Removing the last selection leaves a caret at the click.
 - **Mouse side buttons**: `KeyBack` and `KeyForward` bind to `jump_back` and `jump_forward` (following Zed) rather than Sublime Text's tab switching (`cmd/lime/view.go`).
 
 ## Key Chords & Menu Interception
 
 - **Window-scope chord precedence**: `shortcuts` registers window-level bindings (tabs, groups, panels) and `Cmd+K` chords at the window scope before editor bindings so active chords take precedence over editor commands and suppress non-chord window shortcuts (`cmd/lime/view.go`).
-- **Canceling unrecognized chord keys**: The editor input wrapper (`app.input`) remaps mouse events and, while `a.chord` is active, cancels the chord and consumes `InputKeyDown` for any unrecognized second key so it does not type into the buffer (`cmd/lime/input.go`).
+- **Canceling unrecognized chord keys**: The editor input handler (`app.bindInput`), while `a.chord` is active, cancels the chord and consumes `InputKeyDown` for any unrecognized second key so it does not type into the buffer (`cmd/lime/input.go`).
 - **Standalone modifier presses in chords**: Modifier-only keydowns (such as pressing `Cmd` again for `Cmd+K Cmd+U`) arrive with `Key == KeyUnknown` and `PhysicalKey == KeyUnknown`, so they do not cancel an active chord (`cmd/lime/input.go`).
 - **Suppressing rerouted presses until key-up**: After an invalid second key cancels a chord, `a.chordKeyUp` records that key and `shortcuts` keeps suppressing regular window shortcuts until `c.KeyDown(a.chordKeyUp)` is false, because focus changes can rebuild and reroute the still-held press before key-up (`cmd/lime/view.go`).
 - **Disabling IME during chords**: `d.st.NoInputMethod` is set to `a.chord` while awaiting the second key so input methods (notably GTK's) do not intercept unmodified keys like `V` in `Cmd+K V` and commit text without sending a key event, which would leave the chord waiting (`cmd/lime/view.go`).

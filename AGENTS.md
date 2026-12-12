@@ -72,8 +72,8 @@ All code is `package main` in `cmd/lime`. Keep it one package.
   decoding in a goroutine; publish results with `win.Update`.
 - settings.json and session.json must keep loading files from older versions.
   Migrate in `settings.migrate` / `restoreSession`.
-- `input.go` calls MyGo's private editor input via `go:linkname` and a
-  reflected field offset. After a MyGo upgrade, run `TestSublimeInput` on macOS.
+- After a MyGo upgrade, run `TestSublimeInput` on macOS and check column
+  selection and drag scrolling against the public editor APIs.
 
 ## Verify
 

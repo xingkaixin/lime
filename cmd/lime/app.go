@@ -34,7 +34,7 @@ type doc struct {
 	watchPath    string
 	watchDir     string
 	st           *editor.State
-	columns      bool
+	columns      *columnDrag
 	peak         int
 	saved        editor.Snapshot
 	disk         stamp

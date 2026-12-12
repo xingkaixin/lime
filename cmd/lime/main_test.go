@@ -65,6 +65,43 @@ func TestSublimeInput(t *testing.T) {
 	}
 }
 
+func TestColumnDrag(t *testing.T) {
+	a := newApp("")
+	a.set.WordWrap = false
+	a.add("", "abcd\nx\nefgh\n"+strings.Repeat("0123456789\n", 80))
+	tt := ui.NewTester(a.view, 800, 500)
+	st := a.current().st
+	box := a.current().editorEl.Bounds()
+	point := func(off int) ui.Point {
+		r, _ := st.Rect(off)
+		return ui.Point{X: box.X + r.X, Y: box.Y + r.Y + r.H/2}
+	}
+	mods := ui.Ctrl | ui.Alt | ui.Shift
+	if mac {
+		mods = ui.Alt
+	}
+	tt.Press(point(2), mods)
+	tt.MoveTo(point(10))
+	want := []editor.Selection{{Anchor: 2, Head: 3}, {Anchor: 9, Head: 10}}
+	if got := st.Selections(); !slices.Equal(got, want) {
+		t.Fatalf("column drag across a short line: %v, want %v", got, want)
+	}
+	p := point(10)
+	p.Y = box.Y + box.H + 40
+	tt.MoveTo(p)
+	before := st.Cursor()
+	tt.Advance(200 * time.Millisecond)
+	tt.Release(p)
+	got := st.Selections()
+	if st.Cursor() <= before || got[0] != want[0] {
+		t.Fatalf("drag past the bottom from %d: %v", before, got)
+	}
+	tt.Advance(100 * time.Millisecond)
+	if !slices.Equal(st.Selections(), got) {
+		t.Fatal("column selection changed after release")
+	}
+}
+
 func TestDragPastSide(t *testing.T) {
 	a := newApp("")
 	a.set.WordWrap = false
