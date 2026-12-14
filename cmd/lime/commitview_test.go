@@ -136,20 +136,25 @@ func TestCommitViewBudgetedHighlight(t *testing.T) {
 	oldFT := splitText(src, "large.go")
 	newFT := splitText(newSrc, "large.go")
 
+	var hunks []editor.PatchHunk
+	for _, ln := range []int{500, 1000, 1500, 2000, 2500} {
+		hunks = append(hunks, editor.PatchHunk{
+			OldStart: ln + 1, OldLines: 1,
+			NewStart: ln + 1, NewLines: 1,
+			Lines: []string{"-" + oldFT.lines[ln], "+" + newFT.lines[ln]},
+		})
+	}
+
 	a := newApp("")
 	cv := &commitView{
-		commit: commit{hash: "abc1234", short: "abc1234", subject: "late hunk"},
+		commit: commit{hash: "abc1234", short: "abc1234", subject: "late hunks"},
 		loaded: true,
 		dirty:  true,
 		files: []*commitFile{{
 			change: change{status: 'M', path: "large.go"},
 			old:    oldFT,
 			new:    newFT,
-			hunks: []editor.PatchHunk{{
-				OldStart: 2501, OldLines: 1,
-				NewStart: 2501, NewLines: 1,
-				Lines: []string{"-" + oldFT.lines[2500], "+" + newFT.lines[2500]},
-			}},
+			hunks:  hunks,
 		}},
 	}
 	d := newDoc("", "")
@@ -160,20 +165,34 @@ func TestCommitViewBudgetedHighlight(t *testing.T) {
 	tt := ui.NewTester(a.view, 1000, 600)
 
 	f := cv.files[0]
-	if got := len(f.new.states); got > commitHighlightLines+1 {
-		t.Fatalf("initial frame advanced %d lines, want <= %d", got, commitHighlightLines+1)
+	// Budget is shared across both old/new and all hunks on screen in a single frame.
+	if got := len(f.old.states) + len(f.new.states); got > commitHighlightLines+2 {
+		t.Fatalf("initial frame advanced %d lines across old+new, want <= %d", got, commitHighlightLines+2)
 	}
-	if !f.new.pending {
+	if !f.new.pending && !f.old.pending {
 		t.Fatal("expected deferred highlighting to be scheduled after initial frame")
 	}
-	for range 16 {
+
+	// Unmounting the commit view clears pending state so another window can resume.
+	other := a.add("other.go", "package other\n")
+	a.show(other)
+	tt.Frame()
+	if f.old.pending || f.new.pending {
+		t.Fatalf("pending not cleared on unmount: old=%v new=%v", f.old.pending, f.new.pending)
+	}
+
+	// Remount and verify highlighting completes across subsequent frames.
+	a.show(d)
+	tt.Frame()
+	for range 24 {
 		tt.Frame()
-		if !f.new.pending && len(f.new.states) > 2500 {
+		if !f.old.pending && !f.new.pending && len(f.old.states) > 2500 && len(f.new.states) > 2500 {
 			break
 		}
 	}
-	if len(f.new.states) <= 2500 {
-		t.Fatalf("deferred highlighting did not reach line 2500: states=%d pending=%v", len(f.new.states), f.new.pending)
+	if len(f.new.states) <= 2500 || len(f.old.states) <= 2500 {
+		t.Fatalf("deferred highlighting did not reach line 2500: old=%d new=%d pending=(%v,%v)",
+			len(f.old.states), len(f.new.states), f.old.pending, f.new.pending)
 	}
 	want := eagerTokenize(f.new.lines[:2501], editor.LanguageFor("large.go"))[2500]
 	if got := f.new.tokens[2500]; !slices.Equal(got, want) {
