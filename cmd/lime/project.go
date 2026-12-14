@@ -698,6 +698,248 @@ func dirExcluded(dir string, folderExcl []string) bool {
 	return false
 }
 
+type gitStatCandidate struct {
+	file string
+	name string
+}
+
+const (
+	gitStatSkip uint8 = iota
+	gitStatFile
+	gitStatPending
+)
+
+func gitJoinPrefix(f string) string {
+	clean := filepath.Clean(f)
+	if filepath.Separator != '/' {
+		return clean
+	}
+	if clean == "." {
+		return ""
+	}
+	if strings.HasSuffix(clean, "/") {
+		return clean
+	}
+	return clean + "/"
+}
+
+func joinGitRel(prefix, rel string) string {
+	if filepath.Separator != '/' {
+		return filepath.Join(prefix, filepath.FromSlash(rel))
+	}
+	return prefix + rel
+}
+
+func classifyGitEntry(file, name string, folderExcl, fileExcl []string) uint8 {
+	fi, err := os.Lstat(file)
+	if err != nil {
+		return gitStatSkip
+	}
+	if fi.IsDir() {
+		// Git lists a checked-out submodule or embedded repository as one entry.
+		if _, err := os.Stat(filepath.Join(file, ".git")); err == nil && !excluded(name, folderExcl) {
+			return gitStatPending
+		}
+		return gitStatSkip
+	}
+	if !excluded(name, fileExcl) && !excluded(name, binaryFiles) && regular(file, fi.Mode().Type()) {
+		return gitStatFile
+	}
+	return gitStatSkip
+}
+
+func walkGitFolder(f string, folderExcl, fileExcl, files, pending []string) ([]string, []string, bool) {
+	if runtime.GOOS == "js" {
+		return files, pending, false
+	}
+	var cachedOut, othersOut, diffOut string
+	var cachedErr, othersErr, diffErr error
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		cachedOut, cachedErr = runGit(f, "ls-files", "-z", "-v", "-s", "--", ".")
+	})
+	wg.Go(func() {
+		othersOut, othersErr = runGit(f, "ls-files", "-z", "--others", "--exclude-standard", "--", ".")
+	})
+	wg.Go(func() {
+		// Core.ignorestat=false ensures diff-files stats the work tree even when
+		// the user configured ignorestat; --ignore-submodules=all avoids recursing
+		// into submodule status since 160000 entries are handled explicitly below.
+		diffOut, diffErr = runGit(f, "-c", "core.ignorestat=false", "diff-files", "-z", "--name-only", "--relative", "--no-renames", "--ignore-submodules=all", "--", ".")
+	})
+	wg.Wait()
+	if cachedErr != nil || othersErr != nil || diffErr != nil {
+		return files, pending, false
+	}
+
+	var dirty map[string]struct{}
+	if diffOut != "" {
+		dirty = make(map[string]struct{})
+		for rel := range strings.SplitSeq(diffOut, "\x00") {
+			if rel != "" {
+				dirty[rel] = struct{}{}
+			}
+		}
+	}
+
+	var otherSet map[string]struct{}
+	if cachedOut != "" && othersOut != "" {
+		otherSet = make(map[string]struct{})
+		for raw := range strings.SplitSeq(othersOut, "\x00") {
+			if raw != "" {
+				otherSet[strings.TrimSuffix(raw, "/")] = struct{}{}
+			}
+		}
+	}
+
+	if est := strings.Count(cachedOut, "\x00") + strings.Count(othersOut, "\x00"); est > 0 {
+		files = slices.Grow(files, min(maxIndexed-len(files), est))
+	}
+
+	prefix := gitJoinPrefix(f)
+	var needStat []gitStatCandidate
+	var prevRel, lastDir string
+	var lastDirExcl bool
+
+	for rec := range strings.SplitSeq(cachedOut, "\x00") {
+		meta, rel, ok := strings.Cut(rec, "\t")
+		if !ok || rel == "" || len(meta) < 8 || meta[1] != ' ' {
+			continue
+		}
+		// Index entries are sorted by path, so multi-stage conflict entries are adjacent.
+		if rel == prevRel {
+			continue
+		}
+		prevRel = rel
+		if otherSet != nil {
+			delete(otherSet, rel)
+		}
+
+		var dir, name string
+		if i := strings.LastIndexByte(rel, '/'); i >= 0 {
+			dir, name = rel[:i], rel[i+1:]
+			if dir != lastDir {
+				lastDir = dir
+				lastDirExcl = dirExcluded(dir, folderExcl)
+			}
+			if lastDirExcl {
+				continue
+			}
+		} else {
+			name = rel
+		}
+
+		tag, mode := meta[0], meta[2:8]
+		_, isDirty := dirty[rel]
+		if tag == 'H' && (mode == "100644" || mode == "100755") && !isDirty {
+			if excluded(name, fileExcl) || excluded(name, binaryFiles) {
+				continue
+			}
+			files = append(files, joinGitRel(prefix, rel))
+			if len(files) >= maxIndexed {
+				return files, pending, true
+			}
+			continue
+		}
+		if tag == 'H' && !isDirty && mode == "120000" && (excluded(name, fileExcl) || excluded(name, binaryFiles)) {
+			continue
+		}
+		needStat = append(needStat, gitStatCandidate{file: joinGitRel(prefix, rel), name: name})
+	}
+
+	lastDir, lastDirExcl = "", false
+	for raw := range strings.SplitSeq(othersOut, "\x00") {
+		if raw == "" {
+			continue
+		}
+		isDirHint := strings.HasSuffix(raw, "/")
+		rel := raw
+		if isDirHint {
+			rel = raw[:len(raw)-1]
+			if rel == "" {
+				continue
+			}
+		}
+		if otherSet != nil {
+			if _, ok := otherSet[rel]; !ok {
+				continue
+			}
+		}
+
+		var dir, name string
+		if i := strings.LastIndexByte(rel, '/'); i >= 0 {
+			dir, name = rel[:i], rel[i+1:]
+			if dir != lastDir {
+				lastDir = dir
+				lastDirExcl = dirExcluded(dir, folderExcl)
+			}
+			if lastDirExcl {
+				continue
+			}
+		} else {
+			name = rel
+		}
+
+		if isDirHint {
+			if excluded(name, folderExcl) {
+				continue
+			}
+		} else if excluded(name, fileExcl) || excluded(name, binaryFiles) {
+			continue
+		}
+		needStat = append(needStat, gitStatCandidate{file: joinGitRel(prefix, rel), name: name})
+	}
+
+	if len(needStat) == 0 {
+		return files, pending, true
+	}
+	if len(needStat) < 64 {
+		for _, c := range needStat {
+			switch classifyGitEntry(c.file, c.name, folderExcl, fileExcl) {
+			case gitStatPending:
+				pending = append(pending, c.file)
+			case gitStatFile:
+				files = append(files, c.file)
+				if len(files) >= maxIndexed {
+					return files, pending, true
+				}
+			}
+		}
+		return files, pending, true
+	}
+
+	kinds := make([]uint8, len(needStat))
+	workers := min(runtime.NumCPU(), 8, len(needStat))
+	chunk := (len(needStat) + workers - 1) / workers
+	var swg sync.WaitGroup
+	for w := range workers {
+		lo := w * chunk
+		hi := min(lo+chunk, len(needStat))
+		if lo >= hi {
+			break
+		}
+		swg.Go(func() {
+			for i := lo; i < hi; i++ {
+				c := needStat[i]
+				kinds[i] = classifyGitEntry(c.file, c.name, folderExcl, fileExcl)
+			}
+		})
+	}
+	swg.Wait()
+	for i, k := range kinds {
+		switch k {
+		case gitStatPending:
+			pending = append(pending, needStat[i].file)
+		case gitStatFile:
+			files = append(files, needStat[i].file)
+			if len(files) >= maxIndexed {
+				return files, pending, true
+			}
+		}
+	}
+	return files, pending, true
+}
+
 func walkFoldersWith(folders, folderExcl, fileExcl []string) []string {
 	var files []string
 	pending := slices.Clone(folders)
@@ -707,35 +949,8 @@ func walkFoldersWith(folders, folderExcl, fileExcl []string) []string {
 		if len(files) >= maxIndexed {
 			break
 		}
-		if candidates, err := runGit(f, "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--deduplicate", "--", "."); err == nil {
-			for rel := range strings.SplitSeq(candidates, "\x00") {
-				if rel == "" {
-					continue
-				}
-				rel = strings.TrimSuffix(rel, "/")
-				dir, name := path.Split(rel)
-				if dirExcluded(strings.TrimSuffix(dir, "/"), folderExcl) {
-					continue
-				}
-				file := filepath.Join(f, filepath.FromSlash(rel))
-				fi, err := os.Lstat(file)
-				if err != nil {
-					continue
-				}
-				if fi.IsDir() {
-					// Git lists a checked-out submodule or embedded repository as one entry.
-					if _, err := os.Stat(filepath.Join(file, ".git")); err == nil && !excluded(name, folderExcl) {
-						pending = append(pending, file)
-					}
-					continue
-				}
-				if !excluded(name, fileExcl) && !excluded(name, binaryFiles) && regular(file, fi.Mode().Type()) {
-					files = append(files, file)
-					if len(files) >= maxIndexed {
-						break
-					}
-				}
-			}
+		if nextFiles, nextPending, ok := walkGitFolder(f, folderExcl, fileExcl, files, pending); ok {
+			files, pending = nextFiles, nextPending
 			continue
 		}
 		ig := projNewIgnore(f)

@@ -2,8 +2,10 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -573,5 +575,255 @@ func TestIndexGitTrackedAndExcluded(t *testing.T) {
 	files := walkFolders([]string{dir})
 	if !slices.Contains(files, child) || !slices.Contains(files, filepath.Join(dir, "tracked", "keep.go")) || slices.Contains(files, filepath.Join(dir, "local.txt")) {
 		t.Fatal(files)
+	}
+}
+
+func TestWalkFoldersGitEdgeCases(t *testing.T) {
+	dir, git := newRepo(t)
+	writeFile := func(rel, body string) string {
+		t.Helper()
+		p := filepath.Join(dir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+
+	// Set up a submodule source repo.
+	subSrc, subGit := newRepo(t)
+	if err := os.WriteFile(filepath.Join(subSrc, "submod.go"), []byte("package sub\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	subGit("add", ".")
+	subGit("commit", "-q", "-m", "sub")
+
+	normal := writeFile("pkg/normal.go", "package pkg\n")
+	writeFile("pkg/deleted.go", "package pkg\n")
+	writeFile("pkg/replaced_dir.go", "package pkg\n")
+	writeFile("pkg/assume_gone.go", "package pkg\n")
+	writeFile("pkg/skip_gone.go", "package pkg\n")
+	writeFile("pkg/ignored.png", "png\n")
+	writeFile("vendor/skipped.go", "package vendor\n")
+	writeFile("conflict.go", "base\n")
+
+	if runtime.GOOS != "windows" {
+		if err := os.Symlink(normal, filepath.Join(dir, "tracked_link_file.go")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Join(dir, "pkg"), filepath.Join(dir, "tracked_link_dir")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Join(dir, "missing"), filepath.Join(dir, "tracked_link_broken.go")); err != nil {
+			t.Fatal(err)
+		}
+		writeFile("pkg/replaced_link_ok.go", "orig\n")
+		writeFile("pkg/replaced_link_broken.go", "orig\n")
+	}
+
+	git("add", ".")
+	git("commit", "-q", "-m", "base")
+	git("-c", "protocol.file.allow=always", "submodule", "add", "-q", subSrc, "sub.bak")
+	git("commit", "-q", "-m", "add submodule")
+
+	// Create a merge conflict on conflict.go so stages 1/2/3 all exist in the index.
+	git("checkout", "-q", "-b", "other")
+	writeFile("conflict.go", "other\n")
+	git("commit", "-q", "-am", "other")
+	git("checkout", "-q", "-")
+	writeFile("conflict.go", "main\n")
+	git("commit", "-q", "-am", "main")
+	_, _ = runGit(dir, "merge", "other")
+
+	// Mutate worktree after commit without staging.
+	if err := os.Remove(filepath.Join(dir, "pkg", "deleted.go")); err != nil {
+		t.Fatal(err)
+	}
+	replacedDir := filepath.Join(dir, "pkg", "replaced_dir.go")
+	if err := os.Remove(replacedDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(replacedDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	insideReplacedDir := writeFile("pkg/replaced_dir.go/child.go", "package child\n")
+
+	git("update-index", "--assume-unchanged", "pkg/assume_gone.go")
+	git("update-index", "--skip-worktree", "pkg/skip_gone.go")
+	if err := os.Remove(filepath.Join(dir, "pkg", "assume_gone.go")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(dir, "pkg", "skip_gone.go")); err != nil {
+		t.Fatal(err)
+	}
+
+	if runtime.GOOS != "windows" {
+		pOk := filepath.Join(dir, "pkg", "replaced_link_ok.go")
+		_ = os.Remove(pOk)
+		if err := os.Symlink(normal, pOk); err != nil {
+			t.Fatal(err)
+		}
+		pBroken := filepath.Join(dir, "pkg", "replaced_link_broken.go")
+		_ = os.Remove(pBroken)
+		if err := os.Symlink(filepath.Join(dir, "missing"), pBroken); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(normal, filepath.Join(dir, "untracked_link_file.go")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Join(dir, "pkg"), filepath.Join(dir, "untracked_link_dir")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Join(dir, "missing"), filepath.Join(dir, "untracked_link_broken.go")); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	untracked := writeFile("untracked.go", "package main\n")
+	writeFile("untracked.bak", "bak\n")
+	var batchUntracked []string
+	for i := range 80 {
+		batchUntracked = append(batchUntracked, writeFile(fmt.Sprintf("many/u%02d.go", i), "package many\n"))
+	}
+
+	// Untracked nested git repo matching fileExcl (*.bak) must still be walked,
+	// while one matching folderExcl (vendor) must be skipped.
+	nestedOk := filepath.Join(dir, "nested.bak")
+	if err := os.Mkdir(nestedOk, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runGit(nestedOk, "init", "-q"); err != nil {
+		t.Fatal(err)
+	}
+	nestedOkFile := filepath.Join(nestedOk, "inside.go")
+	if err := os.WriteFile(nestedOkFile, []byte("package nested\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	folderExcl := []string{".git", "vendor"}
+	fileExcl := []string{"*.bak"}
+	files := walkFoldersWith([]string{dir}, folderExcl, fileExcl)
+
+	// Verify no duplicates (e.g. merge conflict stages 1/2/3).
+	seen := make(map[string]int, len(files))
+	for _, f := range files {
+		seen[f]++
+		if seen[f] > 1 {
+			t.Fatalf("duplicate indexed file %q", f)
+		}
+	}
+
+	mustHave := append([]string{
+		normal,
+		insideReplacedDir,
+		filepath.Join(dir, "conflict.go"),
+		untracked,
+		filepath.Join(dir, "sub.bak", "submod.go"),
+		nestedOkFile,
+	}, batchUntracked...)
+	mustSkip := []string{
+		filepath.Join(dir, "pkg", "deleted.go"),
+		replacedDir,
+		filepath.Join(dir, "pkg", "assume_gone.go"),
+		filepath.Join(dir, "pkg", "skip_gone.go"),
+		filepath.Join(dir, "pkg", "ignored.png"),
+		filepath.Join(dir, "vendor", "skipped.go"),
+		filepath.Join(dir, "untracked.bak"),
+	}
+	if runtime.GOOS != "windows" {
+		mustHave = append(mustHave,
+			filepath.Join(dir, "tracked_link_file.go"),
+			filepath.Join(dir, "pkg", "replaced_link_ok.go"),
+			filepath.Join(dir, "untracked_link_file.go"),
+		)
+		mustSkip = append(mustSkip,
+			filepath.Join(dir, "tracked_link_dir"),
+			filepath.Join(dir, "tracked_link_broken.go"),
+			filepath.Join(dir, "pkg", "replaced_link_broken.go"),
+			filepath.Join(dir, "untracked_link_dir"),
+			filepath.Join(dir, "untracked_link_broken.go"),
+		)
+	}
+	for _, want := range mustHave {
+		if !slices.Contains(files, want) {
+			t.Errorf("missing expected file %q in %v", want, files)
+		}
+	}
+	for _, bad := range mustSkip {
+		if slices.Contains(files, bad) {
+			t.Errorf("unexpected excluded/invalid file %q in %v", bad, files)
+		}
+	}
+
+	// Opening a subdirectory of the repo directly must also respect deletions and exclusions.
+	subFiles := walkFoldersWith([]string{filepath.Join(dir, "pkg")}, folderExcl, fileExcl)
+	if !slices.Contains(subFiles, normal) || !slices.Contains(subFiles, insideReplacedDir) {
+		t.Fatalf("subdir walk missing expected files: %v", subFiles)
+	}
+	for _, bad := range []string{
+		filepath.Join(dir, "pkg", "deleted.go"),
+		replacedDir,
+		filepath.Join(dir, "pkg", "assume_gone.go"),
+		filepath.Join(dir, "pkg", "skip_gone.go"),
+		filepath.Join(dir, "pkg", "ignored.png"),
+	} {
+		if slices.Contains(subFiles, bad) {
+			t.Errorf("subdir walk included invalid file %q in %v", bad, subFiles)
+		}
+	}
+}
+
+func makeBenchGitRepo(b *testing.B, nFiles int) string {
+	b.Helper()
+	dir := b.TempDir()
+	if _, err := runGit(dir, "init", "-q"); err != nil {
+		b.Fatal(err)
+	}
+	const perDir = 50
+	nDirs := (nFiles + perDir - 1) / perDir
+	created := 0
+	for d := range nDirs {
+		sub := filepath.Join(dir, fmt.Sprintf("pkg%03d", d))
+		if err := os.MkdirAll(sub, 0o755); err != nil {
+			b.Fatal(err)
+		}
+		for f := range perDir {
+			if created >= nFiles {
+				break
+			}
+			p := filepath.Join(sub, fmt.Sprintf("file%03d.go", f))
+			if err := os.WriteFile(p, []byte("package p\n"), 0o644); err != nil {
+				b.Fatal(err)
+			}
+			created++
+		}
+	}
+	if _, err := runGit(dir, "-c", "user.name=t", "-c", "user.email=t@t", "add", "."); err != nil {
+		b.Fatal(err)
+	}
+	if _, err := runGit(dir, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "init"); err != nil {
+		b.Fatal(err)
+	}
+	return dir
+}
+
+func BenchmarkWalkFoldersGit(b *testing.B) {
+	for _, n := range []int{20, 5000, 20000} {
+		b.Run(fmt.Sprintf("files_%d", n), func(b *testing.B) {
+			dir := makeBenchGitRepo(b, n)
+			// Warm OS dentry/page cache.
+			if got := walkFolders([]string{dir}); len(got) != n {
+				b.Fatalf("got %d files, want %d", len(got), n)
+			}
+			b.ResetTimer()
+			for b.Loop() {
+				got := walkFolders([]string{dir})
+				if len(got) != n {
+					b.Fatalf("got %d files, want %d", len(got), n)
+				}
+			}
+		})
 	}
 }
