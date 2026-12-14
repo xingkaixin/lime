@@ -698,9 +698,13 @@ func dirExcluded(dir string, folderExcl []string) bool {
 	return false
 }
 
-type gitStatCandidate struct {
+const gitStatBatch = 256
+
+type gitBatchEntry struct {
 	file string
 	name string
+	fast bool
+	kind uint8
 }
 
 const (
@@ -748,9 +752,46 @@ func classifyGitEntry(file, name string, folderExcl, fileExcl []string) uint8 {
 	return gitStatSkip
 }
 
-func walkGitFolder(f string, folderExcl, fileExcl, files, pending []string) ([]string, []string, bool) {
+func flushGitBatch(batch []gitBatchEntry, needStat int, folderExcl, fileExcl, files, pending []string, limit int) ([]string, []string, bool) {
+	if needStat < 32 {
+		for i := range batch {
+			if !batch[i].fast {
+				batch[i].kind = classifyGitEntry(batch[i].file, batch[i].name, folderExcl, fileExcl)
+			}
+		}
+	} else {
+		workers := min(runtime.NumCPU(), 8, needStat)
+		var wg sync.WaitGroup
+		for w := range workers {
+			wg.Go(func() {
+				for i := w; i < len(batch); i += workers {
+					if !batch[i].fast {
+						batch[i].kind = classifyGitEntry(batch[i].file, batch[i].name, folderExcl, fileExcl)
+					}
+				}
+			})
+		}
+		wg.Wait()
+	}
+	for i := range batch {
+		if batch[i].fast || batch[i].kind == gitStatFile {
+			files = append(files, batch[i].file)
+			if len(files) >= limit {
+				return files, pending, true
+			}
+		} else if batch[i].kind == gitStatPending {
+			pending = append(pending, batch[i].file)
+		}
+	}
+	return files, pending, false
+}
+
+func walkGitFolder(f string, folderExcl, fileExcl, files, pending []string, limit int) ([]string, []string, bool) {
 	if runtime.GOOS == "js" {
 		return files, pending, false
+	}
+	if len(files) >= limit {
+		return files, pending, true
 	}
 	var cachedOut, othersOut, diffOut string
 	var cachedErr, othersErr, diffErr error
@@ -782,72 +823,31 @@ func walkGitFolder(f string, folderExcl, fileExcl, files, pending []string) ([]s
 		}
 	}
 
-	var otherSet map[string]struct{}
-	if cachedOut != "" && othersOut != "" {
-		otherSet = make(map[string]struct{})
-		for raw := range strings.SplitSeq(othersOut, "\x00") {
-			if raw != "" {
-				otherSet[strings.TrimSuffix(raw, "/")] = struct{}{}
-			}
-		}
-	}
-
 	if est := strings.Count(cachedOut, "\x00") + strings.Count(othersOut, "\x00"); est > 0 {
-		files = slices.Grow(files, min(maxIndexed-len(files), est))
+		files = slices.Grow(files, min(limit-len(files), est))
 	}
 
 	prefix := gitJoinPrefix(f)
-	var needStat []gitStatCandidate
-	var prevRel, lastDir string
-	var lastDirExcl bool
-
-	for rec := range strings.SplitSeq(cachedOut, "\x00") {
-		meta, rel, ok := strings.Cut(rec, "\t")
-		if !ok || rel == "" || len(meta) < 8 || meta[1] != ' ' {
-			continue
+	var batch []gitBatchEntry
+	needStat := 0
+	flush := func() bool {
+		if len(batch) == 0 {
+			return false
 		}
-		// Index entries are sorted by path, so multi-stage conflict entries are adjacent.
-		if rel == prevRel {
-			continue
-		}
-		prevRel = rel
-		if otherSet != nil {
-			delete(otherSet, rel)
-		}
-
-		var dir, name string
-		if i := strings.LastIndexByte(rel, '/'); i >= 0 {
-			dir, name = rel[:i], rel[i+1:]
-			if dir != lastDir {
-				lastDir = dir
-				lastDirExcl = dirExcluded(dir, folderExcl)
-			}
-			if lastDirExcl {
-				continue
-			}
-		} else {
-			name = rel
-		}
-
-		tag, mode := meta[0], meta[2:8]
-		_, isDirty := dirty[rel]
-		if tag == 'H' && (mode == "100644" || mode == "100755") && !isDirty {
-			if excluded(name, fileExcl) || excluded(name, binaryFiles) {
-				continue
-			}
-			files = append(files, joinGitRel(prefix, rel))
-			if len(files) >= maxIndexed {
-				return files, pending, true
-			}
-			continue
-		}
-		if tag == 'H' && !isDirty && mode == "120000" && (excluded(name, fileExcl) || excluded(name, binaryFiles)) {
-			continue
-		}
-		needStat = append(needStat, gitStatCandidate{file: joinGitRel(prefix, rel), name: name})
+		var full bool
+		files, pending, full = flushGitBatch(batch, needStat, folderExcl, fileExcl, files, pending, limit)
+		batch = batch[:0]
+		needStat = 0
+		return full
 	}
 
-	lastDir, lastDirExcl = "", false
+	// Process untracked entries first to match git ls-files --cached --others order.
+	var seenOthers map[string]struct{}
+	if cachedOut != "" && othersOut != "" {
+		seenOthers = make(map[string]struct{})
+	}
+	var lastDir string
+	var lastDirExcl bool
 	for raw := range strings.SplitSeq(othersOut, "\x00") {
 		if raw == "" {
 			continue
@@ -860,10 +860,8 @@ func walkGitFolder(f string, folderExcl, fileExcl, files, pending []string) ([]s
 				continue
 			}
 		}
-		if otherSet != nil {
-			if _, ok := otherSet[rel]; !ok {
-				continue
-			}
+		if seenOthers != nil {
+			seenOthers[rel] = struct{}{}
 		}
 
 		var dir, name string
@@ -887,56 +885,78 @@ func walkGitFolder(f string, folderExcl, fileExcl, files, pending []string) ([]s
 		} else if excluded(name, fileExcl) || excluded(name, binaryFiles) {
 			continue
 		}
-		needStat = append(needStat, gitStatCandidate{file: joinGitRel(prefix, rel), name: name})
+		batch = append(batch, gitBatchEntry{file: joinGitRel(prefix, rel), name: name})
+		needStat++
+		if len(batch) >= gitStatBatch && flush() {
+			return files, pending, true
+		}
 	}
-
-	if len(needStat) == 0 {
+	if flush() {
 		return files, pending, true
 	}
-	if len(needStat) < 64 {
-		for _, c := range needStat {
-			switch classifyGitEntry(c.file, c.name, folderExcl, fileExcl) {
-			case gitStatPending:
-				pending = append(pending, c.file)
-			case gitStatFile:
-				files = append(files, c.file)
-				if len(files) >= maxIndexed {
+
+	var prevRel string
+	lastDir, lastDirExcl = "", false
+	for rec := range strings.SplitSeq(cachedOut, "\x00") {
+		meta, rel, ok := strings.Cut(rec, "\t")
+		if !ok || rel == "" || len(meta) < 8 || meta[1] != ' ' {
+			continue
+		}
+		// Index entries are sorted by path, so multi-stage conflict entries are adjacent.
+		if rel == prevRel {
+			continue
+		}
+		prevRel = rel
+		if seenOthers != nil {
+			if _, dup := seenOthers[rel]; dup {
+				continue
+			}
+		}
+
+		var dir, name string
+		if i := strings.LastIndexByte(rel, '/'); i >= 0 {
+			dir, name = rel[:i], rel[i+1:]
+			if dir != lastDir {
+				lastDir = dir
+				lastDirExcl = dirExcluded(dir, folderExcl)
+			}
+			if lastDirExcl {
+				continue
+			}
+		} else {
+			name = rel
+		}
+
+		tag, mode := meta[0], meta[2:8]
+		_, isDirty := dirty[rel]
+		if tag == 'H' && (mode == "100644" || mode == "100755") && !isDirty {
+			if excluded(name, fileExcl) || excluded(name, binaryFiles) {
+				continue
+			}
+			file := joinGitRel(prefix, rel)
+			if len(batch) == 0 {
+				files = append(files, file)
+				if len(files) >= limit {
 					return files, pending, true
 				}
+				continue
 			}
-		}
-		return files, pending, true
-	}
-
-	kinds := make([]uint8, len(needStat))
-	workers := min(runtime.NumCPU(), 8, len(needStat))
-	chunk := (len(needStat) + workers - 1) / workers
-	var swg sync.WaitGroup
-	for w := range workers {
-		lo := w * chunk
-		hi := min(lo+chunk, len(needStat))
-		if lo >= hi {
-			break
-		}
-		swg.Go(func() {
-			for i := lo; i < hi; i++ {
-				c := needStat[i]
-				kinds[i] = classifyGitEntry(c.file, c.name, folderExcl, fileExcl)
-			}
-		})
-	}
-	swg.Wait()
-	for i, k := range kinds {
-		switch k {
-		case gitStatPending:
-			pending = append(pending, needStat[i].file)
-		case gitStatFile:
-			files = append(files, needStat[i].file)
-			if len(files) >= maxIndexed {
+			batch = append(batch, gitBatchEntry{file: file, fast: true})
+			if len(batch) >= gitStatBatch && flush() {
 				return files, pending, true
 			}
+			continue
+		}
+		if tag == 'H' && !isDirty && mode == "120000" && (excluded(name, fileExcl) || excluded(name, binaryFiles)) {
+			continue
+		}
+		batch = append(batch, gitBatchEntry{file: joinGitRel(prefix, rel), name: name})
+		needStat++
+		if len(batch) >= gitStatBatch && flush() {
+			return files, pending, true
 		}
 	}
+	flush()
 	return files, pending, true
 }
 
@@ -949,7 +969,7 @@ func walkFoldersWith(folders, folderExcl, fileExcl []string) []string {
 		if len(files) >= maxIndexed {
 			break
 		}
-		if nextFiles, nextPending, ok := walkGitFolder(f, folderExcl, fileExcl, files, pending); ok {
+		if nextFiles, nextPending, ok := walkGitFolder(f, folderExcl, fileExcl, files, pending, maxIndexed); ok {
 			files, pending = nextFiles, nextPending
 			continue
 		}

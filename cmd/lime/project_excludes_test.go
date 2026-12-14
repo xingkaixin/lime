@@ -775,6 +775,65 @@ func TestWalkFoldersGitEdgeCases(t *testing.T) {
 	}
 }
 
+func TestWalkFoldersGitOrderAndCap(t *testing.T) {
+	dir, git := newRepo(t)
+	writeFile := func(rel, body string) string {
+		t.Helper()
+		p := filepath.Join(dir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+
+	aClean := writeFile("a_clean.go", "package a\n")
+	bMod := writeFile("b_mod.go", "package b\n")
+	cClean := writeFile("c_clean.go", "package c\n")
+	dMod := writeFile("d_mod.go", "package d\n")
+	eClean := writeFile("e_clean.go", "package e\n")
+	git("add", ".")
+	git("commit", "-q", "-m", "base")
+
+	// Modify b_mod and d_mod so they require stat, and add untracked files.
+	writeFile("b_mod.go", "package b // modified\n")
+	writeFile("d_mod.go", "package d // modified\n")
+	u1 := writeFile("z_untracked1.go", "package z1\n")
+	u2 := writeFile("z_untracked2.go", "package z2\n")
+
+	wantAll := []string{u1, u2, aClean, bMod, cClean, dMod, eClean}
+	gotAll, _, ok := walkGitFolder(dir, []string{".git"}, nil, nil, nil, 100)
+	if !ok {
+		t.Fatal("walkGitFolder returned ok=false")
+	}
+	if !slices.Equal(gotAll, wantAll) {
+		t.Fatalf("order mismatch:\n got %v\nwant %v", gotAll, wantAll)
+	}
+
+	// Cap inside tracked section must keep untracked + modified files in exact order.
+	gotCap, _, ok := walkGitFolder(dir, []string{".git"}, nil, nil, nil, 5)
+	if !ok {
+		t.Fatal("walkGitFolder(cap=5) returned ok=false")
+	}
+	if !slices.Equal(gotCap, wantAll[:5]) {
+		t.Fatalf("cap=5 mismatch:\n got %v\nwant %v", gotCap, wantAll[:5])
+	}
+
+	// Many untracked files exceeding gitStatBatch stop at limit without dropping early entries.
+	for i := range gitStatBatch + 60 {
+		writeFile(fmt.Sprintf("untracked/f%04d.go", i), "package u\n")
+	}
+	gotUntrackedCap, _, ok := walkGitFolder(dir, []string{".git"}, nil, nil, nil, 40)
+	if !ok {
+		t.Fatal("walkGitFolder(cap=40) returned ok=false")
+	}
+	if len(gotUntrackedCap) != 40 {
+		t.Fatalf("got %d files, want 40", len(gotUntrackedCap))
+	}
+}
+
 func makeBenchGitRepo(b *testing.B, nFiles int) string {
 	b.Helper()
 	dir := b.TempDir()
