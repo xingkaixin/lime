@@ -1,6 +1,8 @@
 package main
 
 import (
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -158,5 +160,236 @@ func TestLexCacheInvalidationAndReuse(t *testing.T) {
 	b.SetLanguage(editor.LanguageNamed("HTML"))
 	if !inCommentAt(b, editor.Pos{Line: 1, Col: 5}, &cache) {
 		t.Fatal("expected HTML comment after language switch")
+	}
+}
+
+func assertWordListParity(t *testing.T, got, want *wordList, label string) {
+	t.Helper()
+	dead := 0
+	live := 0
+	for i, word := range got.words {
+		c := got.counts[i]
+		if c < 0 {
+			t.Fatalf("%s: negative count %d for %q", label, c, word)
+		}
+		if c == 0 {
+			dead++
+			if got.has(word, "") {
+				t.Fatalf("%s: dead word %q still reported by has()", label, word)
+			}
+			if _, ok := want.index[word]; ok {
+				t.Fatalf("%s: word %q has count 0, want %d", label, word, want.counts[want.index[word]])
+			}
+			continue
+		}
+		live++
+		wi, ok := want.index[word]
+		if !ok {
+			t.Fatalf("%s: unexpected live word %q (count %d)", label, word, c)
+		}
+		if want.counts[wi] != c {
+			t.Fatalf("%s: count(%q) = %d, want %d", label, word, c, want.counts[wi])
+		}
+		if got.has(word, word) != want.has(word, word) {
+			t.Fatalf("%s: has(%q, exclude) = %v, want %v", label, word, got.has(word, word), want.has(word, word))
+		}
+	}
+	if got.dead != dead {
+		t.Fatalf("%s: dead = %d, want %d", label, got.dead, dead)
+	}
+	if live != len(want.words) {
+		t.Fatalf("%s: live words = %d, want %d", label, live, len(want.words))
+	}
+}
+
+func TestIncrementalWordListParity(t *testing.T) {
+	a := newApp("")
+	d := a.add("main.go", "alpha foobar beta\n")
+	d.st.Buffer.SetLanguage(editor.LanguageNamed("Go"))
+	b := d.st.Buffer
+
+	w := a.wordList(d)
+	check := func(label string, samePtr bool) {
+		t.Helper()
+		next := a.wordList(d)
+		if samePtr && next != w {
+			t.Fatalf("%s: expected incremental in-place update", label)
+		}
+		w = next
+		want := scanWords(b.Snapshot(), wordChars(b))
+		assertWordListParity(t, w, want, label)
+	}
+
+	// Split and merge a word.
+	b.Edit(editor.Edit{Start: 9, End: 9, Text: " "})
+	check("split foobar", true)
+	if w.has("foobar", "") || !w.has("foo", "") || !w.has("bar", "") {
+		t.Fatalf("after split: foobar=%v foo=%v bar=%v", w.has("foobar", ""), w.has("foo", ""), w.has("bar", ""))
+	}
+	b.Edit(editor.Edit{Start: 9, End: 10, Text: ""})
+	check("merge foobar", true)
+
+	// Delete the last occurrence of a word and revive it.
+	b.Edit(editor.Edit{Start: 13, End: 17, Text: ""})
+	check("delete beta", true)
+	if w.has("beta", "") {
+		t.Fatal("deleted word beta should not be present")
+	}
+	b.Edit(editor.Edit{Start: 13, End: 13, Text: "beta"})
+	check("revive beta", true)
+
+	// Single-char words and digit-prefixed tokens.
+	b.Edit(editor.Edit{Start: b.Len(), End: b.Len(), Text: "a 123\n"})
+	check("append single-char and digits", true)
+	posA := strings.LastIndex(b.String(), "a 123")
+	b.Edit(editor.Edit{Start: posA + 1, End: posA + 1, Text: "b"})
+	check("grow single-char to ab", true)
+	b.Edit(editor.Edit{Start: posA + 1, End: posA + 2, Text: ""})
+	check("shrink ab to single-char", true)
+	b.Edit(editor.Edit{Start: 0, End: 0, Text: "1"})
+	check("prefix digit to alpha", true)
+	b.Edit(editor.Edit{Start: 0, End: 1, Text: ""})
+	check("remove digit prefix from alpha", true)
+
+	// Multi-cursor edit across distant spans.
+	b.Edit(
+		editor.Edit{Start: 5, End: 5, Text: "X"},
+		editor.Edit{Start: 17, End: 17, Text: "Y"},
+	)
+	check("multi-cursor distant edits", true)
+
+	// Identical text with bumped version.
+	b.Set(b.String())
+	check("no-op content replace", true)
+
+	// Large edit falls back to full scan, and empty buffer resets cleanly.
+	b.Edit(editor.Edit{Start: 0, End: 0, Text: strings.Repeat("word ", 1200)})
+	check("large paste fallback", false)
+	b.Set("")
+	check("clear buffer", false)
+
+	// Dead-entry compaction when >50% of >256 tracked words become dead.
+	var sb strings.Builder
+	for i := range 300 {
+		fmt.Fprintf(&sb, "tok%03d ", i)
+	}
+	b.Set(sb.String())
+	w = a.wordList(d)
+	initial := w
+	compacted := false
+	for i := range 160 {
+		prefix := fmt.Sprintf("tok%03d ", i)
+		b.Edit(editor.Edit{Start: 0, End: len(prefix), Text: ""})
+		next := a.wordList(d)
+		if next != initial {
+			compacted = true
+			if next.dead != 0 {
+				t.Fatalf("compacted wordList still has dead=%d", next.dead)
+			}
+			initial = next
+		}
+		w = next
+		assertWordListParity(t, w, scanWords(b.Snapshot(), wordChars(b)), fmt.Sprintf("delete tok%03d", i))
+	}
+	if !compacted {
+		t.Fatal("expected dead-entry threshold to trigger full rescan compaction")
+	}
+}
+
+func TestIncrementalWordListUnicodeAndWordChars(t *testing.T) {
+	a := newApp("")
+	// Include a >64-byte multi-byte word so expandWordLeft/Right crosses block boundaries.
+	longUTF8 := strings.Repeat("é", 40)
+	d := a.add("style.css", "café Áb 中 "+longUTF8+" font-size: 12px;\n")
+	d.st.Buffer.SetLanguage(editor.LanguageNamed("CSS"))
+	b := d.st.Buffer
+
+	w := a.wordList(d)
+	check := func(label string, samePtr bool) {
+		t.Helper()
+		next := a.wordList(d)
+		if samePtr && next != w {
+			t.Fatalf("%s: expected incremental update", label)
+		}
+		w = next
+		assertWordListParity(t, w, scanWords(b.Snapshot(), wordChars(b)), label)
+	}
+
+	// Shared UTF-8 prefix byte: é (c3 a9) -> è (c3 a8).
+	i := strings.Index(b.String(), "é")
+	b.Edit(editor.Edit{Start: i, End: i + len("é"), Text: "è"})
+	check("utf8 shared prefix byte", true)
+
+	// Shared UTF-8 suffix byte: Á (c3 81) -> ā (c4 81).
+	i = strings.Index(b.String(), "Á")
+	b.Edit(editor.Edit{Start: i, End: i + len("Á"), Text: "ā"})
+	check("utf8 shared suffix byte", true)
+
+	// Single CJK rune -> 2-rune word -> single rune.
+	i = strings.Index(b.String(), "中") + len("中")
+	b.Edit(editor.Edit{Start: i, End: i, Text: "文"})
+	check("cjk grow to 2 runes", true)
+	b.Edit(editor.Edit{Start: i, End: i + len("文"), Text: ""})
+	check("cjk shrink to 1 rune", true)
+
+	// Edit mid-word inside >64-byte UTF-8 word.
+	i = strings.Index(b.String(), longUTF8) + len("é")*20
+	b.Edit(editor.Edit{Start: i, End: i, Text: "x"})
+	check("long utf8 word edit", true)
+
+	// CSS custom WordChars ('-'): edit hyphenated word, then switch language to Go.
+	i = strings.Index(b.String(), "size")
+	b.Edit(editor.Edit{Start: i, End: i + len("size"), Text: "weight"})
+	check("css hyphenated word edit", true)
+	if w.has("font-size", "") || !w.has("font-weight", "") {
+		t.Fatalf("css word update failed: font-size=%v font-weight=%v", w.has("font-size", ""), w.has("font-weight", ""))
+	}
+
+	b.SetLanguage(editor.LanguageNamed("Go"))
+	check("language switch rescans", false)
+	if w.has("font-weight", "") || !w.has("font", "") || !w.has("weight", "") {
+		t.Fatalf("after switching to Go: font-weight=%v font=%v weight=%v", w.has("font-weight", ""), w.has("font", ""), w.has("weight", ""))
+	}
+}
+
+func TestIncrementalOtherWordsInvalidation(t *testing.T) {
+	a := newApp("")
+	d1 := a.add("one.go", "alpha beta\n")
+	d1.st.Buffer.SetLanguage(editor.LanguageNamed("Go"))
+	d2 := a.add("two.go", "gamma\n")
+	d2.st.Buffer.SetLanguage(editor.LanguageNamed("Go"))
+
+	o1 := a.otherWords(d2)
+	if !o1.has["alpha"] || !o1.has["beta"] {
+		t.Fatalf("initial otherWords missing words: %v", o1.words)
+	}
+	w1 := d1.words
+
+	// Delete beta from d1 in place: otherWords must rebuild and drop beta.
+	d1.st.Buffer.Edit(editor.Edit{Start: 6, End: 10, Text: ""})
+	o2 := a.otherWords(d2)
+	if d1.words != w1 {
+		t.Fatal("expected d1.words to update in place")
+	}
+	if o2 == o1 {
+		t.Fatal("otherWords did not invalidate after in-place deletion")
+	}
+	if o2.has["beta"] || slices.Contains(o2.words, "beta") || !o2.has["alpha"] {
+		t.Fatalf("after deleting beta, otherWords = %v (has=%v)", o2.words, o2.has)
+	}
+
+	// Add delta in d1 in place: otherWords must rebuild and include delta.
+	d1.st.Buffer.Edit(editor.Edit{Start: 6, End: 6, Text: "delta"})
+	o3 := a.otherWords(d2)
+	if o3 == o2 || !o3.has["delta"] {
+		t.Fatalf("after adding delta, otherWords = %v (same=%v)", o3.words, o3 == o2)
+	}
+
+	// Duplicate an already-present word in d1: active set is unchanged, cache stays valid.
+	end := d1.st.Buffer.Len()
+	d1.st.Buffer.Edit(editor.Edit{Start: end, End: end, Text: "alpha\n"})
+	o4 := a.otherWords(d2)
+	if o4 != o3 {
+		t.Fatal("otherWords rebuilt even though active word set did not change")
 	}
 }

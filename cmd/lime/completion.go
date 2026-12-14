@@ -20,10 +20,14 @@ const syncScanLimit = 128 << 10
 
 type wordList struct {
 	version uint64
+	rev     uint64
 	chars   string
+	snap    editor.Snapshot
+	tbl     [256]bool
 	words   []string
 	index   map[string]int
 	counts  []int
+	dead    int
 }
 
 func (w *wordList) has(word, exclude string) bool {
@@ -61,6 +65,10 @@ func makeASCIIWordTable(chars string) (tbl [256]bool) {
 
 func (w *wordList) addWord(word string) {
 	if idx, ok := w.index[word]; ok {
+		if w.counts[idx] == 0 {
+			w.dead--
+			w.rev++
+		}
 		w.counts[idx]++
 		return
 	}
@@ -68,9 +76,22 @@ func (w *wordList) addWord(word string) {
 	w.index[cloned] = len(w.words)
 	w.words = append(w.words, cloned)
 	w.counts = append(w.counts, 1)
+	w.rev++
 }
 
-func scanWordsText(w *wordList, text, chars string, tbl *[256]bool) {
+func (w *wordList) removeWord(word string) {
+	idx, ok := w.index[word]
+	if !ok || w.counts[idx] <= 0 {
+		return
+	}
+	w.counts[idx]--
+	if w.counts[idx] == 0 {
+		w.dead++
+		w.rev++
+	}
+}
+
+func scanWordsText(w *wordList, text, chars string, tbl *[256]bool, add bool) {
 	n := len(text)
 	for i := 0; i < n; {
 		b := text[i]
@@ -98,7 +119,11 @@ func scanWordsText(w *wordList, text, chars string, tbl *[256]bool) {
 			// A word of one character completes nothing, and numbers, which
 			// typing would otherwise complete, take Enter from a new line.
 			if j > i+1 && (b < '0' || b > '9') {
-				w.addWord(text[i:j])
+				if add {
+					w.addWord(text[i:j])
+				} else {
+					w.removeWord(text[i:j])
+				}
 			}
 			i = j
 			continue
@@ -125,15 +150,24 @@ func scanWordsText(w *wordList, text, chars string, tbl *[256]bool) {
 			}
 		}
 		if j > i+rw && !unicode.IsDigit(r) {
-			w.addWord(text[i:j])
+			if add {
+				w.addWord(text[i:j])
+			} else {
+				w.removeWord(text[i:j])
+			}
 		}
 		i = j
 	}
 }
 
-func scanWordsRange(w *wordList, s editor.Snapshot, start, end int, chars string, tbl *[256]bool) {
+func scanWordsRange(w *wordList, s editor.Snapshot, start, end int, chars string, tbl *[256]bool, add bool) {
+	if start >= end {
+		return
+	}
 	var carry []byte
+	rem := end - start
 	s.Chunks(start, end, func(chunk string) bool {
+		rem -= len(chunk)
 		if len(carry) > 0 {
 			// Finish any word that started at the end of a previous chunk.
 			j := 0
@@ -156,11 +190,15 @@ func scanWordsRange(w *wordList, s editor.Snapshot, start, end int, chars string
 			if j == len(chunk) {
 				return true
 			}
-			scanWordsText(w, string(carry), chars, tbl)
+			scanWordsText(w, string(carry), chars, tbl, add)
 			carry = carry[:0]
 			chunk = chunk[j:]
 		}
 		if len(chunk) == 0 {
+			return true
+		}
+		if rem == 0 {
+			scanWordsText(w, chunk, chars, tbl, add)
 			return true
 		}
 		// If the chunk ends mid-word, hold the tail until the next chunk or EOF.
@@ -180,7 +218,7 @@ func scanWordsRange(w *wordList, s editor.Snapshot, start, end int, chars string
 			}
 		}
 		if cut > 0 {
-			scanWordsText(w, chunk[:cut], chars, tbl)
+			scanWordsText(w, chunk[:cut], chars, tbl, add)
 		}
 		if cut < len(chunk) {
 			carry = append(carry[:0], chunk[cut:]...)
@@ -188,7 +226,7 @@ func scanWordsRange(w *wordList, s editor.Snapshot, start, end int, chars string
 		return true
 	})
 	if len(carry) > 0 {
-		scanWordsText(w, string(carry), chars, tbl)
+		scanWordsText(w, string(carry), chars, tbl, add)
 	}
 }
 
@@ -197,9 +235,166 @@ func scanWords(s editor.Snapshot, chars string) *wordList {
 	if s.Len() > completeSizeLimit {
 		return w
 	}
-	tbl := makeASCIIWordTable(chars)
-	scanWordsRange(w, s, 0, s.Len(), chars, &tbl)
+	w.snap = s
+	w.tbl = makeASCIIWordTable(chars)
+	scanWordsRange(w, s, 0, s.Len(), chars, &w.tbl, true)
 	return w
+}
+
+func isUTF8Cont(b byte) bool {
+	return b&0xc0 == 0x80
+}
+
+func snapshotByteAt(s editor.Snapshot, off int) byte {
+	var b byte
+	s.Chunks(off, off+1, func(chunk string) bool {
+		if len(chunk) > 0 {
+			b = chunk[0]
+			return false
+		}
+		return true
+	})
+	return b
+}
+
+func snapshotCopy(dst []byte, s editor.Snapshot, start, end int) []byte {
+	n := 0
+	s.Chunks(start, end, func(chunk string) bool {
+		n += copy(dst[n:], chunk)
+		return n < len(dst)
+	})
+	return dst[:n]
+}
+
+func expandWordLeft(s editor.Snapshot, off int, chars string, tbl *[256]bool, maxBack int) (int, bool) {
+	pos := off
+	var buf [256]byte
+	step := 64
+	for pos > 0 {
+		if off-pos > maxBack {
+			return 0, false
+		}
+		start := max(0, pos-step)
+		step = len(buf)
+		data := snapshotCopy(buf[:], s, start, pos)
+		i := len(data)
+		for i > 0 {
+			c := data[i-1]
+			if c < utf8.RuneSelf {
+				if !tbl[c] {
+					return start + i, true
+				}
+				i--
+				continue
+			}
+			// Keep at least 4 bytes before decoding so a block boundary never splits a UTF-8 rune.
+			if i < 4 && start > 0 {
+				break
+			}
+			r, rw := utf8.DecodeLastRune(data[:i])
+			if !isWordRune(r, chars) {
+				return start + i, true
+			}
+			i -= rw
+		}
+		pos = start + i
+	}
+	if off-pos > maxBack {
+		return 0, false
+	}
+	return pos, true
+}
+
+func expandWordRight(s editor.Snapshot, off int, chars string, tbl *[256]bool, maxFwd int) (int, bool) {
+	n := s.Len()
+	pos := off
+	var buf [256]byte
+	step := 64
+	for pos < n {
+		if pos-off > maxFwd {
+			return 0, false
+		}
+		end := min(n, pos+step)
+		step = len(buf)
+		data := snapshotCopy(buf[:], s, pos, end)
+		i := 0
+		for i < len(data) {
+			c := data[i]
+			if c < utf8.RuneSelf {
+				if !tbl[c] {
+					return pos + i, true
+				}
+				i++
+				continue
+			}
+			if len(data)-i < 4 && end < n {
+				break
+			}
+			r, rw := utf8.DecodeRune(data[i:])
+			if !isWordRune(r, chars) {
+				return pos + i, true
+			}
+			i += rw
+		}
+		pos += i
+	}
+	if pos-off > maxFwd {
+		return 0, false
+	}
+	return pos, true
+}
+
+func (w *wordList) update(s editor.Snapshot, chars string) bool {
+	old := w.snap
+	oldLen, newLen := old.Len(), s.Len()
+	if w.chars != chars || oldLen == 0 || newLen == 0 || newLen > completeSizeLimit {
+		return false
+	}
+	cp := commonPrefix(old, s, min(oldLen, newLen))
+	if cp == oldLen && cp == newLen {
+		w.version = s.Version()
+		w.snap = s
+		return true
+	}
+	cs := commonSuffix(old, s, cp)
+	oldEnd, newEnd := oldLen-cs, newLen-cs
+	maxSpan := min(max(4096, newLen/4), syncScanLimit)
+	if (oldEnd-cp)+(newEnd-cp) > maxSpan {
+		return false
+	}
+	// Byte-level prefix/suffix diffs can split a multi-byte UTF-8 rune.
+	for steps := 0; steps < 4 && cp > 0; steps++ {
+		if (cp < oldLen && isUTF8Cont(snapshotByteAt(old, cp))) || (cp < newLen && isUTF8Cont(snapshotByteAt(s, cp))) {
+			cp--
+		} else {
+			break
+		}
+	}
+	for steps := 0; steps < 4 && oldEnd < oldLen; steps++ {
+		if isUTF8Cont(snapshotByteAt(old, oldEnd)) {
+			oldEnd++
+			newEnd++
+		} else {
+			break
+		}
+	}
+	left, ok := expandWordLeft(old, cp, w.chars, &w.tbl, maxSpan/2)
+	if !ok {
+		return false
+	}
+	oldRight, ok := expandWordRight(old, oldEnd, w.chars, &w.tbl, maxSpan/2)
+	if !ok {
+		return false
+	}
+	newRight := newEnd + (oldRight - oldEnd)
+	if (oldRight-left)+(newRight-left) > maxSpan {
+		return false
+	}
+	scanWordsRange(w, old, left, oldRight, w.chars, &w.tbl, false)
+	scanWordsRange(w, s, left, newRight, w.chars, &w.tbl, true)
+	w.version = s.Version()
+	w.snap = s
+	return !(w.dead > len(w.words)/2 && len(w.words) > 256)
 }
 
 func (a *app) wordList(d *doc) *wordList {
@@ -208,6 +403,7 @@ func (a *app) wordList(d *doc) *wordList {
 	w := d.words
 	switch {
 	case w != nil && w.version == s.Version() && w.chars == chars || d.scanning:
+	case w != nil && w.update(s, chars):
 	case s.Len() <= syncScanLimit || a.win == nil:
 		w = scanWords(s, chars)
 		d.words = w
@@ -232,21 +428,28 @@ func (a *app) wordList(d *doc) *wordList {
 
 type tabWords struct {
 	lists []*wordList
+	revs  []uint64
 	words []string
 	has   map[string]bool
 }
 
 func (a *app) otherWords(d *doc) *tabWords {
 	var lists []*wordList
+	var revs []uint64
 	for _, o := range a.allDocs() {
 		if o != d && o.kind == textDoc {
-			lists = append(lists, a.wordList(o))
+			w := a.wordList(o)
+			lists = append(lists, w)
+			revs = append(revs, w.rev)
 		}
 	}
-	if a.others == nil || !slices.Equal(lists, a.others.lists) {
-		t := &tabWords{lists: lists, has: make(map[string]bool)}
+	if a.others == nil || !slices.Equal(lists, a.others.lists) || !slices.Equal(revs, a.others.revs) {
+		t := &tabWords{lists: lists, revs: revs, has: make(map[string]bool)}
 		for _, w := range lists {
-			for _, word := range w.words {
+			for i, word := range w.words {
+				if w.counts[i] <= 0 {
+					continue
+				}
 				if !t.has[word] {
 					t.has[word] = true
 					t.words = append(t.words, word)
