@@ -548,3 +548,69 @@ func TestFindInFilesContextAndScope(t *testing.T) {
 		t.Fatalf("mixed endings %q", got)
 	}
 }
+
+func TestMatcherFoldEdgeCases(t *testing.T) {
+	pad := strings.Repeat("x", 40)
+	texts := []string{
+		// Unicode fold s/ſ and k/K at start, middle, end, and repeated.
+		"ſtruct struct STRUCt ſk Ks ſK abſk! ABSK! asK Kelvin kelvin",
+		pad + " ſtruct " + pad + " STRUCT " + pad + " abſK! " + pad,
+		// Non-ASCII bytes starting with 0xc5 (Ł, Ś) and 0xe2 (—, …, ’), plus CJK and emoji.
+		"Łódź Świat — … ’ 中文 🚀 struct Config xyz _a_ " + pad + " CONFIG 🚀 Świat — STRUCT",
+		// Overlapping prefixes, uniform runs, and ASCII boundary chars around letters.
+		"aaaa AAAA ababa ABABA " + pad + " aaaa " + pad + " ababa aba " + pad,
+		strings.Repeat("X", 96) + "xyz" + strings.Repeat("X", 40) + "XYZ",
+		"`a @a [a {a _a_ a! A! " + pad + " `A @A [A {A _A_ a!",
+	}
+	queries := []string{
+		"s", "k", "x", "_",
+		"aa", "sk", "ks", "ab", "a!", "_a",
+		"aba", "xyz", "ask", "struct", "absk!", "config", "kelvin", "aaa", "xxy",
+	}
+
+	for _, wholeWord := range []bool{false, true} {
+		for _, q := range queries {
+			lit, err := newMatcher(q, false, false, wholeWord)
+			if err != nil {
+				t.Fatalf("newMatcher(%q) literal: %v", q, err)
+			}
+			re, err := newMatcher(regexp.QuoteMeta(q), true, false, wholeWord)
+			if err != nil {
+				t.Fatalf("newMatcher(%q) regex: %v", q, err)
+			}
+			for _, text := range texts {
+				for _, limit := range []int{1, 2, 100} {
+					got := lit.find(text, limit)
+					want := re.find(text, limit)
+					if !reflect.DeepEqual(got, want) {
+						t.Fatalf("q=%q word=%v limit=%d text=%q:\n got  %v\n want %v",
+							q, wholeWord, limit, text, got, want)
+					}
+				}
+			}
+		}
+	}
+
+	// Verify every byte alignment across the 32-byte SWAR stride and tail boundary.
+	for _, q := range []string{"aa", "xy", "aba", "struct", "absk!"} {
+		lit, err := newMatcher(q, false, false, false)
+		if err != nil {
+			t.Fatalf("newMatcher(%q): %v", q, err)
+		}
+		re, err := newMatcher(regexp.QuoteMeta(q), true, false, false)
+		if err != nil {
+			t.Fatalf("newMatcher(%q) regex: %v", q, err)
+		}
+		match := strings.ToUpper(q)
+		for lead := range 40 {
+			for trail := range 10 {
+				text := strings.Repeat(".", lead) + match + strings.Repeat(".", trail)
+				got := lit.find(text, 10)
+				want := re.find(text, 10)
+				if !reflect.DeepEqual(got, want) {
+					t.Fatalf("alignment q=%q lead=%d trail=%d: got %v, want %v", q, lead, trail, got, want)
+				}
+			}
+		}
+	}
+}

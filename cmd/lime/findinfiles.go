@@ -7,6 +7,7 @@ import (
 	"io"
 	"io/fs"
 	"math"
+	"math/bits"
 	"os"
 	"path"
 	"path/filepath"
@@ -140,6 +141,8 @@ type matcher struct {
 	litRunes         []rune
 	firstFolds       []string
 	asciiLit         bool
+	hasS, hasK       bool
+	pairOff          int
 	caseSens         bool
 	wholeWord, regex bool
 }
@@ -165,8 +168,16 @@ func newMatcher(query string, regex, caseSens, wholeWord bool) (*matcher, error)
 					default:
 						lb[i], ub[i] = c, c
 					}
+					if lb[i] == 's' {
+						m.hasS = true
+					} else if lb[i] == 'k' {
+						m.hasK = true
+					}
 				}
 				m.lower, m.upper = string(lb), string(ub)
+				if len(query) >= 2 {
+					m.pairOff = fifBestPair(m.lower)
+				}
 			}
 			m.litRunes = []rune(query)
 			m.firstFolds = fifRuneFolds(m.litRunes[0])
@@ -329,9 +340,192 @@ func advanceByteCursor(text string, pos int, cur *int, b byte) {
 	}
 }
 
+const (
+	swarLo = 0x0101010101010101
+	swarHi = 0x8080808080808080
+	swarLC = 0x2020202020202020
+)
+
+func fifByteRarity(b byte) int {
+	switch b {
+	case ' ', '\n', '\t', '\r':
+		return 0
+	case 'e', 't', 'a', 'o', 'i', 'n', 's', 'r':
+		return 1
+	case 'h', 'l', 'd', 'c':
+		return 2
+	case 'u', 'm', 'f', 'p', 'g', 'w', 'y', 'b', '_':
+		return 3
+	case 'v', 'k', 'x', 'j', 'q', 'z':
+		return 5
+	default:
+		return 4
+	}
+}
+
+func fifBestPair(lower string) int {
+	bestOff, bestScore := 0, -1
+	for i := range len(lower) - 1 {
+		b0, b1 := lower[i], lower[i+1]
+		score := fifByteRarity(b0) + fifByteRarity(b1)
+		if b0 != b1 {
+			// Distinct bytes prevent a uniform run (e.g. "XXXX...") from matching every position.
+			score += 100
+		}
+		if score > bestScore {
+			bestOff, bestScore = i, score
+		}
+	}
+	return bestOff
+}
+
+// In Unicode SimpleFold, only U+017F ('ſ') and U+212A ('K') fold to ASCII
+// ('s' and 'k'), so an ASCII literal has fixed byte length unless those appear.
+func (m *matcher) hasSpecialFold(text string) bool {
+	return m.hasS && strings.Contains(text, "\u017f") || m.hasK && strings.Contains(text, "\u212a")
+}
+
+func swarBytePattern(b byte) (uint64, uint64) {
+	var cm uint64
+	if b >= 'a' && b <= 'z' {
+		// For b in 'a'..'z', (c | 0x20) == b holds iff c is b or its uppercase ASCII twin.
+		cm = swarLC
+	}
+	return cm, uint64(b) * swarLo
+}
+
+func loadU64LE(s string) uint64 {
+	_ = s[7]
+	return uint64(s[0]) |
+		uint64(s[1])<<8 |
+		uint64(s[2])<<16 |
+		uint64(s[3])<<24 |
+		uint64(s[4])<<32 |
+		uint64(s[5])<<40 |
+		uint64(s[6])<<48 |
+		uint64(s[7])<<56
+}
+
+// Kept as a leaf function so the register allocator holds all masks in registers
+// across the 32-byte SWAR loop without stack spills.
+func scanASCIIPair32(s string, prevZ1, cm1, pat1, cm2, pat2 uint64) (int, uint64) {
+	n := len(s)
+	i := 0
+	for ; i+32 <= n; i += 32 {
+		c := s[i : i+32]
+
+		w0 := loadU64LE(c[0:8])
+		x1 := (w0 | cm1) ^ pat1
+		z1 := (x1 - swarLo) &^ x1
+		x2 := (w0 | cm2) ^ pat2
+		z2 := (x2 - swarLo) &^ x2
+		b0 := ((z1 << 8) | (prevZ1 >> 56)) & z2
+		prevZ1 = z1
+
+		w1 := loadU64LE(c[8:16])
+		x1 = (w1 | cm1) ^ pat1
+		z1 = (x1 - swarLo) &^ x1
+		x2 = (w1 | cm2) ^ pat2
+		z2 = (x2 - swarLo) &^ x2
+		b1 := ((z1 << 8) | (prevZ1 >> 56)) & z2
+		prevZ1 = z1
+
+		w2 := loadU64LE(c[16:24])
+		x1 = (w2 | cm1) ^ pat1
+		z1 = (x1 - swarLo) &^ x1
+		x2 = (w2 | cm2) ^ pat2
+		z2 = (x2 - swarLo) &^ x2
+		b2 := ((z1 << 8) | (prevZ1 >> 56)) & z2
+		prevZ1 = z1
+
+		w3 := loadU64LE(c[24:32])
+		x1 = (w3 | cm1) ^ pat1
+		z1 = (x1 - swarLo) &^ x1
+		x2 = (w3 | cm2) ^ pat2
+		z2 = (x2 - swarLo) &^ x2
+		b3 := ((z1 << 8) | (prevZ1 >> 56)) & z2
+		prevZ1 = z1
+
+		if ((b0 | b1 | b2 | b3) & swarHi) != 0 {
+			if hit := b0 & swarHi; hit != 0 {
+				return i, hit
+			}
+			if hit := b1 & swarHi; hit != 0 {
+				return i + 8, hit
+			}
+			if hit := b2 & swarHi; hit != 0 {
+				return i + 16, hit
+			}
+			return i + 24, b3 & swarHi
+		}
+	}
+	return i, 0
+}
+
+func (m *matcher) asciiMatchAt(text string, a int) bool {
+	for k := range len(m.lower) {
+		c := text[a+k]
+		if c != m.lower[k] && c != m.upper[k] {
+			return false
+		}
+	}
+	return true
+}
+
+func (m *matcher) findASCIIFold(text string, limit int) [][]int {
+	n := len(m.lit)
+	if len(text) < n {
+		return nil
+	}
+	off := m.pairOff
+	cm1, pat1 := swarBytePattern(m.lower[off])
+	cm2, pat2 := swarBytePattern(m.lower[off+1])
+	lo0, hi0 := m.lower[off], m.upper[off]
+	maxStart := len(text) - n
+	s := text[off : maxStart+off+2]
+	var kept [][]int
+	for pos := 0; pos <= maxStart && len(kept) < limit; {
+		var prevZ1 uint64
+		if c := s[pos]; c == lo0 || c == hi0 {
+			prevZ1 = 1 << 63
+		}
+		di, both := scanASCIIPair32(s[pos+1:], prevZ1, cm1, pat1, cm2, pat2)
+		if both != 0 {
+			base := pos + 1 + di
+			pos = base + 7
+			for both != 0 {
+				k := bits.TrailingZeros64(both) >> 3
+				a := base + k - 1
+				if m.asciiMatchAt(text, a) {
+					if !m.wholeWord || wholeWordAt(text, a, a+n) {
+						kept = append(kept, []int{a, a + n})
+					}
+					pos = a + n
+					break
+				}
+				both &= both - 1
+			}
+			continue
+		}
+		for a := pos + di; a <= maxStart && len(kept) < limit; a++ {
+			if m.asciiMatchAt(text, a) {
+				if !m.wholeWord || wholeWordAt(text, a, a+n) {
+					kept = append(kept, []int{a, a + n})
+				}
+				a += n - 1
+			}
+		}
+		break
+	}
+	return kept
+}
+
 func (m *matcher) findLiteralFold(text string, limit int) [][]int {
 	if m.lit == "" {
 		return nil
+	}
+	if m.asciiLit && len(m.lit) >= 2 && !m.hasSpecialFold(text) {
+		return m.findASCIIFold(text, limit)
 	}
 	var kept [][]int
 	n := len(m.lit)
