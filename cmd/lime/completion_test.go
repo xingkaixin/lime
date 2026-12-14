@@ -200,6 +200,16 @@ func assertWordListParity(t *testing.T, got, want *wordList, label string) {
 	if live != len(want.words) {
 		t.Fatalf("%s: live words = %d, want %d", label, live, len(want.words))
 	}
+	gotOrder := make([]string, len(got.order))
+	for i, idx := range got.order {
+		if got.counts[idx] <= 0 {
+			t.Fatalf("%s: order[%d] points to dead word %q", label, i, got.words[idx])
+		}
+		gotOrder[i] = got.words[idx]
+	}
+	if !slices.Equal(gotOrder, want.words) {
+		t.Fatalf("%s: word order = %v, want %v", label, gotOrder, want.words)
+	}
 }
 
 func TestIncrementalWordListParity(t *testing.T) {
@@ -251,6 +261,15 @@ func TestIncrementalWordListParity(t *testing.T) {
 	b.Edit(editor.Edit{Start: 0, End: 1, Text: ""})
 	check("remove digit prefix from alpha", true)
 
+	// Prepend a new word before existing words, move a later word earlier,
+	// and delete the first occurrence of a duplicated word.
+	b.Edit(editor.Edit{Start: 0, End: 0, Text: "alto "})
+	check("prepend alto before alpha", true)
+	b.Edit(editor.Edit{Start: 0, End: 0, Text: "beta "})
+	check("move existing later word beta earlier", true)
+	b.Edit(editor.Edit{Start: 0, End: len("beta "), Text: ""})
+	check("delete first occurrence of duplicated beta", false)
+
 	// Multi-cursor edit across distant spans.
 	b.Edit(
 		editor.Edit{Start: 5, End: 5, Text: "X"},
@@ -298,8 +317,8 @@ func TestIncrementalWordListParity(t *testing.T) {
 
 func TestIncrementalWordListUnicodeAndWordChars(t *testing.T) {
 	a := newApp("")
-	// Include a >64-byte multi-byte word so expandWordLeft/Right crosses block boundaries.
-	longUTF8 := strings.Repeat("é", 40)
+	// Include a >128-byte multi-byte word so expandWordLeft/Right crosses 64-byte block boundaries on both sides.
+	longUTF8 := strings.Repeat("é", 80)
 	d := a.add("style.css", "café Áb 中 "+longUTF8+" font-size: 12px;\n")
 	d.st.Buffer.SetLanguage(editor.LanguageNamed("CSS"))
 	b := d.st.Buffer
@@ -332,8 +351,8 @@ func TestIncrementalWordListUnicodeAndWordChars(t *testing.T) {
 	b.Edit(editor.Edit{Start: i, End: i + len("文"), Text: ""})
 	check("cjk shrink to 1 rune", true)
 
-	// Edit mid-word inside >64-byte UTF-8 word.
-	i = strings.Index(b.String(), longUTF8) + len("é")*20
+	// Edit mid-word inside >128-byte UTF-8 word (80 bytes on each side).
+	i = strings.Index(b.String(), longUTF8) + len("é")*40
 	b.Edit(editor.Edit{Start: i, End: i, Text: "x"})
 	check("long utf8 word edit", true)
 

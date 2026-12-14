@@ -2,6 +2,7 @@ package main
 
 import (
 	"slices"
+	"sort"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -27,6 +28,8 @@ type wordList struct {
 	words   []string
 	index   map[string]int
 	counts  []int
+	first   []int
+	order   []int
 	dead    int
 }
 
@@ -63,19 +66,18 @@ func makeASCIIWordTable(chars string) (tbl [256]bool) {
 	return tbl
 }
 
-func (w *wordList) addWord(word string) {
+func (w *wordList) addWordAt(word string, pos int) {
 	if idx, ok := w.index[word]; ok {
-		if w.counts[idx] == 0 {
-			w.dead--
-			w.rev++
-		}
 		w.counts[idx]++
 		return
 	}
 	cloned := strings.Clone(word)
-	w.index[cloned] = len(w.words)
+	idx := len(w.words)
+	w.index[cloned] = idx
 	w.words = append(w.words, cloned)
 	w.counts = append(w.counts, 1)
+	w.first = append(w.first, pos)
+	w.order = append(w.order, idx)
 	w.rev++
 }
 
@@ -91,7 +93,7 @@ func (w *wordList) removeWord(word string) {
 	}
 }
 
-func scanWordsText(w *wordList, text, chars string, tbl *[256]bool, add bool) {
+func scanWordsText(text string, baseOff int, chars string, tbl *[256]bool, onWord func(word string, pos int)) {
 	n := len(text)
 	for i := 0; i < n; {
 		b := text[i]
@@ -119,11 +121,7 @@ func scanWordsText(w *wordList, text, chars string, tbl *[256]bool, add bool) {
 			// A word of one character completes nothing, and numbers, which
 			// typing would otherwise complete, take Enter from a new line.
 			if j > i+1 && (b < '0' || b > '9') {
-				if add {
-					w.addWord(text[i:j])
-				} else {
-					w.removeWord(text[i:j])
-				}
+				onWord(text[i:j], baseOff+i)
 			}
 			i = j
 			continue
@@ -150,21 +148,19 @@ func scanWordsText(w *wordList, text, chars string, tbl *[256]bool, add bool) {
 			}
 		}
 		if j > i+rw && !unicode.IsDigit(r) {
-			if add {
-				w.addWord(text[i:j])
-			} else {
-				w.removeWord(text[i:j])
-			}
+			onWord(text[i:j], baseOff+i)
 		}
 		i = j
 	}
 }
 
-func scanWordsRange(w *wordList, s editor.Snapshot, start, end int, chars string, tbl *[256]bool, add bool) {
+func scanWordsRange(s editor.Snapshot, start, end int, chars string, tbl *[256]bool, onWord func(word string, pos int)) {
 	if start >= end {
 		return
 	}
 	var carry []byte
+	carryStart := 0
+	chunkOff := start
 	rem := end - start
 	s.Chunks(start, end, func(chunk string) bool {
 		rem -= len(chunk)
@@ -188,17 +184,20 @@ func scanWordsRange(w *wordList, s editor.Snapshot, start, end int, chars string
 			}
 			carry = append(carry, chunk[:j]...)
 			if j == len(chunk) {
+				chunkOff += len(chunk)
 				return true
 			}
-			scanWordsText(w, string(carry), chars, tbl, add)
+			scanWordsText(string(carry), carryStart, chars, tbl, onWord)
 			carry = carry[:0]
 			chunk = chunk[j:]
+			chunkOff += j
 		}
 		if len(chunk) == 0 {
 			return true
 		}
 		if rem == 0 {
-			scanWordsText(w, chunk, chars, tbl, add)
+			scanWordsText(chunk, chunkOff, chars, tbl, onWord)
+			chunkOff += len(chunk)
 			return true
 		}
 		// If the chunk ends mid-word, hold the tail until the next chunk or EOF.
@@ -218,15 +217,17 @@ func scanWordsRange(w *wordList, s editor.Snapshot, start, end int, chars string
 			}
 		}
 		if cut > 0 {
-			scanWordsText(w, chunk[:cut], chars, tbl, add)
+			scanWordsText(chunk[:cut], chunkOff, chars, tbl, onWord)
 		}
 		if cut < len(chunk) {
 			carry = append(carry[:0], chunk[cut:]...)
+			carryStart = chunkOff + cut
 		}
+		chunkOff += len(chunk)
 		return true
 	})
 	if len(carry) > 0 {
-		scanWordsText(w, string(carry), chars, tbl, add)
+		scanWordsText(string(carry), carryStart, chars, tbl, onWord)
 	}
 }
 
@@ -237,7 +238,7 @@ func scanWords(s editor.Snapshot, chars string) *wordList {
 	}
 	w.snap = s
 	w.tbl = makeASCIIWordTable(chars)
-	scanWordsRange(w, s, 0, s.Len(), chars, &w.tbl, true)
+	scanWordsRange(s, 0, s.Len(), chars, &w.tbl, w.addWordAt)
 	return w
 }
 
@@ -390,8 +391,91 @@ func (w *wordList) update(s editor.Snapshot, chars string) bool {
 	if (oldRight-left)+(newRight-left) > maxSpan {
 		return false
 	}
-	scanWordsRange(w, old, left, oldRight, w.chars, &w.tbl, false)
-	scanWordsRange(w, s, left, newRight, w.chars, &w.tbl, true)
+	lo := sort.Search(len(w.order), func(k int) bool { return w.first[w.order[k]] >= left })
+	hi := lo + sort.Search(len(w.order)-lo, func(k int) bool { return w.first[w.order[lo+k]] >= oldRight })
+	scanWordsRange(old, left, oldRight, w.chars, &w.tbl, func(word string, _ int) {
+		w.removeWord(word)
+	})
+	for _, idx := range w.order[lo:hi] {
+		w.first[idx] = -1
+	}
+	if delta := newRight - oldRight; delta != 0 {
+		for _, idx := range w.order[hi:] {
+			w.first[idx] += delta
+		}
+	}
+	var newMid []int
+	var movedFromTail map[int]bool
+	scanWordsRange(s, left, newRight, w.chars, &w.tbl, func(word string, pos int) {
+		idx, ok := w.index[word]
+		if !ok {
+			cloned := strings.Clone(word)
+			idx = len(w.words)
+			w.index[cloned] = idx
+			w.words = append(w.words, cloned)
+			w.counts = append(w.counts, 1)
+			w.first = append(w.first, pos)
+			w.rev++
+			newMid = append(newMid, idx)
+			return
+		}
+		wasDead := w.counts[idx] == 0
+		if wasDead {
+			w.dead--
+			w.rev++
+		}
+		w.counts[idx]++
+		if wasDead || w.first[idx] < 0 {
+			w.first[idx] = pos
+			newMid = append(newMid, idx)
+		} else if w.first[idx] >= newRight {
+			w.first[idx] = pos
+			newMid = append(newMid, idx)
+			if movedFromTail == nil {
+				movedFromTail = make(map[int]bool)
+			}
+			movedFromTail[idx] = true
+			w.rev++
+		}
+	})
+	for _, idx := range w.order[lo:hi] {
+		if w.counts[idx] > 0 && w.first[idx] < 0 {
+			// Deleted the first occurrence of a word that still exists later; rescan to preserve exact order.
+			return false
+		}
+	}
+	if !slices.Equal(w.order[lo:hi], newMid) {
+		w.rev++
+	}
+	if movedFromTail == nil && len(newMid) == hi-lo {
+		copy(w.order[lo:hi], newMid)
+	} else {
+		tailStart := hi
+		tailLen := len(w.order) - tailStart
+		if movedFromTail != nil {
+			dst := tailStart
+			for _, idx := range w.order[tailStart:] {
+				if !movedFromTail[idx] {
+					w.order[dst] = idx
+					dst++
+				}
+			}
+			tailLen = dst - tailStart
+		}
+		newOrderLen := lo + len(newMid) + tailLen
+		if newOrderLen > cap(w.order) {
+			grown := make([]int, newOrderLen, max(newOrderLen, cap(w.order)*2))
+			copy(grown, w.order[:lo])
+			copy(grown[lo:], newMid)
+			copy(grown[lo+len(newMid):], w.order[tailStart:tailStart+tailLen])
+			w.order = grown
+		} else {
+			w.order = w.order[:max(len(w.order), newOrderLen)]
+			copy(w.order[lo+len(newMid):newOrderLen], w.order[tailStart:tailStart+tailLen])
+			copy(w.order[lo:lo+len(newMid)], newMid)
+			w.order = w.order[:newOrderLen]
+		}
+	}
 	w.version = s.Version()
 	w.snap = s
 	return !(w.dead > len(w.words)/2 && len(w.words) > 256)
@@ -403,7 +487,7 @@ func (a *app) wordList(d *doc) *wordList {
 	w := d.words
 	switch {
 	case w != nil && w.version == s.Version() && w.chars == chars || d.scanning:
-	case w != nil && w.update(s, chars):
+	case (s.Len() <= syncScanLimit || a.win == nil) && w != nil && w.update(s, chars):
 	case s.Len() <= syncScanLimit || a.win == nil:
 		w = scanWords(s, chars)
 		d.words = w
@@ -446,10 +530,8 @@ func (a *app) otherWords(d *doc) *tabWords {
 	if a.others == nil || !slices.Equal(lists, a.others.lists) || !slices.Equal(revs, a.others.revs) {
 		t := &tabWords{lists: lists, revs: revs, has: make(map[string]bool)}
 		for _, w := range lists {
-			for i, word := range w.words {
-				if w.counts[i] <= 0 {
-					continue
-				}
+			for _, i := range w.order {
+				word := w.words[i]
 				if !t.has[word] {
 					t.has[word] = true
 					t.words = append(t.words, word)
@@ -551,9 +633,10 @@ func (a *app) complete(d *doc, r editor.CompletionRequest) {
 	if r.Prefix == "" {
 		items = make([]editor.Completion, 0, len(own.words)+len(others.words))
 	}
-	for i, w := range own.words {
+	for _, i := range own.order {
+		w := own.words[i]
 		c := own.counts[i]
-		if c <= 0 || (exclude != "" && w == exclude && c <= 1) {
+		if exclude != "" && w == exclude && c <= 1 {
 			continue
 		}
 		if r.Prefix == "" || matchesPrefix(r.Prefix, w) {
