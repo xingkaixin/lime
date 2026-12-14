@@ -63,8 +63,11 @@ type commitFile struct {
 }
 
 type fileText struct {
-	lines  []string
-	tokens [][]editor.Token
+	lines   []string
+	lang    *editor.Language
+	states  []uint64
+	tokens  map[int][]editor.Token
+	scratch []editor.Token
 }
 
 type rowKind uint8
@@ -368,6 +371,9 @@ func addedHunk(lines []string) []editor.PatchHunk {
 }
 
 func splitText(text, name string) fileText {
+	if text == "" {
+		return fileText{}
+	}
 	lines := strings.Split(text, "\n")
 	if lines[len(lines)-1] == "" {
 		lines = lines[:len(lines)-1]
@@ -377,17 +383,49 @@ func splitText(text, name string) fileText {
 			lines[i] = strings.TrimSuffix(l, "\r")
 		}
 	}
-	t := fileText{lines: lines}
-	lang := editor.LanguageFor(name)
-	if lang == nil || lang.Tokenizer == nil {
-		return t
+	return fileText{lines: lines, lang: editor.LanguageFor(name)}
+}
+
+func (t *fileText) tokensFor(i int) []editor.Token {
+	if i < 0 || i >= len(t.lines) || t.lang == nil || t.lang.Tokenizer == nil {
+		return nil
 	}
-	t.tokens = make([][]editor.Token, len(lines))
-	var state uint64
-	for i, l := range lines {
-		t.tokens[i], state = lang.Tokenizer.Tokenize(l, state, nil)
+	if len(t.lines[i]) > maxTokenizeLine {
+		return nil
 	}
-	return t
+	if toks, ok := t.tokens[i]; ok {
+		return toks
+	}
+	tok := t.lang.Tokenizer
+	if len(t.states) == 0 {
+		t.states = make([]uint64, 1, min(len(t.lines), i+64))
+	} else if need := min(i+2, len(t.lines)) - len(t.states); need > 0 {
+		t.states = slices.Grow(t.states, need)
+	}
+	if len(t.states) <= i {
+		state := t.states[len(t.states)-1]
+		for k := len(t.states) - 1; k < i; k++ {
+			if l := t.lines[k]; len(l) <= maxTokenizeLine {
+				t.scratch, state = tok.Tokenize(l, state, t.scratch[:0])
+			}
+			t.states = append(t.states, state)
+		}
+	}
+	var next uint64
+	t.scratch, next = tok.Tokenize(t.lines[i], t.states[i], t.scratch[:0])
+	if i+1 == len(t.states) && i+1 < len(t.lines) {
+		t.states = append(t.states, next)
+	}
+	var toks []editor.Token
+	if len(t.scratch) > 0 {
+		toks = make([]editor.Token, len(t.scratch))
+		copy(toks, t.scratch)
+	}
+	if t.tokens == nil {
+		t.tokens = map[int][]editor.Token{}
+	}
+	t.tokens[i] = toks
+	return toks
 }
 
 // binary tells binary text by a NUL in its first 8000 bytes, as fileKind
@@ -640,10 +678,7 @@ func (st *codeStyle) spans(t *fileText, n int) []ui.Span {
 		return nil
 	}
 	line := t.lines[n-1]
-	var tokens []editor.Token
-	if t.tokens != nil {
-		tokens = t.tokens[n-1]
-	}
+	tokens := t.tokensFor(n - 1)
 	spans := make([]ui.Span, 0, len(tokens)+1)
 	at := 0
 	for _, tk := range tokens {
