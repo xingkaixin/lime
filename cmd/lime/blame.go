@@ -101,6 +101,8 @@ func (a *app) syncBlame(d *doc) {
 	}
 	if inline || b.shown {
 		a.readBlame(d)
+	}
+	if b.shown {
 		b.mapLines(d)
 	}
 	a.restBlame(d, inline)
@@ -287,7 +289,13 @@ func (b *blaming) mapLines(d *doc) {
 }
 
 func (b *blaming) lineOf(d *doc, line int) *blamed {
-	if !b.read || !b.mapped || b.saved != d.saved.Version() || b.now != d.st.Buffer.Version() {
+	if !b.read || b.saved != d.saved.Version() {
+		return nil
+	}
+	if !b.mapped || b.now != d.st.Buffer.Version() {
+		b.mapLines(d)
+	}
+	if !b.mapped {
 		return nil
 	}
 	s := line
@@ -314,12 +322,18 @@ func (a *app) restBlame(d *doc, inline bool) {
 		return
 	}
 	b, st := d.blame, d.st
-	sel := st.Selection()
-	if !inline || sel.Anchor != sel.Head || len(st.Selections()) > 1 {
+	if !inline {
 		b.hideInline(st)
 		b.at = -1
 		return
 	}
+	sels := st.Selections()
+	if len(sels) != 1 || sels[0].Anchor != sels[0].Head {
+		b.hideInline(st)
+		b.at = -1
+		return
+	}
+	sel := sels[0]
 	if v := st.Buffer.Version(); sel.Head != b.at || v != b.ver {
 		b.hideInline(st)
 		b.at, b.ver, b.since = sel.Head, v, c.Now()
@@ -337,6 +351,7 @@ func (a *app) restBlame(d *doc, inline bool) {
 		})
 		return
 	}
+	b.mapLines(d)
 	t := st.Buffer.Snapshot()
 	line := t.LineOf(sel.Head)
 	bl := b.lineOf(d, line)
@@ -396,6 +411,12 @@ func blameLabel(bl *blamed) string {
 	return bl.label
 }
 
+type blameMetricsKey struct {
+	font       string
+	size       float32
+	lineHeight float32
+}
+
 // withBlame builds d's editor with view, after the column of its blame
 // while Toggle Blame shows it. The column paints after the editor, which
 // scrolls its lines as it paints.
@@ -408,20 +429,30 @@ func (a *app) withBlame(d *doc, view func()) {
 		return d.blame != nil && d.blame.shown
 	}, func() {
 		b := d.blame
-		measure := func() (w, pad float32, font string, size float32, color mygostyle.Color) {
-			font, size = a.codeFont(), st.Font.Size-1
-			l := ui.ShapeText(strings.Repeat("0", len("0000000  2006-01-02")+blameAuthor), mygostyle.Of(mygostyle.Font(font), mygostyle.FontSize(size)), 0)
-			w = l.Width + 16
-			// The editor's lines are LineHeight times as high as its font, 1.5 for 0.
-			pad = (st.Font.Size*cmp.Or(st.LineHeight, 1.5) - l.Height) / 2
-			color = st.Theme.LineNumber
-			return
+		var (
+			cachedKey  blameMetricsKey
+			cached     bool
+			cachedW    float32
+			cachedPad  float32
+			cachedAttr mygostyle.Attr
+		)
+		measure := func() (w, pad float32, fontAttr mygostyle.Attr, color mygostyle.Color) {
+			key := blameMetricsKey{font: a.codeFont(), size: st.Font.Size - 1, lineHeight: st.LineHeight}
+			if !cached || key != cachedKey {
+				cachedAttr = mygostyle.Of(mygostyle.Font(key.font), mygostyle.FontSize(key.size))
+				l := ui.ShapeText(strings.Repeat("0", len("0000000  2006-01-02")+blameAuthor), cachedAttr, 0)
+				cachedW = l.Width + 16
+				// The editor's lines are LineHeight times as high as its font, 1.5 for 0.
+				cachedPad = (st.Font.Size*cmp.Or(key.lineHeight, 1.5) - l.Height) / 2
+				cachedKey = key
+				cached = true
+			}
+			return cachedW, cachedPad, cachedAttr, st.Theme.LineNumber
 		}
 		row := ui.Row().Style(mygostyle.Grow(1), mygostyle.Width(mygostyle.Fill), mygostyle.MinHeight(0), mygostyle.Align(mygostyle.Stretch))
 		row.DrawOver(func(p *ui.Painter, r ui.Rect) {
-			w, pad, font, size, color := measure()
+			w, pad, fontAttr, color := measure()
 			col := ui.Rect{X: r.X, Y: r.Y, W: w, H: r.H}
-			fontAttr := mygostyle.Of(mygostyle.Font(font), mygostyle.FontSize(size))
 			p.Clip(col, 0, func() {
 				b.paint(p, col, d, fontAttr, color, pad)
 			})
@@ -434,7 +465,7 @@ func (a *app) withBlame(d *doc, view func()) {
 				mygostyle.Dynamic(func() mygostyle.Attr {
 					a.l.rev.Get()
 					c.Theme()
-					w, _, _, _, color := measure()
+					w, _, _, color := measure()
 					return mygostyle.Of(
 						mygostyle.Width(w),
 						mygostyle.Background(st.Theme.Background),
@@ -467,21 +498,35 @@ func (b *blaming) paint(p *ui.Painter, r ui.Rect, d *doc, fontAttr mygostyle.Att
 }
 
 func (b *blaming) eachBlock(d *doc, fn func(top float64, bl *blamed)) {
+	if !b.read || b.saved != d.saved.Version() {
+		return
+	}
 	st := d.st
 	first, last := st.VisibleLines()
 	n := st.Buffer.LineCount()
+	if last >= n {
+		last = n - 1
+	}
+	if first > last {
+		return
+	}
 	var prev *blamed
+	top := st.LineTop(first)
 	for line := first; line <= last; line++ {
-		top := st.LineTop(line)
-		// A line a fold hides takes no room, at the top of the line after it.
-		if line+1 < n && st.LineTop(line+1) == top {
-			continue
+		nextTop := top
+		if line+1 < n {
+			nextTop = st.LineTop(line + 1)
+			// A line a fold hides takes no room, at the top of the line after it.
+			if nextTop == top {
+				continue
+			}
 		}
 		bl := b.lineOf(d, line)
 		if bl != nil && bl != prev {
 			fn(top, bl)
 		}
 		prev = bl
+		top = nextTop
 	}
 }
 
