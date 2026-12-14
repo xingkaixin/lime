@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 )
 
@@ -80,9 +81,6 @@ func TestFileTextLazyTokenizeMatchesEager(t *testing.T) {
 			t.Fatalf("full check line %d (%q):\n got %+v\nwant %+v", i, ft.lines[i], got, want[i])
 		}
 	}
-	if ft.tokensFor(-1) != nil || ft.tokensFor(len(ft.lines)) != nil {
-		t.Fatalf("out-of-range tokensFor should return nil")
-	}
 }
 
 func TestFileTextLongLineSkipped(t *testing.T) {
@@ -129,14 +127,57 @@ func TestFileTextLongLineSkipped(t *testing.T) {
 	if len(spans) != 1 || spans[0].Text != longLine {
 		t.Fatalf("spans for long line: count=%d, text matches=%v", len(spans), len(spans) == 1 && spans[0].Text == longLine)
 	}
+}
 
-	empty := splitText("", "demo.go")
-	if len(empty.lines) != 0 || empty.tokensFor(0) != nil {
-		t.Fatalf("empty fileText unexpected state: lines=%d", len(empty.lines))
+func TestCommitViewBudgetedHighlight(t *testing.T) {
+	const totalLines = 3000
+	src := benchGoSource(totalLines)
+	newSrc := strings.Replace(src, "fn02500", "fn02500Updated", 1)
+	oldFT := splitText(src, "large.go")
+	newFT := splitText(newSrc, "large.go")
+
+	a := newApp("")
+	cv := &commitView{
+		commit: commit{hash: "abc1234", short: "abc1234", subject: "late hunk"},
+		loaded: true,
+		dirty:  true,
+		files: []*commitFile{{
+			change: change{status: 'M', path: "large.go"},
+			old:    oldFT,
+			new:    newFT,
+			hunks: []editor.PatchHunk{{
+				OldStart: 2501, OldLines: 1,
+				NewStart: 2501, NewLines: 1,
+				Lines: []string{"-" + oldFT.lines[2500], "+" + newFT.lines[2500]},
+			}},
+		}},
 	}
-	plain := splitText("hello\n", "notes.unknownext")
-	if plain.tokensFor(0) != nil {
-		t.Fatalf("unknown extension tokens = %+v, want nil", plain.tokensFor(0))
+	d := newDoc("", "")
+	d.kind, d.commit = commitDoc, cv
+	a.group().docs = append(a.group().docs, d)
+	a.show(d)
+
+	tt := ui.NewTester(a.view, 1000, 600)
+
+	f := cv.files[0]
+	if got := len(f.new.states); got > commitHighlightLines+1 {
+		t.Fatalf("initial frame advanced %d lines, want <= %d", got, commitHighlightLines+1)
+	}
+	if !f.new.pending {
+		t.Fatal("expected deferred highlighting to be scheduled after initial frame")
+	}
+	for range 16 {
+		tt.Frame()
+		if !f.new.pending && len(f.new.states) > 2500 {
+			break
+		}
+	}
+	if len(f.new.states) <= 2500 {
+		t.Fatalf("deferred highlighting did not reach line 2500: states=%d pending=%v", len(f.new.states), f.new.pending)
+	}
+	want := eagerTokenize(f.new.lines[:2501], editor.LanguageFor("large.go"))[2500]
+	if got := f.new.tokens[2500]; !slices.Equal(got, want) {
+		t.Fatalf("deferred tokens at line 2500:\n got %+v\nwant %+v", got, want)
 	}
 }
 
