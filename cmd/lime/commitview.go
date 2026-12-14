@@ -71,7 +71,6 @@ type fileText struct {
 	scratch []editor.Token
 	rev     *ui.Signal[uint64]
 	pending bool
-	minWant int
 	want    int
 }
 
@@ -431,12 +430,11 @@ func (h *commitHighlighter) ensureBudget() {
 
 func (h *commitHighlighter) enqueue(t *fileText, i int) {
 	if !t.pending {
-		t.minWant, t.want = i, i
+		t.want = i
 		t.pending = true
 		h.queue = append(h.queue, t)
 	} else {
-		t.minWant = min(t.minWant, i)
-		t.want = max(t.want, i)
+		t.want = min(t.want, i)
 	}
 	h.loop.Start()
 }
@@ -451,17 +449,16 @@ func (h *commitHighlighter) step() bool {
 			next = append(next, t)
 			continue
 		}
-		lines, bytes := t.advance(t.want, h.remLines, h.remBytes)
-		h.remLines -= lines
-		h.remBytes -= bytes
-		if len(t.states) > t.minWant {
-			t.minWant = len(t.lines)
-			bump(t.rev)
-		}
 		if len(t.states) <= t.want {
-			next = append(next, t)
-		} else {
+			lines, bytes := t.advance(t.want, h.remLines, h.remBytes)
+			h.remLines -= lines
+			h.remBytes -= bytes
+		}
+		if len(t.states) > t.want && h.remLines > 0 && h.remBytes > 0 && h.remBytes >= len(t.lines[t.want]) {
 			t.pending = false
+			bump(t.rev)
+		} else {
+			next = append(next, t)
 		}
 	}
 	clear(h.queue[len(next):])
@@ -488,14 +485,14 @@ func (t *fileText) advance(target, maxLines, maxBytes int) (int, int) {
 	lines, bytes := 0, 0
 	for k := len(t.states) - 1; k < limit; k++ {
 		if l := t.lines[k]; len(l) <= maxTokenizeLine {
+			if maxBytes > 0 && bytes+len(l) > maxBytes {
+				break
+			}
 			t.scratch, state = tok.Tokenize(l, state, t.scratch[:0])
 			bytes += len(l)
 		}
 		t.states = append(t.states, state)
 		lines++
-		if maxBytes > 0 && bytes >= maxBytes {
-			break
-		}
 	}
 	return lines, bytes
 }
@@ -530,13 +527,17 @@ func (t *fileText) tokensForBudget(i int, hl *commitHighlighter) ([]editor.Token
 			}
 		}
 	}
-	var next uint64
-	t.scratch, next = t.lang.Tokenizer.Tokenize(t.lines[i], t.states[i], t.scratch[:0])
 	if hl != nil {
 		hl.ensureBudget()
+		if hl.remLines <= 0 || hl.remBytes <= 0 || hl.remBytes < len(t.lines[i]) {
+			hl.enqueue(t, i)
+			return nil, false
+		}
 		hl.remLines--
 		hl.remBytes -= len(t.lines[i])
 	}
+	var next uint64
+	t.scratch, next = t.lang.Tokenizer.Tokenize(t.lines[i], t.states[i], t.scratch[:0])
 	if i+1 == len(t.states) && i+1 < len(t.lines) {
 		t.states = append(t.states, next)
 	}
