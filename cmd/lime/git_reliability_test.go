@@ -86,13 +86,8 @@ func TestGitDirMultiFolder(t *testing.T) {
 	dirB := t.TempDir()
 	nested := filepath.Join(dirA, "sub")
 	os.MkdirAll(nested, 0o755)
-	fileA := filepath.Join(dirA, "a.txt")
-	fileB := filepath.Join(dirB, "b.txt")
-	fileNested := filepath.Join(nested, "n.txt")
 	outside := filepath.Join(t.TempDir(), "out.txt")
-	for _, p := range []string{fileA, fileB, fileNested, outside} {
-		os.WriteFile(p, []byte("x\n"), 0o644)
-	}
+	os.WriteFile(outside, []byte("x\n"), 0o644)
 
 	a := newApp("")
 	if got := a.gitDir(); got != "" {
@@ -104,25 +99,19 @@ func TestGitDirMultiFolder(t *testing.T) {
 		t.Fatalf("1 folder: gitDir = %q, want %q", got, dirA)
 	}
 
-	a.addFolder(dirB)
-	a.addFolder(nested)
-	if got := a.gitDir(); got != dirA {
-		t.Fatalf("multi-folder fallback: gitDir = %q, want %q", got, dirA)
-	}
-
-	a.open([]string{fileB})
-	if got := a.gitDir(); got != dirB {
-		t.Fatalf("active file in dirB: gitDir = %q, want %q", got, dirB)
-	}
-
-	a.open([]string{fileNested})
-	if got := a.gitDir(); got != nested {
-		t.Fatalf("active file in nested folder: gitDir = %q, want %q", got, nested)
-	}
-
 	a.open([]string{outside})
 	if got := a.gitDir(); got != dirA {
-		t.Fatalf("active file outside folders: gitDir = %q, want %q", got, dirA)
+		t.Fatalf("active file outside folder: gitDir = %q, want %q", got, dirA)
+	}
+
+	a.addFolder(dirB)
+	if got := a.gitDir(); got != dirB {
+		t.Fatalf("replaced folder: gitDir = %q, want %q", got, dirB)
+	}
+
+	a.addFolder(nested)
+	if got := a.gitDir(); got != nested {
+		t.Fatalf("nested folder: gitDir = %q, want %q", got, nested)
 	}
 }
 

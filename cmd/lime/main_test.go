@@ -921,9 +921,11 @@ func TestCreateInSideBar(t *testing.T) {
 	base := filepath.Base(dir)
 	newItem := func(item string) {
 		t.Helper()
-		if err := tt.RightClick(base); err != nil {
-			t.Fatal(err)
+		info, ok := tt.AccessByRole(ui.RoleTreeItem, base)
+		if !ok {
+			t.Fatalf("root tree item %q not found", base)
 		}
+		tt.RightClickAt(ui.Point{X: info.Bounds.X + 4, Y: info.Bounds.Y + 4})
 		if err := tt.ChooseMenuItem(item); err != nil {
 			t.Fatal(err)
 		}
@@ -1486,10 +1488,11 @@ func TestSideBarDrag(t *testing.T) {
 	if !ok {
 		t.Fatalf("side bar after moving into sub: %q", tt.Texts())
 	}
-	root, ok := tt.Find(filepath.Base(dir))
+	info, ok := tt.AccessByRole(ui.RoleTreeItem, filepath.Base(dir))
 	if !ok {
 		t.Fatalf("root folder in side bar: %q", tt.Texts())
 	}
+	root := info.Bounds
 	tt.Press(ui.Point{X: f.X + 4, Y: f.Y + 4}, 0)
 	tt.HoldModifiers(copyMods)
 	for i := float32(1); i <= 8; i++ {

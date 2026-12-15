@@ -112,7 +112,8 @@ func TestBlame(t *testing.T) {
 	a.showPanel(noPanel)
 	a.run("toggle_blame")
 	tt.Frame()
-	tt.ClickAt(ui.Point{X: 10, Y: tabBarHeight + float32(d.st.LineTop(1)-d.st.ScrollY()) + 4})
+	ed, _ := tt.Find("Code editor")
+	tt.ClickAt(ui.Point{X: 10, Y: ed.Y + float32(d.st.LineTop(1)-d.st.ScrollY()) + 4})
 	tt.Frame()
 	if cur := a.current(); cur.commit == nil || cur.commit.subject != "first" || cur.commit.root != d.blame.root {
 		t.Fatalf("the column opened %q", cur.name())

@@ -46,33 +46,45 @@ func TestGitMarks(t *testing.T) {
 
 	a := newApp("")
 	a.side = filesPanel
+	tt := ui.NewTester(a.view, 800, 500)
 	src := filepath.Join(dir, "src")
-	for _, f := range []string{src, dir, wt, plain} {
-		a.addFolder(f)
+	checkMarks := func(folder string, wants map[string]gitMark) {
+		t.Helper()
+		a.addFolder(folder)
+		tt.Frame()
+		for p, want := range wants {
+			if got := a.marks.mark(p); got != want {
+				t.Errorf("%s (root %s): mark %d, want %d", p, folder, got, want)
+			}
+		}
 	}
-	ui.NewTester(a.view, 800, 500).Frame()
-	for p, want := range map[string]gitMark{
-		src:                                gitModified,
-		filepath.Join(src, "a.go"):         gitModified,
-		filepath.Join(src, "b c.go"):       gitDeleted,
-		dir:                                gitModified,
-		filepath.Join(dir, "keep.txt"):     gitClean,
-		filepath.Join(dir, "new"):          gitAdded,
-		filepath.Join(dir, "new", "n.txt"): gitAdded,
-		filepath.Join(dir, "node_modules"): gitIgnored,
+	checkMarks(src, map[string]gitMark{
+		src:                          gitModified,
+		filepath.Join(src, "a.go"):   gitModified,
+		filepath.Join(src, "b c.go"): gitDeleted,
+	})
+	checkMarks(wt, map[string]gitMark{
+		filepath.Join(wt, "keep.txt"):    gitModified,
+		filepath.Join(wt, "src", "a.go"): gitClean,
+	})
+	checkMarks(plain, map[string]gitMark{
+		filepath.Join(plain, "p.txt"): gitClean,
+	})
+	checkMarks(dir, map[string]gitMark{
+		src:                                             gitModified,
+		filepath.Join(src, "a.go"):                      gitModified,
+		filepath.Join(src, "b c.go"):                    gitDeleted,
+		dir:                                             gitModified,
+		filepath.Join(dir, "keep.txt"):                  gitClean,
+		filepath.Join(dir, "new"):                       gitAdded,
+		filepath.Join(dir, "new", "n.txt"):              gitAdded,
+		filepath.Join(dir, "node_modules"):              gitIgnored,
 		filepath.Join(dir, "node_modules", "x", "i.js"): gitIgnored,
 		filepath.Join(dir, "debug.log"):                 gitIgnored,
 		filepath.Join(dir, "cafe\u0301.txt"):            gitAdded,
 		inner:                                           gitAdded,
 		filepath.Join(inner, "f"):                       gitModified,
-		filepath.Join(wt, "keep.txt"):                   gitModified,
-		filepath.Join(wt, "src", "a.go"):                gitClean,
-		filepath.Join(plain, "p.txt"):                   gitClean,
-	} {
-		if got := a.marks.mark(p); got != want {
-			t.Errorf("%s: mark %d, want %d", p, got, want)
-		}
-	}
+	})
 
 	kept := filepath.Join(dir, "kept.txt")
 	a.transfer(filepath.Join(dir, "keep.txt"), kept, false)

@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"maps"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -214,6 +215,10 @@ func TestSublimeProjectJSONCAndPreservation(t *testing.T) {
 		"\t\t\t\"folder_exclude_patterns\": [\"dist\",],\n" +
 		"\t\t\t\"file_exclude_patterns\": [\"*.bak\",],\n" +
 		"\t\t},\n" +
+		"\t\t{\n" +
+		"\t\t\t\"name\": \"Extra\",\n" +
+		"\t\t\t\"path\": \"extra\",\n" +
+		"\t\t},\n" +
 		"\t],\n" +
 		"\t/* Block comment with // inside */\n" +
 		"\t\"settings\": {\n" +
@@ -236,15 +241,19 @@ func TestSublimeProjectJSONCAndPreservation(t *testing.T) {
 		t.Fatalf("folders = %v, want [%s]", a.proj.folders, appDir)
 	}
 
-	a.addFolder(extraDir)
 	snapshot := a.session()
 	legacy := snapshot
-	legacy.ProjectMeta, legacy.FolderMeta = nil, nil
-	for _, ss := range []sessionWindow{legacy, snapshot} {
+	legacy.ProjectMeta, legacy.FolderMeta, legacy.ExtraFolders = nil, nil, nil
+	legacyMulti := snapshot
+	legacyMulti.Folders = []string{appDir, extraDir}
+	legacyMulti.FolderMeta = maps.Clone(snapshot.FolderMeta)
+	legacyMulti.FolderMeta[extraDir] = snapshot.ExtraFolders[0].Meta
+	legacyMulti.ExtraFolders = nil
+	for _, ss := range []sessionWindow{legacy, legacyMulti, snapshot} {
 		a = newApp("")
 		a.restore(ss)
-		if len(a.proj.meta["settings"]) == 0 || len(a.proj.folderMeta[appDir]["name"]) == 0 || !slices.Contains(a.proj.folders, extraDir) {
-			t.Fatal("session lost project metadata or folders")
+		if len(a.proj.meta["settings"]) == 0 || len(a.proj.folderMeta[appDir]["name"]) == 0 || !slices.Equal(a.proj.folders, []string{appDir}) {
+			t.Fatal("session lost project metadata or folder")
 		}
 	}
 	if err := a.saveProject(projPath); err != nil {
@@ -266,6 +275,24 @@ func TestSublimeProjectJSONCAndPreservation(t *testing.T) {
 	if len(raw.Folders) != 2 {
 		t.Fatalf("folders len = %d, want 2", len(raw.Folders))
 	}
+	if raw.Folders[1]["name"] != "Extra" || raw.Folders[1]["path"] != "extra" {
+		t.Fatalf("second folder metadata lost: %#v", raw.Folders[1])
+	}
+	// Save Project As to a subdirectory recalculates relative paths for extra folders.
+	subProj := filepath.Join(appDir, "sub.sublime-project")
+	if err := a.saveProject(subProj); err != nil {
+		t.Fatalf("saveProject sub: %v", err)
+	}
+	subSaved, err := os.ReadFile(subProj)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var subRaw struct {
+		Folders []map[string]any `json:"folders"`
+	}
+	if err := json.Unmarshal(subSaved, &subRaw); err != nil || len(subRaw.Folders) != 2 || subRaw.Folders[1]["path"] != "../extra" {
+		t.Fatalf("sub saveProject extra path = %#v, err=%v", subRaw.Folders, err)
+	}
 	if raw.Folders[0]["name"] != "Main App" || raw.Folders[0]["path"] != "app" {
 		t.Fatalf("first folder metadata lost: %#v", raw.Folders[0])
 	}
@@ -274,9 +301,6 @@ func TestSublimeProjectJSONCAndPreservation(t *testing.T) {
 	}
 	if _, ok := raw.Folders[0]["file_exclude_patterns"]; !ok {
 		t.Fatalf("file_exclude_patterns lost: %#v", raw.Folders[0])
-	}
-	if raw.Folders[1]["path"] != "extra" {
-		t.Fatalf("second folder path = %v, want extra", raw.Folders[1]["path"])
 	}
 	if raw.Settings["tab_size"] != float64(2) || raw.Settings["homepage"] != "https://example.com//not-a-comment/*ok*/" {
 		t.Fatalf("top-level settings lost: %#v", raw.Settings)
@@ -399,9 +423,9 @@ func TestRenamedProjectInQuickSwitch(t *testing.T) {
 	a.l.addRecent(nil, []string{from})
 	a.renamed(from, to)
 	a.showWorkspaces()
-	items := a.panel.list("")
-	if a.proj.path != to || len(items) != 1 || items[0].label != "new" {
-		t.Fatalf("project %q, items %+v", a.proj.path, items)
+	curKey, showCur, recents := a.projectPickerMatches("")
+	if a.projPicker == nil || a.proj.path != to || curKey != to || !showCur || len(recents) != 0 || projectLabel(curKey) != "new" {
+		t.Fatalf("project %q, picker cur=%q show=%v recents=%v", a.proj.path, curKey, showCur, recents)
 	}
 }
 
