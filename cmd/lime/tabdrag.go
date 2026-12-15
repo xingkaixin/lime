@@ -77,11 +77,6 @@ func (a *app) handleTabPointer(row ui.Element, g *group, d *doc, ev ui.PointerEv
 				g.bar = b
 			}
 		}
-		if len(g.docs) > 0 && g.docs[0].tabEl.Valid() {
-			if w := g.docs[0].tabEl.LayoutBounds().W; w > 0 {
-				g.tabW = w
-			}
-		}
 		b := g.bar
 		t.out = t.at.Y < b.Y-b.H/2 || t.at.Y > b.Y+b.H*3/2 || t.at.X < b.X || t.at.X > b.X+b.W
 		a.makeWay(g)
@@ -111,17 +106,33 @@ func (a *app) handleTabPointer(row ui.Element, g *group, d *doc, ev ui.PointerEv
 
 func (a *app) alone() bool { return a.win != nil && a.docCount() == 1 }
 
+func docTabWidth(d *doc) float32 {
+	return d.tabEl.LayoutBounds().W
+}
+
 func (a *app) makeWay(g *group) {
 	t := a.drag
-	if t == nil || !t.on || t.out || t.g != g || g.tabW <= 0 {
+	if t == nil || !t.on || t.out || t.g != g {
 		return
 	}
 	i := slices.Index(g.docs, t.d)
 	if i < 0 {
 		return
 	}
-	to := int((t.at.X - t.grab.X + g.tabW/2 - g.bar.X + g.scroll) / g.tabW)
-	to = min(max(to, 0), len(g.docs)-1)
+	// Compare the dragged tab's left edge to the other tabs without its slot.
+	x := t.at.X - t.grab.X - g.docs[0].tabEl.LayoutBounds().X + g.scroll
+	to := 0
+	for _, d := range g.docs {
+		if d == t.d {
+			continue
+		}
+		w := docTabWidth(d)
+		if x < w/2 {
+			break
+		}
+		x -= w
+		to++
+	}
 	if to == i {
 		return
 	}
@@ -158,12 +169,7 @@ func (a *app) startDragScroll(g *group) {
 
 func (a *app) stepDragScroll(g *group) {
 	a.stopDragScroll(g)
-	avail := g.bar.W - newTabSlotW
-	if avail <= 0 || float32(len(g.docs))*tabMinW <= avail {
-		return
-	}
-	room := max(avail-tabNavWidth, 0)
-	over := float32(len(g.docs))*tabMinW - room
+	_, room, over, _ := tabSpace(g.bar.W, len(g.docs))
 	if over <= 0 {
 		return
 	}
@@ -224,7 +230,8 @@ func (a *app) draggedTab() {
 			}
 			ghost := ui.Row().Style(
 				style.Position(style.Absolute),
-				style.Align(style.Center), style.Gap(6), style.Padding(0, 6, 0, 14),
+				style.Align(style.Center), style.Gap(7), style.Padding(0, 8, 0, 13),
+				style.Radius(cardRadius, cardRadius, 0, 0),
 				style.Dynamic(func() style.Attr {
 					a.dragRev.Get()
 					a.l.rev.Get()
@@ -235,9 +242,11 @@ func (a *app) draggedTab() {
 					}
 					s := a.scheme
 					b := t.g.bar
+					w := docTabWidth(t.d)
+					h := max(float32(tabHeight), b.H-2)
 					x, y := t.at.X-t.grab.X, t.at.Y-t.grab.Y
 					if !t.out {
-						x, y = min(max(x, b.X), b.X+b.W-t.g.tabW), b.Y
+						x, y = min(max(x, b.X), max(b.X, b.X+b.W-w)), b.Y+b.H-h
 					}
 					shadow := style.BoxShadow{X: 0, Y: 1, Blur: 4, Spread: 0, Color: style.RGB(0, 0, 0).Alpha(0.15)}
 					opacity := float32(1)
@@ -247,7 +256,7 @@ func (a *app) draggedTab() {
 					}
 					return style.Of(
 						style.Left(x), style.Top(y),
-						style.Width(t.g.tabW), style.Height(b.H),
+						style.Width(w), style.Height(h),
 						style.Background(s.bg), style.Shadow(shadow), style.Opacity(opacity),
 					)
 				}),
@@ -313,11 +322,16 @@ func (a *app) dropTab(t *tabDrag) {
 func (a *app) barAt(x, y float32) (gi, i int, ok bool) {
 	for gi, g := range a.groups {
 		if b := g.bar; x >= b.X && x < b.X+b.W && y >= b.Y && y < b.Y+b.H {
-			i := len(g.docs)
-			if g.tabW > 0 {
-				i = int((x - b.X + g.scroll) / g.tabW)
+			pos := x - b.X + g.scroll
+			var cur float32
+			for idx, d := range g.docs {
+				w := docTabWidth(d)
+				if pos < cur+w/2 {
+					return gi, idx, true
+				}
+				cur += w
 			}
-			return gi, i, true
+			return gi, len(g.docs), true
 		}
 	}
 	return 0, 0, false

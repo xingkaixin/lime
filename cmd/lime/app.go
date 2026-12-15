@@ -221,7 +221,6 @@ type group struct {
 	active int
 	bar            ui.Rect
 	barEl          ui.Element
-	tabW           float32
 	scroll         float32
 	scrollSig      *ui.Signal[float32]
 	dragTickCancel func()
@@ -470,13 +469,14 @@ type app struct {
 	titleName  string
 	titleDirty bool
 
-	posDoc     *doc
-	posVer     uint64
-	posLine    int
-	posByteCol int
-	posCol     int
-	posLocale  string
-	posText    string
+	posDoc      *doc
+	posVer      uint64
+	posLine     int
+	posByteCol  int
+	posCol      int
+	posLocale   string
+	posLineText string
+	posColText  string
 
 	layoutRev    *ui.Signal[uint64]
 	tabsRev      *ui.Signal[uint64]

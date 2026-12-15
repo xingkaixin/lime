@@ -208,6 +208,11 @@ func TestProjectPickerUIAndTitleBar(t *testing.T) {
 		t.Fatalf("after picking alpha: picker=%v project=%q", a.projPicker, a.projectKey())
 	}
 
+	if err := tt.Click(locales.TitleQuickOpen()); err != nil || a.panel == nil {
+		t.Fatalf("title bar did not open Goto Anything: %v", err)
+	}
+	tt.Key(0, ui.KeyEscape)
+
 	// Title bar keeps showing the project name even when the sidebar is hidden.
 	a.showPanel(noPanel)
 	tt.Frame()

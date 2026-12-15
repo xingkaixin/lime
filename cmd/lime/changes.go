@@ -521,7 +521,13 @@ func (a *app) gitTabs() {
 			a.touchSide()
 		}
 	})
-	ui.Row().Style(s.Width(s.Fill), s.Padding(0, 8, 8, 8), s.Align(s.Center)).Children(func() {
+	ui.Row().Style(
+		s.Width(s.Fill), s.Padding(0, 8), s.Align(s.Center), s.NoShrink(true),
+		s.Height(func() s.Length {
+			a.l.rev.Get()
+			return s.Px(a.uiTabBarHeight())
+		}),
+	).Children(func() {
 		tabs := ui.TabsBase(a.gitTabSig)
 		tabs.List.Key("gitTabs").Style(
 			s.Gap(2), s.Padding(2), s.Radius(7), s.BorderWidth(1),

@@ -87,6 +87,7 @@ func (a *app) sideBar() {
 						a.readMarks()
 					}
 				})
+				a.filesHeader()
 				a.filesTree()
 			}
 		})
@@ -173,8 +174,80 @@ var filesIcon = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" 
 	</g>
 </svg>`))
 
+var (
+	sidePlusIcon     = ui.MustParseSVG([]byte(`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8h10M8 3v10"/></svg>`))
+	sideCollapseIcon = ui.MustParseSVG([]byte(`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3h7.5A1.5 1.5 0 0 1 14 4.5V12M3.5 6h6A1.5 1.5 0 0 1 11 7.5v5A1.5 1.5 0 0 1 9.5 14h-6A1.5 1.5 0 0 1 2 12.5v-5A1.5 1.5 0 0 1 3.5 6ZM4.5 10h4"/></svg>`))
+	treeChevronDown  = ui.MustParseSVG([]byte(`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 6.5 8 10l3.5-3.5"/></svg>`))
+	treeChevronRight = ui.MustParseSVG([]byte(`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M6.5 4.5 10 8l-3.5 3.5"/></svg>`))
+)
+
+func (a *app) filesHeader() {
+	c := ui.Current()
+	toolBtn := func(icon *ui.SVG, label string, onClick func()) {
+		btn := ui.ButtonBase().Style(
+			s.Width(26), s.Height(24), s.Radius(5), s.NoShrink(true),
+			s.Align(s.Center), s.Justify(s.Center),
+			colorFadeAnim,
+			s.Dynamic(func() s.Attr {
+				a.l.rev.Get()
+				c.Theme()
+				return s.Hover(s.Background(a.shell().hover))
+			}),
+		).Label(label).Tooltip(label).OnClick(onClick)
+		btn.Children(func() {
+			ui.Icon(icon).Style(
+				s.Width(15), s.Height(15),
+				s.TextColor(func() s.Color {
+					a.l.rev.Get()
+					c.Theme()
+					return a.shell().sub
+				}),
+			)
+		})
+	}
+	ui.Row().Style(
+		s.Width(s.Fill), s.NoShrink(true), s.Padding(0, sideBarInset, 0, sideBarInset+10), s.Gap(2), s.Align(s.Center),
+		s.Height(func() s.Length {
+			a.l.rev.Get()
+			return s.Px(a.uiTabBarHeight())
+		}),
+	).Children(func() {
+		ui.Text(locales.SideBarFilesHeader()).Style(
+			s.SingleLine(true), s.FontWeight(s.Semibold),
+			s.Dynamic(func() s.Attr {
+				a.l.rev.Get()
+				c.Theme()
+				return s.Of(s.FontSize(a.uiFontSize(-1)), s.TextColor(a.shell().sub))
+			}),
+		)
+		ui.Box().Style(s.Grow(1))
+		toolBtn(sidePlusIcon, locales.SideBarNewFile(), func() {
+			a.revealPath = a.proj.folders[0]
+			a.startCreate(a.revealPath, false)
+		})
+		toolBtn(sideCollapseIcon, locales.SideBarCollapseAll(), a.collapseAllFolders)
+	})
+}
+
+func (a *app) collapseAllFolders() {
+	changed := false
+	for dir, open := range a.proj.open {
+		if slices.Contains(a.proj.folders, dir) {
+			continue
+		}
+		if *open {
+			*open = false
+			changed = true
+		}
+	}
+	if changed {
+		a.proj.treeValid = false
+		a.touchSide()
+	}
+}
+
 func (a *app) panelButtons() {
-	ui.Row().Style(s.Gap(2)).Children(func() {
+	ui.Row().Style(s.Gap(3), s.Align(s.Center)).Children(func() {
 		a.panelButton(filesPanel, filesIcon, locales.SideBarFilesPanel(), "toggle_files_panel")
 		a.panelButton(gitPanel, branchIcon, locales.SideBarGitPanel(), "toggle_git_panel")
 		a.terminalPanelButton()
@@ -191,9 +264,18 @@ func (a *app) panelButton(p sidePanel, icon *ui.SVG, label, id string) {
 		onSig.Set(v)
 	})
 	btn := ui.ToggleBase(onSig).Key(id).Style(
-		s.Width(22), s.Height(20), s.Radius(4), s.Align(s.Center), s.Justify(s.Center),
-		s.Hover(s.Background(s.Palette.SurfaceHover)),
+		s.Width(26), s.Height(22), s.Radius(5), s.NoShrink(true),
+		s.Align(s.Center), s.Justify(s.Center),
 		colorFadeAnim,
+		s.Dynamic(func() s.Attr {
+			a.l.rev.Get()
+			c.Theme()
+			ch := a.shell()
+			if onSig.Get() {
+				return s.Of(s.Background(ch.picked), s.Hover(s.Background(ch.pickedHover)))
+			}
+			return s.Of(s.Background(s.Transparent), s.Hover(s.Background(ch.hover)))
+		}),
 	).Label(label).Tooltip(func() string {
 		a.l.rev.Get()
 		tip := label
@@ -204,28 +286,21 @@ func (a *app) panelButton(p sidePanel, icon *ui.SVG, label, id string) {
 	}).OnClick(func() { a.run(id) })
 	btn.Children(func() {
 		ui.Icon(icon).Style(
-			s.Width(treeIcon), s.Height(treeIcon),
+			s.Width(15), s.Height(15),
 			s.TextColor(func() s.Color {
 				a.l.rev.Get()
 				c.Theme()
 				ch := a.shell()
 				if onSig.Get() {
-					return ch.text
+					return ch.ink
 				}
-				return ch.muted
+				return ch.sub
 			}),
 		)
 	})
 }
 
 var (
-	worktreeIcon = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">
-	<g fill="none" stroke="#4c4f69" stroke-linecap="round" stroke-linejoin="round">
-		<path d="M4.5 4.5H12c.83 0 1.5.67 1.5 1.5v6c0 .83-.67 1.5-1.5 1.5H2A1.5 1.5 0 01.5 12V3.5a1 1 0 011-1h5a1 1 0 011 1v1" />
-		<circle cx="7" cy="9" r="1.5" />
-		<path d="M8.5 9h3" />
-	</g>
-</svg>`))
 	branchIcon = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">
 	<g fill="none" stroke="#4c4f69" stroke-linecap="round" stroke-linejoin="round">
 		<circle cx="4.5" cy="3.5" r="1.5" />
@@ -245,14 +320,16 @@ var (
 func (a *app) gitButton(icon *ui.SVG, text func() string, label string, onClick func()) ui.Element {
 	c := ui.Current()
 	btn := ui.ButtonBase().Key(label).Style(
-		s.AlignSelf(s.Center), s.Padding(0, 6), s.Gap(5), s.Radius(4),
+		s.AlignSelf(s.Center), s.Padding(0, 6), s.Gap(5), s.Radius(5),
 		s.Align(s.Center), s.Shrink(1), s.MinWidth(0), s.Overflow(s.ClipX),
-		s.Hover(s.Background(s.Palette.SurfaceHover)),
 		colorFadeAnim,
-		s.Height(func() s.Length {
+		s.Dynamic(func() s.Attr {
 			a.l.rev.Get()
 			c.Theme()
-			return s.Px(max(22, a.uiFontSize(-1)+10))
+			return s.Of(
+				s.Height(max(float32(26), a.uiFontSize(-1)+14)),
+				s.Hover(s.Background(a.shell().hover)),
+			)
 		}),
 	).Label(label).Tooltip(label).OnClick(onClick)
 	btn.Children(func() {
@@ -262,25 +339,33 @@ func (a *app) gitButton(icon *ui.SVG, text func() string, label string, onClick 
 				s.TextColor(func() s.Color {
 					a.l.rev.Get()
 					c.Theme()
-					return a.shell().muted
+					return a.shell().sub
 				}),
 			)
 		}
 		ui.Text(text).Style(
 			s.SingleLine(true), s.Ellipsis("…"), s.Shrink(1), s.MinWidth(0),
+			s.FontFeatures("tnum"),
 			s.Dynamic(func() s.Attr {
 				a.l.rev.Get()
 				c.Theme()
-				return s.Of(s.FontSize(a.uiFontSize(-1)), s.TextColor(a.shell().muted))
+				return s.Of(s.FontSize(a.uiFontSize(-1)), s.TextColor(a.shell().sub))
 			}),
 		)
 	})
 	return btn
 }
 
-// treeIcon and treeGap size a row's icon and the room after it, which
-// each level indents by, as Sublime Text's side bar does.
-const treeIcon, treeGap = 16, 6
+const (
+	sideBarInset   = 8
+	treeIcon       = 15
+	treeGap        = 5
+	treeDisclosure = 12
+	treeIndent     = 16
+	treePadLeft    = 4
+	treePadRight   = 9
+	treeRowHeight  = 26
+)
 
 var treeMotionAnim = ui.Animate(&ui.Transition{
 	Animation: ui.Animation{Duration: 200 * time.Millisecond, Ease: ui.EaseOut},
@@ -425,7 +510,7 @@ func (a *app) filesTree() {
 		dragOver := ui.NewSignal(false)
 		if it.isDir {
 			open := it.open
-			row := a.treeRow(it.path, it.name, it.depth, func() rowIcon {
+			row := a.treeRow(it.path, it.name, it.depth, true, open, func() rowIcon {
 				a.sideRev.Get()
 				return a.folderIcon(*open)
 			}, func() bool { return false }, dragOver).
@@ -450,7 +535,7 @@ func (a *app) filesTree() {
 			}
 			return
 		}
-		row := a.treeRow(it.path, it.name, it.depth, func() rowIcon {
+		row := a.treeRow(it.path, it.name, it.depth, false, nil, func() rowIcon {
 			a.l.rev.Get()
 			return a.fileIcon(it.path)
 		}, func() bool {
@@ -470,7 +555,7 @@ func (a *app) filesTree() {
 		treeSource(row, it.path, dragging)
 	})
 	list.Style(
-		s.Grow(1), s.Width(s.Fill),
+		s.Grow(1), s.Width(s.Fill), s.Padding(0, sideBarInset, sideBarInset, sideBarInset),
 		s.Cursor(func() s.CursorShape {
 			if dragging.Get() && c.Modifiers()&copyMods != 0 {
 				return s.CursorCopy
@@ -514,8 +599,8 @@ func (a *app) treeInput(cr *creation, depth int) {
 			a.l.rev.Get()
 			t := c.Theme()
 			return s.Of(
-				s.Height(max(t.Space(7), t.FontSize+14)),
-				s.Padding(0, t.Space(2), 0, t.Space(2)+(treeIcon+treeGap)*float32(depth)),
+				s.Height(max(float32(treeRowHeight), t.FontSize+13)),
+				s.Padding(0, treePadRight, 0, treePadLeft+treeIndent*float32(depth)+treeDisclosure+treeGap),
 			)
 		}),
 	).Children(func() {
@@ -577,8 +662,8 @@ func (a *app) treeRenameInput(rn *renaming, depth int, open *bool, reveal func()
 				a.l.rev.Get()
 				t := c.Theme()
 				return s.Of(
-					s.Height(max(t.Space(7), t.FontSize+14)),
-					s.Padding(0, t.Space(2), 0, t.Space(2)+(treeIcon+treeGap)*float32(depth)),
+					s.Height(max(float32(treeRowHeight), t.FontSize+13)),
+					s.Padding(0, treePadRight, 0, treePadLeft+treeIndent*float32(depth)+treeDisclosure+treeGap),
 				)
 			}),
 		).Children(func() {
@@ -629,9 +714,8 @@ func (a *app) treeRenameInput(rn *renaming, depth int, open *bool, reveal func()
 				s.Width(s.Fill),
 				s.Dynamic(func() s.Attr {
 					a.l.rev.Get()
-					t := c.Theme()
-					indent := t.Space(2) + (treeIcon+treeGap)*float32(depth) + treeIcon + treeGap
-					return s.Of(s.Padding(2, t.Space(2), 4, indent))
+					indent := float32(treePadLeft) + treeIndent*float32(depth) + treeDisclosure + treeGap + treeIcon + treeGap
+					return s.Of(s.Padding(2, treePadRight, 4, indent))
 				}),
 			).Children(func() {
 				ui.Text(rn.errSig).Style(
@@ -660,7 +744,7 @@ func (a *app) treeRenameInput(rn *renaming, depth int, open *bool, reveal func()
 	})
 }
 
-func (a *app) treeRow(path, name string, depth int, icon func() rowIcon, selected func() bool, dragOver *ui.Signal[bool]) ui.Element {
+func (a *app) treeRow(path, name string, depth int, isDir bool, open *bool, icon func() rowIcon, selected func() bool, dragOver *ui.Signal[bool]) ui.Element {
 	c := ui.Current()
 	hovered := ui.NewSignal(false)
 	row := ui.Row().Style(
@@ -668,65 +752,127 @@ func (a *app) treeRow(path, name string, depth int, icon func() rowIcon, selecte
 		s.Dynamic(func() s.Attr {
 			a.l.rev.Get()
 			t := c.Theme()
+			ch := a.shell()
 			bg := s.Transparent
 			switch {
 			case dragOver.Get():
-				bg = a.scheme.accent.Alpha(0.08)
+				bg = a.scheme.accent.Alpha(0.10)
+			case selected() && hovered.Get():
+				bg = ch.pickedHover
 			case selected():
-				bg = s.Palette.Accent
+				bg = ch.picked
 			case hovered.Get():
-				if c.Vibrancy().Get() {
-					bg = a.shell().hover
-				} else {
-					bg = s.Palette.SurfaceHover
-				}
+				bg = ch.hover
 			}
 			return s.Of(
-				s.Height(max(t.Space(7), t.FontSize+14)),
-				s.Padding(0, t.Space(2), 0, t.Space(2)+(treeIcon+treeGap)*float32(depth)),
-				s.Radius(t.Radius),
+				s.Height(max(float32(treeRowHeight), t.FontSize+13)),
+				s.Padding(0, treePadRight, 0, treePadLeft+treeIndent*float32(depth)),
+				s.Radius(6),
 				s.Background(bg),
 			)
 		}),
-	).Role(ui.RoleTreeItem).Level(depth + 1).Label(name).Selected(selected).OnHover(func(in bool) {
+	).Role(ui.RoleTreeItem).Level(depth + 1).Label(name).Checked(selected).OnHover(func(in bool) {
 		hovered.Set(in)
 	})
 
-	colors := func() (tint, text s.Color) {
+	colors := func() (tint, text s.Color, sel bool) {
 		a.l.rev.Get()
 		a.sideRev.Get()
 		c.Theme()
+		ch := a.shell()
 		ic := icon()
-		tint, text = ic.tint(a.scheme.chrome().muted), s.Palette.Text
-		if selected() {
-			return s.Palette.AccentText, s.Palette.AccentText
+		sel = selected()
+		if sel {
+			return ch.ink, ch.ink, true
 		}
-		switch m := a.marks.mark(path); m {
-		case gitClean:
-		case gitIgnored:
-			tint, text = tint.Alpha(0.5), text.Alpha(0.5)
-		default:
-			text = a.scheme.gitTint(m)
+		tint, text = ic.tint(ch.muted), ch.tree
+		if a.marks.mark(path) == gitIgnored {
+			tint, text = tint.Alpha(0.52), ch.muted
 		}
-		return tint, text
+		return tint, text, false
 	}
 
 	row.Children(func() {
+		for lvl := 1; lvl <= depth; lvl++ {
+			x := float32(treePadLeft + (lvl-1)*treeIndent + treeDisclosure/2)
+			ui.Box().Style(
+				s.Position(s.Absolute), s.Left(x), s.Top(0), s.Bottom(0), s.Width(1),
+				s.Background(func() s.Color {
+					a.l.rev.Get()
+					c.Theme()
+					return a.shell().hair
+				}),
+			).PassThrough(true)
+		}
+		if isDir && open != nil {
+			ui.Icon(func() *ui.SVG {
+				a.sideRev.Get()
+				if *open {
+					return treeChevronDown
+				}
+				return treeChevronRight
+			}).Style(
+				s.Width(treeDisclosure), s.Height(treeDisclosure), s.NoShrink(true),
+				s.TextColor(func() s.Color {
+					a.l.rev.Get()
+					c.Theme()
+					ch := a.shell()
+					if selected() {
+						return ch.ink
+					}
+					return ch.muted
+				}),
+			)
+		} else {
+			ui.Box().Style(s.Width(treeDisclosure), s.Height(treeDisclosure), s.NoShrink(true))
+		}
 		ui.Dynamic(func() {
 			a.l.rev.Get()
 			a.sideRev.Get()
 			c.Theme()
 			ic := icon()
-			tint, _ := colors()
+			tint, _, _ := colors()
 			ic.view(treeIcon, tint)
 		})
 		ui.Text(name).Style(
-			s.SingleLine(true), s.Ellipsis("…"), s.Shrink(1), s.MinWidth(0),
-			s.TextColor(func() s.Color {
-				_, text := colors()
-				return text
+			s.SingleLine(true), s.Ellipsis("…"), s.Grow(1), s.Shrink(1), s.MinWidth(0),
+			s.Margin(0, 0, 0, 2),
+			s.Dynamic(func() s.Attr {
+				_, text, sel := colors()
+				if sel {
+					return s.Of(s.TextColor(text), s.FontWeight(s.Semibold))
+				}
+				return s.Of(s.TextColor(text), s.FontWeight(s.Regular))
 			}),
 		)
+		if depth > 0 {
+			ui.Show(func() bool {
+				a.sideRev.Get()
+				return a.marks.lookup(path).label != ""
+			}, func() {
+				ui.Text(func() string {
+					a.sideRev.Get()
+					return a.marks.lookup(path).label
+				}).Style(
+					s.NoShrink(true), s.FontWeight(s.Medium),
+					s.Dynamic(func() s.Attr {
+						a.l.rev.Get()
+						a.sideRev.Get()
+						c.Theme()
+						m := a.marks.mark(path)
+						col := a.scheme.gitTint(m)
+						if selected() {
+							col = a.shell().ink
+						}
+						attrs := []s.Attr{s.FontSize(a.uiFontSize(-2)), s.TextColor(col)}
+						if fam := a.set.font().Family; fam != "" {
+							attrs = append(attrs, s.Font(fam))
+						}
+						return s.Of(attrs...)
+					}),
+				)
+			})
+		}
 	})
 	return row
 }

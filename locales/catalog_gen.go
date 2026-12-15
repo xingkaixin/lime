@@ -4028,18 +4028,6 @@ func (msgs Messages) CommitUnchangedLines(count int) string {
 	return Catalog.Format(msgs.locale, "commitUnchangedLines", map[string]any{"count": count})
 }
 
-// GitSwitchBranch says "Switch Branch"
-// in the language the app shows.
-func GitSwitchBranch() string {
-	return i18n.Say(func(l string) string { return In(l).GitSwitchBranch() })
-}
-
-// GitSwitchBranch says "Switch Branch"
-// in the language of msgs.
-func (msgs Messages) GitSwitchBranch() string {
-	return Catalog.Format(msgs.locale, "gitSwitchBranch", nil)
-}
-
 // GitSwitchWorktree says "Switch Worktree"
 // in the language the app shows.
 func GitSwitchWorktree() string {
@@ -4336,16 +4324,28 @@ func (msgs Messages) StatusSelections(count int) string {
 	return Catalog.Format(msgs.locale, "statusSelections", map[string]any{"count": count})
 }
 
-// StatusPosition says "Line {line, number, ::group-off}, Column {column, number, ::group-off}"
+// StatusLine says "Line {line, number, ::group-off}"
 // in the language the app shows.
-func StatusPosition(line int, column int) string {
-	return i18n.Say(func(l string) string { return In(l).StatusPosition(line, column) })
+func StatusLine(line int) string {
+	return i18n.Say(func(l string) string { return In(l).StatusLine(line) })
 }
 
-// StatusPosition says "Line {line, number, ::group-off}, Column {column, number, ::group-off}"
+// StatusLine says "Line {line, number, ::group-off}"
 // in the language of msgs.
-func (msgs Messages) StatusPosition(line int, column int) string {
-	return Catalog.Format(msgs.locale, "statusPosition", map[string]any{"line": line, "column": column})
+func (msgs Messages) StatusLine(line int) string {
+	return Catalog.Format(msgs.locale, "statusLine", map[string]any{"line": line})
+}
+
+// StatusColumn says "Col {column, number, ::group-off}"
+// in the language the app shows.
+func StatusColumn(column int) string {
+	return i18n.Say(func(l string) string { return In(l).StatusColumn(column) })
+}
+
+// StatusColumn says "Col {column, number, ::group-off}"
+// in the language of msgs.
+func (msgs Messages) StatusColumn(column int) string {
+	return Catalog.Format(msgs.locale, "statusColumn", map[string]any{"column": column})
 }
 
 // StatusSelectedChars says "{count, plural, one {# character selected} other {# characters selected}}"
@@ -4388,25 +4388,25 @@ func (msgs Messages) StatusSyntax(name string) string {
 	return Catalog.Format(msgs.locale, "statusSyntax", map[string]any{"name": name})
 }
 
-// StatusSpaces says "Spaces: {size}"
+// StatusSpaces says "Spaces {size}"
 // in the language the app shows.
 func StatusSpaces(size int) string {
 	return i18n.Say(func(l string) string { return In(l).StatusSpaces(size) })
 }
 
-// StatusSpaces says "Spaces: {size}"
+// StatusSpaces says "Spaces {size}"
 // in the language of msgs.
 func (msgs Messages) StatusSpaces(size int) string {
 	return Catalog.Format(msgs.locale, "statusSpaces", map[string]any{"size": size})
 }
 
-// StatusTabSize says "Tab Size: {size}"
+// StatusTabSize says "Tabs {size}"
 // in the language the app shows.
 func StatusTabSize(size int) string {
 	return i18n.Say(func(l string) string { return In(l).StatusTabSize(size) })
 }
 
-// StatusTabSize says "Tab Size: {size}"
+// StatusTabSize says "Tabs {size}"
 // in the language of msgs.
 func (msgs Messages) StatusTabSize(size int) string {
 	return Catalog.Format(msgs.locale, "statusTabSize", map[string]any{"size": size})
@@ -7014,4 +7014,100 @@ func DialogProjectAlreadyInUse(name string) string {
 // in the language of msgs.
 func (msgs Messages) DialogProjectAlreadyInUse(name string) string {
 	return Catalog.Format(msgs.locale, "dialogProjectAlreadyInUse", map[string]any{"name": name})
+}
+
+// TitleWorktreeAndBranch says "Worktree and Branch"
+// in the language the app shows.
+func TitleWorktreeAndBranch() string {
+	return i18n.Say(func(l string) string { return In(l).TitleWorktreeAndBranch() })
+}
+
+// TitleWorktreeAndBranch says "Worktree and Branch"
+// in the language of msgs.
+func (msgs Messages) TitleWorktreeAndBranch() string {
+	return Catalog.Format(msgs.locale, "titleWorktreeAndBranch", nil)
+}
+
+// TitleWorktreeItem says "Worktree: {name}"
+// in the language the app shows.
+func TitleWorktreeItem(name string) string {
+	return i18n.Say(func(l string) string { return In(l).TitleWorktreeItem(name) })
+}
+
+// TitleWorktreeItem says "Worktree: {name}"
+// in the language of msgs.
+func (msgs Messages) TitleWorktreeItem(name string) string {
+	return Catalog.Format(msgs.locale, "titleWorktreeItem", map[string]any{"name": name})
+}
+
+// TitleBranchItem says "Branch: {name}"
+// in the language the app shows.
+func TitleBranchItem(name string) string {
+	return i18n.Say(func(l string) string { return In(l).TitleBranchItem(name) })
+}
+
+// TitleBranchItem says "Branch: {name}"
+// in the language of msgs.
+func (msgs Messages) TitleBranchItem(name string) string {
+	return Catalog.Format(msgs.locale, "titleBranchItem", map[string]any{"name": name})
+}
+
+// TitleQuickOpen says "Quick Open"
+// in the language the app shows.
+func TitleQuickOpen() string {
+	return i18n.Say(func(l string) string { return In(l).TitleQuickOpen() })
+}
+
+// TitleQuickOpen says "Quick Open"
+// in the language of msgs.
+func (msgs Messages) TitleQuickOpen() string {
+	return Catalog.Format(msgs.locale, "titleQuickOpen", nil)
+}
+
+// TitleToggleSplit says "Toggle Split"
+// in the language the app shows.
+func TitleToggleSplit() string {
+	return i18n.Say(func(l string) string { return In(l).TitleToggleSplit() })
+}
+
+// TitleToggleSplit says "Toggle Split"
+// in the language of msgs.
+func (msgs Messages) TitleToggleSplit() string {
+	return Catalog.Format(msgs.locale, "titleToggleSplit", nil)
+}
+
+// SideBarFilesHeader says "Files"
+// in the language the app shows.
+func SideBarFilesHeader() string {
+	return i18n.Say(func(l string) string { return In(l).SideBarFilesHeader() })
+}
+
+// SideBarFilesHeader says "Files"
+// in the language of msgs.
+func (msgs Messages) SideBarFilesHeader() string {
+	return Catalog.Format(msgs.locale, "sideBarFilesHeader", nil)
+}
+
+// SideBarNewFile says "New File…"
+// in the language the app shows.
+func SideBarNewFile() string {
+	return i18n.Say(func(l string) string { return In(l).SideBarNewFile() })
+}
+
+// SideBarNewFile says "New File…"
+// in the language of msgs.
+func (msgs Messages) SideBarNewFile() string {
+	return Catalog.Format(msgs.locale, "sideBarNewFile", nil)
+}
+
+// SideBarCollapseAll says "Collapse All Folders"
+// in the language the app shows.
+func SideBarCollapseAll() string {
+	return i18n.Say(func(l string) string { return In(l).SideBarCollapseAll() })
+}
+
+// SideBarCollapseAll says "Collapse All Folders"
+// in the language of msgs.
+func (msgs Messages) SideBarCollapseAll() string {
+	return Catalog.Format(msgs.locale, "sideBarCollapseAll", nil)
 }

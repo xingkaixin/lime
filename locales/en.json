@@ -462,7 +462,6 @@
   "@commitUnchangedLines": {
     "placeholders": { "count": { "type": "int", "example": "12" } }
   },
-  "gitSwitchBranch": "Switch Branch",
   "gitSwitchWorktree": "Switch Worktree",
   "gitBranchPlaceholder": "Switch Branch or Apply Stash",
   "gitCurrent": "Current",
@@ -507,12 +506,13 @@
   "@statusSelections": {
     "placeholders": { "count": { "type": "int", "example": "3" } }
   },
-  "statusPosition": "Line {line, number, ::group-off}, Column {column, number, ::group-off}",
-  "@statusPosition": {
-    "placeholders": {
-      "line": { "type": "int", "example": "12" },
-      "column": { "type": "int", "example": "5" }
-    }
+  "statusLine": "Line {line, number, ::group-off}",
+  "@statusLine": {
+    "placeholders": { "line": { "type": "int", "example": "12" } }
+  },
+  "statusColumn": "Col {column, number, ::group-off}",
+  "@statusColumn": {
+    "placeholders": { "column": { "type": "int", "example": "5" } }
   },
   "statusSelectedChars": "{count, plural, one {# character selected} other {# characters selected}}",
   "@statusSelectedChars": {
@@ -530,11 +530,11 @@
     "description": "The status bar's syntax button, to assistive technology.",
     "placeholders": { "name": { "type": "String", "example": "Go" } }
   },
-  "statusSpaces": "Spaces: {size}",
+  "statusSpaces": "Spaces {size}",
   "@statusSpaces": {
     "placeholders": { "size": { "type": "int", "example": "4" } }
   },
-  "statusTabSize": "Tab Size: {size}",
+  "statusTabSize": "Tabs {size}",
   "@statusTabSize": {
     "placeholders": { "size": { "type": "int", "example": "4" } }
   },
@@ -853,5 +853,19 @@
   "dialogProjectAlreadyInUse": "Project “{name}” is already open or has unsaved changes",
   "@dialogProjectAlreadyInUse": {
     "placeholders": { "name": { "type": "String", "example": "lime.sublime-project" } }
-  }
+  },
+  "titleWorktreeAndBranch": "Worktree and Branch",
+  "titleWorktreeItem": "Worktree: {name}",
+  "@titleWorktreeItem": {
+    "placeholders": { "name": { "type": "String", "example": "main" } }
+  },
+  "titleBranchItem": "Branch: {name}",
+  "@titleBranchItem": {
+    "placeholders": { "name": { "type": "String", "example": "main" } }
+  },
+  "titleQuickOpen": "Quick Open",
+  "titleToggleSplit": "Toggle Split",
+  "sideBarFilesHeader": "Files",
+  "sideBarNewFile": "New File…",
+  "sideBarCollapseAll": "Collapse All Folders"
 }

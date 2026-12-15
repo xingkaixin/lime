@@ -3,6 +3,7 @@ package main
 import (
 	"strings"
 
+	"github.com/egoist/mygo/i18n"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
@@ -17,15 +18,19 @@ type projectPicker struct {
 }
 
 var (
-	pickerCheckIcon = ui.MustParseSVG([]byte(`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8.5 6.5 11.5 12.5 4.5"/></svg>`))
+	pickerCheckIcon  = ui.MustParseSVG([]byte(`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8.5 6.5 11.5 12.5 4.5"/></svg>`))
 	pickerSwitchIcon = ui.MustParseSVG([]byte(`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="2.25" y="3" width="11.5" height="10" rx="1.75"/><path d="M5.5 8h5M8.5 6l2 2-2 2"/></svg>`))
 	pickerNewWinIcon = ui.MustParseSVG([]byte(`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 11 11 5M6 5h5v5"/></svg>`))
-	pickerCloseIcon = ui.MustParseSVG([]byte(`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/></svg>`))
+	pickerCloseIcon  = ui.MustParseSVG([]byte(`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/></svg>`))
 	pickerFolderIcon = ui.MustParseSVG([]byte(`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h3l1.5 1.5h4.5A1.5 1.5 0 0 1 14 6v5.5a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.5z"/></svg>`))
+	titleProjectIcon = ui.MustParseSVG([]byte(`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><path d="M1.5 4a1.5 1.5 0 0 1 1.5-1.5h3l1.7 2H13A1.5 1.5 0 0 1 14.5 6v6a1.5 1.5 0 0 1-1.5 1.5H3A1.5 1.5 0 0 1 1.5 12Z"/></svg>`))
+	titleChevronIcon = ui.MustParseSVG([]byte(`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 6.5 8 10l3.5-3.5"/></svg>`))
+	titleSearchIcon  = ui.MustParseSVG([]byte(`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><path d="M11.5 7a4.75 4.75 0 1 1-9.5 0 4.75 4.75 0 1 1 9.5 0ZM10.3 10.5l3.6 3.5"/></svg>`))
+	titleSplitIcon   = ui.MustParseSVG([]byte(`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><path d="M3 2.3h10a1.5 1.5 0 0 1 1.5 1.5v8.4a1.5 1.5 0 0 1-1.5 1.5H3a1.5 1.5 0 0 1-1.5-1.5V3.8A1.5 1.5 0 0 1 3 2.3ZM8 2.3v11.4"/></svg>`))
 )
 
 func (a *app) uiTitleBarHeight() float32 {
-	return max(float32(34), a.uiFontSize(-1)+22)
+	return max(float32(40), a.uiFontSize(1)+26)
 }
 
 func (a *app) titleBarHeight() float32 {
@@ -116,30 +121,33 @@ func (a *app) pickProjectPicker() {
 	a.promptOpenFolder()
 }
 
-// titleBar is the window's unified top bar, modeled on Zed's: traffic lights,
-// the project switcher button, and the active repository's worktree, branch
-// and sync status.
+// titleBar is the window's unified top bar: traffic lights, project switcher,
+// worktree/branch menu and sync status, drag room, and quick open / split actions.
 func (a *app) titleBar() {
 	c := ui.Current()
-	ui.Column().Style(s.Width(s.Fill), s.NoShrink(true)).Children(func() {
-		ui.Row().Style(
-			s.Width(s.Fill), s.NoShrink(true), s.Gap(4), s.Align(s.Center),
-			s.Dynamic(func() s.Attr {
-				a.l.rev.Get()
-				c.Theme()
-				return s.Of(
-					s.Height(a.titleBarHeight()),
-					s.Background(a.shell().bg),
-				)
-			}),
-		).Children(func() {
+	ui.Row().Style(
+		s.Width(s.Fill), s.NoShrink(true), s.Gap(4), s.Align(s.Center),
+		s.Dynamic(func() s.Attr {
+			a.l.rev.Get()
+			c.Theme()
+			rightPad := float32(12)
+			if tr := c.TitleBar().Get().Right; tr > 0 {
+				rightPad += tr
+			}
+			return s.Of(
+				s.Height(a.titleBarHeight()),
+				s.Padding(0, rightPad, 0, 0),
+				s.Background(a.shell().bg),
+			)
+		}),
+	).Children(func() {
 		lead := ui.Box().Style(
 			s.NoShrink(true), s.Height(s.Fill),
 			s.Width(func() s.Length {
 				if left := c.TitleBar().Get().Left; left > 0 {
 					return s.Px(left + controlsGap/2)
 				}
-				return s.Px(8)
+				return s.Px(12)
 			}),
 		)
 		ui.Show(func() bool { return a.titleBand() > 0 }, func() {
@@ -147,18 +155,19 @@ func (a *app) titleBar() {
 		})
 
 		projBtn := ui.ButtonBase().Style(
-			s.AlignSelf(s.Center), s.Padding(0, 8), s.Gap(4), s.Radius(4),
-			s.Align(s.Center), s.Shrink(1), s.MinWidth(0), s.MaxWidth(220), s.Overflow(s.ClipX),
+			s.AlignSelf(s.Center), s.Padding(0, 8), s.Gap(6), s.Radius(5),
+			s.Align(s.Center), s.Shrink(0.25), s.MinWidth(0), s.MaxWidth(240), s.Overflow(s.ClipX),
 			colorFadeAnim,
 			s.Dynamic(func() s.Attr {
 				a.l.rev.Get()
 				a.pickerRev.Get()
 				c.Theme()
-				h := max(22, a.uiFontSize(-1)+10)
+				ch := a.shell()
+				h := max(float32(26), a.uiFontSize(1)+12)
 				if a.projPicker != nil {
-					return s.Of(s.Height(h), s.Background(a.scheme.accent.Alpha(0.14)))
+					return s.Of(s.Height(h), s.Background(ch.picked), s.Hover(s.Background(ch.pickedHover)))
 				}
-				return s.Of(s.Height(h), s.Background(s.Transparent), s.Hover(s.Background(s.Palette.SurfaceHover)))
+				return s.Of(s.Height(h), s.Background(s.Transparent), s.Hover(s.Background(ch.hover)))
 			}),
 		).Label(locales.MenuQuickSwitchProject()).Tooltip(func() string {
 			a.l.rev.Get()
@@ -173,6 +182,20 @@ func (a *app) titleBar() {
 			return tip
 		}).OnClick(a.toggleProjectPicker)
 		projBtn.Children(func() {
+			ui.Icon(titleProjectIcon).Style(
+				s.Width(16), s.Height(16), s.NoShrink(true),
+				s.TextColor(func() s.Color {
+					a.l.rev.Get()
+					a.sideRev.Get()
+					a.pickerRev.Get()
+					c.Theme()
+					ch := a.shell()
+					if a.projectKey() == "" {
+						return ch.muted
+					}
+					return ch.ink
+				}),
+			)
 			ui.Text(func() string {
 				a.sideRev.Get()
 				if name := a.projectName(); name != "" {
@@ -181,18 +204,28 @@ func (a *app) titleBar() {
 				return locales.TitleOpenRecentProject()
 			}).Style(
 				s.SingleLine(true), s.Ellipsis("…"), s.Shrink(1), s.MinWidth(0),
+				s.FontWeight(s.Semibold),
 				s.Dynamic(func() s.Attr {
 					a.l.rev.Get()
 					a.sideRev.Get()
 					a.pickerRev.Get()
 					c.Theme()
-					col := a.shell().text
+					ch := a.shell()
+					col := ch.text
 					if a.projPicker != nil {
-						col = a.scheme.accent
+						col = ch.ink
 					} else if a.projectKey() == "" {
-						col = a.shell().muted
+						col = ch.muted
 					}
-					return s.Of(s.FontSize(a.uiFontSize(-1)), s.TextColor(col))
+					return s.Of(s.FontSize(a.uiFontSize(1)), s.TextColor(col))
+				}),
+			)
+			ui.Icon(titleChevronIcon).Style(
+				s.Width(12), s.Height(12), s.NoShrink(true),
+				s.TextColor(func() s.Color {
+					a.l.rev.Get()
+					c.Theme()
+					return a.shell().muted
 				}),
 			)
 		})
@@ -201,38 +234,157 @@ func (a *app) titleBar() {
 			a.sideRev.Get()
 			return a.git.root != ""
 		}, func() {
-			a.gitButton(worktreeIcon, func() string {
-				a.sideRev.Get()
-				return a.git.tree
-			}, locales.GitSwitchWorktree(), a.showWorktrees).Style(s.NoShrink(true), s.MaxWidth(120))
-			ui.Text("/").Style(
-				s.NoShrink(true),
+			ui.Box().Style(
+				s.Width(1), s.Height(14), s.Margin(0, 4), s.NoShrink(true),
+				s.Background(func() s.Color {
+					a.l.rev.Get()
+					c.Theme()
+					return a.shell().line
+				}),
+			)
+			repoBtn := ui.ButtonBase().Key("title_repo").Style(
+				s.AlignSelf(s.Center), s.Padding(0, 8), s.Gap(6), s.Radius(5),
+				s.Align(s.Center), s.Shrink(1), s.MinWidth(0), s.MaxWidth(260), s.Overflow(s.ClipX),
+				colorFadeAnim,
 				s.Dynamic(func() s.Attr {
 					a.l.rev.Get()
 					c.Theme()
-					return s.Of(s.FontSize(a.uiFontSize(-1)), s.TextColor(a.shell().muted.Alpha(0.5)))
+					ch := a.shell()
+					return s.Of(
+						s.Height(max(float32(26), a.uiFontSize(0)+13)),
+						s.Background(s.Transparent),
+						s.Hover(s.Background(ch.hover)),
+					)
 				}),
-			)
-			a.gitButton(branchIcon, func() string {
-				a.sideRev.Get()
-				return a.git.branch
-			}, locales.GitSwitchBranch(), a.showBranches).Style(s.MaxWidth(220))
+			).Label(locales.TitleWorktreeAndBranch()).Tooltip(locales.TitleWorktreeAndBranch()).Menu(func(m *ui.Menu) {
+				if a.git.tree != "" {
+					m.Item(locales.TitleWorktreeItem(a.git.tree)).OnClick(a.showWorktrees)
+				}
+				if a.git.branch != "" {
+					m.Item(locales.TitleBranchItem(a.git.branch)).OnClick(a.showBranches)
+				}
+			})
+			repoBtn.Children(func() {
+				ui.Icon(branchIcon).Style(
+					s.Width(15), s.Height(15), s.NoShrink(true),
+					s.TextColor(func() s.Color {
+						a.l.rev.Get()
+						c.Theme()
+						return a.shell().sub
+					}),
+				)
+				ui.Text(func() string {
+					a.sideRev.Get()
+					tree, br := a.git.tree, a.git.branch
+					if tree == "" || tree == br {
+						return br
+					}
+					if br == "" {
+						return tree
+					}
+					return tree + " / " + br
+				}).Style(
+					s.SingleLine(true), s.Ellipsis("…"), s.Shrink(1), s.MinWidth(0),
+					s.Dynamic(func() s.Attr {
+						a.l.rev.Get()
+						c.Theme()
+						return s.Of(s.FontSize(a.uiFontSize(0)), s.TextColor(a.shell().sub))
+					}),
+				)
+				ui.Icon(titleChevronIcon).Style(
+					s.Width(12), s.Height(12), s.NoShrink(true),
+					s.TextColor(func() s.Color {
+						a.l.rev.Get()
+						c.Theme()
+						return a.shell().muted
+					}),
+				)
+			})
 			a.syncButton()
 		})
 
-		spacer := ui.Box().Style(s.Grow(1), s.Height(s.Fill))
+		spacer := ui.Box().Style(s.Grow(1), s.MinWidth(4), s.Height(s.Fill))
 		ui.Show(func() bool { return a.titleBand() > 0 }, func() {
 			spacer.DragWindow()
 		})
-		})
-		ui.Box().Style(
-			s.Width(s.Fill), s.Height(1), s.NoShrink(true),
-			s.Background(func() s.Color {
+
+		searchBtn := ui.ButtonBase().Key("title_search").Style(
+			s.NoShrink(true), s.Radius(5), s.Align(s.Center), s.Justify(s.Center),
+			colorFadeAnim,
+			s.Dynamic(func() s.Attr {
 				a.l.rev.Get()
 				c.Theme()
-				return a.shell().line
+				sz := max(float32(28), a.uiFontSize(1)+14)
+				return s.Of(s.Width(sz), s.Height(sz), s.Hover(s.Background(a.shell().hover)))
 			}),
-		)
+		).Label(locales.TitleQuickOpen()).Tooltip(func() string {
+			a.l.rev.Get()
+			tip := locales.TitleQuickOpen()
+			if k := a.l.keys.text("show_goto"); k != "" {
+				tip += "  " + k
+			}
+			return tip
+		}).OnClick(func() { a.run("show_goto") })
+		searchBtn.Children(func() {
+			ui.Icon(titleSearchIcon).Style(
+				s.Width(16), s.Height(16),
+				s.TextColor(func() s.Color {
+					a.l.rev.Get()
+					c.Theme()
+					return a.shell().sub
+				}),
+			)
+		})
+
+		splitOn := ui.NewSignal(len(a.groups) > 1)
+		ui.Watch(func() bool {
+			a.layoutRev.Get()
+			return len(a.groups) > 1
+		}, func(v, _ bool) {
+			splitOn.Set(v)
+		})
+		splitBtn := ui.ToggleBase(splitOn).Key("title_split").Style(
+			s.NoShrink(true), s.Radius(5), s.Align(s.Center), s.Justify(s.Center),
+			colorFadeAnim,
+			s.Dynamic(func() s.Attr {
+				a.l.rev.Get()
+				c.Theme()
+				ch := a.shell()
+				sz := max(float32(28), a.uiFontSize(1)+14)
+				if splitOn.Get() {
+					return s.Of(s.Width(sz), s.Height(sz), s.Background(ch.picked), s.Hover(s.Background(ch.pickedHover)))
+				}
+				return s.Of(s.Width(sz), s.Height(sz), s.Background(s.Transparent), s.Hover(s.Background(ch.hover)))
+			}),
+		).Label(locales.TitleToggleSplit()).Tooltip(locales.TitleToggleSplit()).OnClick(func() {
+			if len(a.groups) > 1 {
+				a.run(layouts[0].id())
+			} else {
+				a.run(layouts[1].id())
+			}
+		}).ContextMenu(func(m *ui.Menu) {
+			msgs := locales.In(i18n.Locale())
+			for _, l := range layouts {
+				lay := l
+				m.Item(lay.label(msgs)).Checked(a.layout.name == lay.name).OnClick(func() {
+					a.run(lay.id())
+				})
+			}
+		})
+		splitBtn.Children(func() {
+			ui.Icon(titleSplitIcon).Style(
+				s.Width(16), s.Height(16),
+				s.TextColor(func() s.Color {
+					a.l.rev.Get()
+					c.Theme()
+					ch := a.shell()
+					if splitOn.Get() {
+						return ch.ink
+					}
+					return ch.sub
+				}),
+			)
+		})
 	})
 }
 

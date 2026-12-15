@@ -539,37 +539,53 @@ func resolveTerminalLink(link, baseDir string) (path string, line, col int, ok b
 }
 
 func (a *app) workspaceView() {
-	type wsMode struct {
-		open, zoomed, comfortable bool
-	}
-	swapOn(func() wsMode {
-		a.layoutRev.Get()
-		a.l.rev.Get()
-		return wsMode{open: a.term.open, zoomed: a.term.zoomed, comfortable: a.comfortable()}
-	}, func(m wsMode) {
-		if !m.open {
-			a.groupsView()
-			return
+	ui.Column().Style(
+		style.Grow(1), style.Width(style.Fill), style.MinWidth(0), style.MinHeight(0),
+		style.Dynamic(func() style.Attr {
+			a.layoutRev.Get()
+			a.l.rev.Get()
+			if !a.comfortable() {
+				return style.Padding(0)
+			}
+			left := float32(0)
+			if a.side == noPanel {
+				left = sideBarInset
+			}
+			return style.Padding(0, sideBarInset, 0, left)
+		}),
+	).Children(func() {
+		type wsMode struct {
+			open, zoomed, comfortable bool
 		}
-		if m.zoomed {
-			a.terminalPanel()
-			return
-		}
-		if a.set.TerminalSplit < 20 || a.set.TerminalSplit > 85 {
-			a.set.TerminalSplit = defaultTerminalSplit
-		}
-		if a.termSplitSig.Peek() != a.set.TerminalSplit {
-			a.termSplitSig.Set(a.set.TerminalSplit)
-		}
-		sp := ui.SplitVerticalPercent(a.termSplitSig, func() {
-			a.groupsView()
-		}, func() {
-			a.terminalPanel()
+		swapOn(func() wsMode {
+			a.layoutRev.Get()
+			a.l.rev.Get()
+			return wsMode{open: a.term.open, zoomed: a.term.zoomed, comfortable: a.comfortable()}
+		}, func(m wsMode) {
+			if !m.open {
+				a.groupsView()
+				return
+			}
+			if m.zoomed {
+				a.terminalPanel()
+				return
+			}
+			if a.set.TerminalSplit < 20 || a.set.TerminalSplit > 85 {
+				a.set.TerminalSplit = defaultTerminalSplit
+			}
+			if a.termSplitSig.Peek() != a.set.TerminalSplit {
+				a.termSplitSig.Set(a.set.TerminalSplit)
+			}
+			sp := ui.SplitVerticalPercent(a.termSplitSig, func() {
+				a.groupsView()
+			}, func() {
+				a.terminalPanel()
+			})
+			if m.comfortable {
+				sp.Gap(cardGap)
+			}
+			sp.Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0))
 		})
-		if m.comfortable {
-			sp.Gap(0)
-		}
-		sp.Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0))
 	})
 }
 
@@ -577,7 +593,7 @@ func (a *app) terminalPanel() {
 	c := ui.Current()
 	panelAttrs := []style.Attr{style.Grow(1), style.Width(style.Fill), style.MinHeight(0)}
 	if a.comfortable() {
-		panelAttrs = append(panelAttrs, style.Padding(cardGap/2, cardGap/2, cardGap/2, cardGap/2))
+		panelAttrs = append(panelAttrs, style.Padding(cardGap/2, 0, 0, 0))
 	}
 	panel := ui.Column().Key("terminal_panel").Ref(&a.term.panelEl).Style(panelAttrs...)
 	panel.Children(func() {
@@ -947,10 +963,18 @@ func (a *app) terminalPanelButton() {
 		onSig.Set(v)
 	})
 	btn := ui.ToggleBase(onSig).Key("toggle_terminal").Style(
-		style.Width(22), style.Height(20), style.Radius(4),
+		style.Width(26), style.Height(22), style.Radius(5), style.NoShrink(true),
 		style.Align(style.Center), style.Justify(style.Center),
-		style.Hover(style.Background(style.Palette.SurfaceHover)),
 		colorFadeAnim,
+		style.Dynamic(func() style.Attr {
+			a.l.rev.Get()
+			c.Theme()
+			ch := a.shell()
+			if onSig.Get() {
+				return style.Of(style.Background(ch.picked), style.Hover(style.Background(ch.pickedHover)))
+			}
+			return style.Of(style.Background(style.Transparent), style.Hover(style.Background(ch.hover)))
+		}),
 	).Label(locales.TerminalPanel()).Tooltip(func() string {
 		a.l.rev.Get()
 		tip := locales.TerminalPanel()
@@ -961,15 +985,15 @@ func (a *app) terminalPanelButton() {
 	}).OnClick(func() { a.run("toggle_terminal") })
 	btn.Children(func() {
 		ui.Icon(terminalIcon).Style(
-			style.Width(treeIcon), style.Height(treeIcon),
+			style.Width(15), style.Height(15),
 			style.TextColor(func() style.Color {
 				a.l.rev.Get()
 				c.Theme()
 				ch := a.shell()
 				if onSig.Get() {
-					return ch.text
+					return ch.ink
 				}
-				return ch.muted
+				return ch.sub
 			}),
 		)
 	})

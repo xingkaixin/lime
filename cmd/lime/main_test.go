@@ -221,10 +221,13 @@ func TestTabDrag(t *testing.T) {
 	tt := ui.NewTester(a.view, 900, 300)
 	tt.Frame()
 	r, _ := tt.Find("one")
+	r2, _ := tt.Find("two")
+	dist := r2.X - r.X + 10
 	tt.Press(ui.Point{X: r.X + 20, Y: r.Y + 17}, 0)
-	for x := float32(20); x <= 260; x += 20 {
+	for x := float32(20); x <= dist; x += 20 {
 		tt.MoveTo(ui.Point{X: r.X + 20 + x, Y: r.Y + 17})
 	}
+	tt.MoveTo(ui.Point{X: r.X + 20 + dist, Y: r.Y + 17})
 	names := func() (s []string) {
 		for _, d := range a.groups[0].docs {
 			s = append(s, d.name())
@@ -234,7 +237,7 @@ func TestTabDrag(t *testing.T) {
 	if got := names(); !slices.Equal(got, []string{"two", "one", "three"}) || a.current().name() != "one" {
 		t.Fatalf("dragging one past two: %q", got)
 	}
-	tt.Release(ui.Point{X: r.X + 280, Y: r.Y + 17})
+	tt.Release(ui.Point{X: r.X + 20 + dist, Y: r.Y + 17})
 	tt.Frame()
 	if got := names(); !slices.Equal(got, []string{"two", "one", "three"}) || a.drag != nil {
 		t.Fatalf("letting go: %q", got)
@@ -276,7 +279,7 @@ func TestTabOverflow(t *testing.T) {
 	for ; x < g.bar.X+g.bar.W-30; x += 40 {
 		tt.MoveTo(ui.Point{X: x, Y: y})
 	}
-	tt.Advance(time.Second)
+	tt.Advance(2 * time.Second)
 	i := slices.IndexFunc(g.docs, func(d *doc) bool { return d.name() == "02" })
 	if g.scroll < 600 || i < 12 {
 		t.Fatalf("holding a tab at the end: scrolled %v, the tab at %d", g.scroll, i)
@@ -1638,7 +1641,23 @@ func TestGitBar(t *testing.T) {
 	if a.git.tree != "main" || a.git.branch != "main" || !tt.HasText(filepath.Base(dir)) {
 		t.Fatalf("side bar: %q", tt.Texts())
 	}
-	if err := tt.Click(locales.GitSwitchBranch()); err != nil {
+	mainCount := 0
+	for _, txt := range tt.Texts() {
+		if txt == "main" {
+			mainCount++
+		}
+	}
+	if mainCount != 1 || tt.HasText("main / main") {
+		t.Fatalf("expected worktree and branch with same name to display once: %q", tt.Texts())
+	}
+	if err := tt.Click(locales.TitleWorktreeAndBranch()); err != nil {
+		t.Fatal(err)
+	}
+	items := tt.Menu()
+	if !slices.Contains(items, locales.TitleWorktreeItem("main")) || !slices.Contains(items, locales.TitleBranchItem("main")) {
+		t.Fatalf("repo menu missing worktree/branch entries: %q", items)
+	}
+	if err := tt.ChooseMenuItem(locales.TitleBranchItem("main")); err != nil {
 		t.Fatal(err)
 	}
 	if p := a.panel; p == nil || !slices.ContainsFunc(p.list(""), func(it item) bool { return it.label == "topic" }) {
@@ -1646,8 +1665,9 @@ func TestGitBar(t *testing.T) {
 	}
 	a.cancelPanel()
 	a.gitRun("switch", "topic")
-	if a.git.branch != "topic" {
-		t.Fatalf("branch: %q", a.git.branch)
+	tt.Frame()
+	if a.git.branch != "topic" || !tt.HasText("main / topic") {
+		t.Fatalf("branch: %q, texts: %q", a.git.branch, tt.Texts())
 	}
 	if got := a.docAt(file).st.Buffer.String(); got != "topic branch\n" {
 		t.Fatalf("tab: %q", got)

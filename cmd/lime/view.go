@@ -248,16 +248,9 @@ func (a *app) view() {
 			a.layoutRev.Get()
 			return a.side != noPanel
 		}, func() {
-			swapOn(func() bool {
-				a.l.rev.Get()
-				return a.comfortable()
-			}, func(comfortable bool) {
-				sp := ui.Split(a.sideBarW, func() { a.sideBar() }, func() { a.workspaceView() })
-				if comfortable {
-					sp.Gap(0)
-				}
-				sp.Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0))
-			})
+			sp := ui.Split(a.sideBarW, func() { a.sideBar() }, func() { a.workspaceView() })
+			sp.Gap(0)
+			sp.Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0))
 		}, func() {
 			a.workspaceView()
 		})
@@ -272,11 +265,13 @@ func (a *app) view() {
 }
 
 const (
-	tabBarHeight = 34
-	tabMinW      = 92
-	tabIcon      = 14
-	tabBtnSize   = 24
-	tabNavBtnW   = 22
+	tabBarHeight = 36
+	tabHeight    = 34
+	tabMinW      = 148
+	tabMaxW      = 240
+	tabIcon      = 15
+	tabBtnSize   = 26
+	tabNavBtnW   = 24
 	tabNavGap    = 2
 	tabNavMargin = 4
 	tabNavWidth  = tabNavMargin + 3*tabNavBtnW + 2*tabNavGap
@@ -288,7 +283,8 @@ const (
 var (
 	tabLeftIcon  = ui.MustParseSVG([]byte(`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M10 3.5 5.5 8 10 12.5"/></svg>`))
 	tabRightIcon = ui.MustParseSVG([]byte(`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3.5 10.5 8 6 12.5"/></svg>`))
-	tabListIcon  = ui.MustParseSVG([]byte(`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 6 8 10.5 12.5 6"/></svg>`))
+	tabListIcon  = ui.MustParseSVG([]byte(`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 6.5 8 10l3.5-3.5"/></svg>`))
+	tabCloseIcon = ui.MustParseSVG([]byte(`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4l8 8M4 12l8-8"/></svg>`))
 )
 
 const cardGap, cardRadius = 6, 8
@@ -297,7 +293,7 @@ const cardGap, cardRadius = 6, 8
 // window controls sit in, over the side bar and the top groups' tab bars;
 // zero where the window has its own title bar, or in full screen.
 func (a *app) uiTabBarHeight() float32 {
-	return max(float32(tabBarHeight), a.uiFontSize(-1)+22)
+	return max(float32(tabBarHeight), a.uiFontSize(-1)+24)
 }
 
 func (a *app) titleBand() float32 {
@@ -409,8 +405,8 @@ func (a *app) groupsView() {
 			})
 		}
 		attrs := []style.Attr{style.Grow(1), style.Width(style.Fill), style.MinHeight(0)}
-		if k.comfortable {
-			attrs = append(attrs, style.Padding(0, cardGap/2, cardGap/2, cardGap/2))
+		if k.comfortable && k.nGroups > 1 {
+			attrs = append(attrs, style.Padding(0, 0, cardGap/2, 0))
 		}
 		ui.Column().Style(attrs...).Children(func() {
 			splits(a.rowSigs, true, k.comfortable, func(r int) {
@@ -450,7 +446,7 @@ func splits(p []*ui.Signal[float32], vertical, comfortable bool, pane func(i int
 		}
 		sp := split(p[i], func() { pane(i) }, func() { from(i + 1) })
 		if comfortable {
-			sp.Gap(0)
+			sp.Gap(cardGap + 2)
 		}
 		sp.Style(style.Width(style.Fill), style.Height(style.Fill))
 	}
@@ -460,29 +456,33 @@ func splits(p []*ui.Signal[float32], vertical, comfortable bool, pane func(i int
 func (a *app) groupView(gi int) {
 	c := ui.Current()
 	g := a.groups[gi]
-	attrs := []style.Attr{style.Width(style.Fill), style.Height(style.Fill), style.MinWidth(0), style.MinHeight(0)}
-	if a.comfortable() {
-		attrs = append(attrs, style.Padding(0, cardGap/2, cardGap/2, cardGap/2))
-	}
-	col := ui.Column().Key(key(g)).Style(attrs...).OnFileDrop(func(files []string) {
+	col := ui.Column().Key(key(g)).Style(
+		style.Width(style.Fill), style.Height(style.Fill), style.MinWidth(0), style.MinHeight(0),
+	).OnFileDrop(func(files []string) {
 		a.focusGroup(gi)
 		a.open(files)
 	})
 	col.Children(func() {
 		a.tabBar(g, gi)
 		cardAttrs := []style.Attr{
-			style.Grow(1), style.Width(style.Fill), style.MinHeight(0),
-			style.Background(func() style.Color {
-				if c.Vibrancy().Get() {
-					return style.Transparent
-				}
+			style.Grow(1), style.Width(style.Fill), style.MinHeight(0), style.Overflow(style.Clip),
+			style.Dynamic(func() style.Attr {
 				a.l.rev.Get()
+				a.tabsRev.Get()
 				c.Theme()
-				return a.scheme.bg
+				bg := a.scheme.bg
+				if c.Vibrancy().Get() {
+					bg = style.Transparent
+				}
+				if !a.comfortable() {
+					return style.Background(bg)
+				}
+				rad := style.Radius(cardRadius)
+				if g.active == 0 && len(g.docs) > 0 && g.scrollVal() <= 0.5 {
+					rad = style.Radius(0, cardRadius, cardRadius, cardRadius)
+				}
+				return style.Of(style.Background(bg), rad)
 			}),
-		}
-		if a.comfortable() {
-			cardAttrs = append(cardAttrs, style.Radius(cardRadius), style.Overflow(style.Clip))
 		}
 		ui.Column().Style(cardAttrs...).Children(func() {
 			a.groupContent(g, gi)
@@ -628,6 +628,33 @@ func (a *app) groupContent(g *group, gi int) {
 	})
 }
 
+const tabListWidth = tabNavMargin + tabNavBtnW
+
+func showNewTab(width float32, count int) bool {
+	return count == 0 || width >= tabMinW+newTabSlotW+tabListWidth
+}
+
+// A narrow split keeps the tab list before reserving room for arrows.
+func tabSpace(width float32, count int) (avail, room, over float32, overflow bool) {
+	if width <= 0 {
+		return 0, 0, 0, false
+	}
+	avail = width
+	if showNewTab(width, count) {
+		avail -= newTabSlotW
+	}
+	room = max(avail, 0)
+	if count > 1 && float32(count)*tabMinW+2*cardRadius > avail {
+		overflow = true
+		room = max(avail-tabListWidth, 0)
+		if avail >= tabNavWidth+tabMinW {
+			room = avail - tabNavWidth
+		}
+		over = float32(count)*min(room, tabMinW) - room
+	}
+	return
+}
+
 func (a *app) tabBar(g *group, gi int) {
 	c := ui.Current()
 	row := ui.Row().Style(
@@ -636,14 +663,10 @@ func (a *app) tabBar(g *group, gi int) {
 			a.l.rev.Get()
 			a.layoutRev.Get()
 			c.Theme()
-			attrs := []style.Attr{
+			return style.Of(
 				style.Height(a.uiTabBarHeight()),
 				style.Background(a.shell().bg),
-			}
-			if a.comfortable() {
-				attrs = append(attrs, style.Padding(0, 0, 0, cardRadius))
-			}
-			return style.Of(attrs...)
+			)
 		}),
 	)
 	row.Children(func() {
@@ -660,14 +683,7 @@ func (a *app) tabBar(g *group, gi int) {
 			if sz.Width > 0 {
 				g.bar.W = sz.Width
 			}
-			avail = g.bar.W - newTabSlotW
-			overflow = avail > 0 && float32(len(g.docs))*tabMinW > avail
-			room = avail
-			if overflow {
-				room = max(avail-tabNavWidth, 0)
-			}
-			over = float32(len(g.docs))*tabMinW - room
-			return avail, room, over, overflow
+			return tabSpace(g.bar.W, len(g.docs))
 		}
 		type barSnap struct {
 			tabs uint64
@@ -678,6 +694,9 @@ func (a *app) tabBar(g *group, gi int) {
 		}, func(v, prev barSnap) {
 			if v.sz.Width != prev.sz.Width && prev.sz.Width > 0 {
 				c.DisableAnimations()
+			}
+			if v.sz.Width != prev.sz.Width {
+				g.shown = nil
 			}
 			_, room, _, _ := measureBar()
 			a.scrollTabs(g, room)
@@ -690,13 +709,17 @@ func (a *app) tabBar(g *group, gi int) {
 		}
 		bar.Children(func() {
 			tabs := ui.Row().Style(
-				style.Shrink(1), style.MinWidth(0), style.Align(style.Stretch),
+				style.Shrink(1), style.MinWidth(0), style.Align(style.End),
 				style.Dynamic(func() style.Attr {
-					_, _, over, overflow := calcOverflow()
-					if overflow && over > 0 {
-						return style.Overflow(style.ClipX)
+					_, _, _, overflow := calcOverflow()
+					if overflow || len(g.docs) == 1 && barSize.Get().Width < tabMinW+cardRadius {
+						return style.Of(style.Overflow(style.ClipX), style.Padding(0))
 					}
-					return style.Of()
+					padLeft := float32(cardRadius)
+					if g.active == 0 && len(g.docs) > 0 && g.scrollVal() <= 0.5 {
+						padLeft = 0
+					}
+					return style.Padding(0, cardRadius, 0, padLeft)
 				}),
 			).OnScroll(func(ev ui.ScrollEvent) bool {
 				_, _, over, overflow := calcOverflow()
@@ -720,6 +743,14 @@ func (a *app) tabBar(g *group, gi int) {
 				}
 			})
 
+			minWidth := func() style.Length {
+				a.tabsRev.Get()
+				_, room, _, _ := tabSpace(barSize.Get().Width, len(g.docs))
+				if room <= 0 {
+					return style.Px(tabMinW)
+				}
+				return style.Px(min(room, tabMinW))
+			}
 			tabs.Children(func() {
 				ui.For(func() []*doc {
 					a.tabsRev.Get()
@@ -727,8 +758,20 @@ func (a *app) tabBar(g *group, gi int) {
 				}, func(d *doc) any {
 					return key(d)
 				}, func(d *doc) {
-					a.tab(g, gi, d)
+					a.tab(g, gi, d, minWidth)
 				})
+			})
+
+			ui.Show(func() bool {
+				a.tabsRev.Get()
+				return showNewTab(barSize.Get().Width, len(g.docs))
+			}, func() { a.newTabButton(gi) })
+
+			ui.Box().Style(style.Grow(1)).Label(locales.TabBar()).OnPointer(func(ev ui.PointerEvent) {
+				if ev.Kind == ui.PointerPress && ev.Button == 0 && ev.Clicks == 2 {
+					a.focusGroup(gi)
+					a.newFile()
+				}
 			})
 
 			ui.Show(func() bool {
@@ -736,15 +779,6 @@ func (a *app) tabBar(g *group, gi int) {
 				return overflow && over > 0
 			}, func() {
 				a.tabOverflowControls(g, calcOverflow)
-			})
-
-			a.newTabButton(gi)
-
-			ui.Box().Style(style.Grow(1)).Label(locales.TabBar()).OnPointer(func(ev ui.PointerEvent) {
-				if ev.Kind == ui.PointerPress && ev.Button == 0 && ev.Clicks == 2 {
-					a.focusGroup(gi)
-					a.newFile()
-				}
 			})
 		})
 	})
@@ -787,45 +821,58 @@ func (a *app) tabOverflowControls(g *group, calcOverflow func() (avail, room, ov
 	scrollBtn := func(icon *ui.SVG, label string, disabled func() bool, onClick func()) {
 		btn := ui.ButtonBase().Style(
 			style.Width(tabNavBtnW), style.Height(tabBtnSize), style.NoShrink(true),
-			style.Radius(4), style.Align(style.Center), style.Justify(style.Center),
-			style.Hover(style.Background(style.Palette.SurfaceHover)),
+			style.Radius(5), style.Align(style.Center), style.Justify(style.Center),
 			colorFadeAnim,
+			style.Dynamic(func() style.Attr {
+				a.l.rev.Get()
+				c.Theme()
+				return style.Hover(style.Background(a.shell().hover))
+			}),
 		).Label(label).Tooltip(label).Disabled(disabled).OnClick(onClick)
 		btn.Children(func() {
-			ui.Icon(icon).Style(style.Width(12), style.Height(12), style.TextColor(func() style.Color {
+			ui.Icon(icon).Style(style.Width(13), style.Height(13), style.TextColor(func() style.Color {
 				a.l.rev.Get()
 				c.Theme()
 				ch := a.shell()
 				if disabled() {
 					return ch.muted.Alpha(0.35)
 				}
-				return ch.muted
+				return ch.sub
 			}))
 		})
 	}
 	ui.Row().Style(style.NoShrink(true), style.AlignSelf(style.Center), style.Align(style.Center), style.Margin(0, 0, 0, tabNavMargin), style.Gap(tabNavGap)).Children(func() {
-		scrollBtn(tabLeftIcon, locales.TabScrollLeft(), func() bool {
-			return g.scrollVal() <= 0.5
+		ui.Show(func() bool {
+			avail, _, _, _ := calcOverflow()
+			return avail >= tabNavWidth+tabMinW
 		}, func() {
-			_, room, _, _ := calcOverflow()
-			step := max(room-tabMinW, tabMinW)
-			g.setScroll(max(g.scroll-step, 0))
-			a.touchTabs()
-		})
-		scrollBtn(tabRightIcon, locales.TabScrollRight(), func() bool {
-			_, _, over, _ := calcOverflow()
-			return g.scrollVal() >= over-0.5
-		}, func() {
-			_, room, over, _ := calcOverflow()
-			step := max(room-tabMinW, tabMinW)
-			g.setScroll(min(g.scroll+step, over))
-			a.touchTabs()
+			scrollBtn(tabLeftIcon, locales.TabScrollLeft(), func() bool {
+				return g.scrollVal() <= 0.5
+			}, func() {
+				_, room, _, _ := calcOverflow()
+				step := max(room-tabMinW, tabMinW)
+				g.setScroll(max(g.scroll-step, 0))
+				a.touchTabs()
+			})
+			scrollBtn(tabRightIcon, locales.TabScrollRight(), func() bool {
+				_, _, over, _ := calcOverflow()
+				return g.scrollVal() >= over-0.5
+			}, func() {
+				_, room, over, _ := calcOverflow()
+				step := max(room-tabMinW, tabMinW)
+				g.setScroll(min(g.scroll+step, over))
+				a.touchTabs()
+			})
 		})
 		listBtn := ui.ButtonBase().Style(
 			style.Width(tabNavBtnW), style.Height(tabBtnSize), style.NoShrink(true),
-			style.Radius(4), style.Align(style.Center), style.Justify(style.Center),
-			style.Hover(style.Background(style.Palette.SurfaceHover)),
+			style.Radius(5), style.Align(style.Center), style.Justify(style.Center),
 			colorFadeAnim,
+			style.Dynamic(func() style.Attr {
+				a.l.rev.Get()
+				c.Theme()
+				return style.Hover(style.Background(a.shell().hover))
+			}),
 		).Label(locales.TabList()).Tooltip(locales.TabList())
 		listBtn.Menu(func(m *ui.Menu) {
 			m.MaxWidth(320)
@@ -849,10 +896,10 @@ func (a *app) tabOverflowControls(g *group, calcOverflow func() (avail, room, ov
 			}
 		})
 		listBtn.Children(func() {
-			ui.Icon(tabListIcon).Style(style.Width(12), style.Height(12), style.TextColor(func() style.Color {
+			ui.Icon(tabListIcon).Style(style.Width(13), style.Height(13), style.TextColor(func() style.Color {
 				a.l.rev.Get()
 				c.Theme()
-				return a.shell().muted
+				return a.shell().sub
 			}))
 		})
 	})
@@ -1007,13 +1054,13 @@ func (a *app) tabDirLabel(d *doc) string {
 // tabs before it close, and along while the tab dragged is held at either
 // end (dragScroll). It returns how far they scroll.
 func (a *app) scrollTabs(g *group, room float32) float32 {
-	// Tabs that do not fit have all shrunk to tabMinW.
-	over := float32(len(g.docs))*tabMinW - room
+	w := min(room, tabMinW)
+	over := float32(len(g.docs))*w - room
 	// The first frame has not laid the bar out yet.
 	if d := g.current(); (d != g.shown || g.active != g.at) && (room > 0 || d == nil) {
 		g.shown, g.at = d, g.active
-		x := float32(g.active) * tabMinW
-		g.scroll = min(max(g.scroll, x+tabMinW-room), x)
+		x := float32(g.active) * w
+		g.scroll = min(max(g.scroll, x+w-room), x)
 	}
 	g.scroll = max(min(g.scroll, over), 0)
 	return over
@@ -1037,21 +1084,28 @@ func (g *group) wheel(ev ui.ScrollEvent, over float32) bool {
 func (a *app) newTabButton(gi int) {
 	c := ui.Current()
 	btn := ui.Box().Style(
-		style.Width(24), style.Height(24), style.NoShrink(true),
-		style.AlignSelf(style.Center), style.Margin(0, 0, 0, 4), style.Radius(4),
+		style.Width(tabBtnSize), style.Height(tabBtnSize), style.NoShrink(true),
+		style.AlignSelf(style.Center), style.Margin(0, 0, 0, 4), style.Radius(5),
 		style.Align(style.Center), style.Justify(style.Center),
-		style.Hover(style.Background(style.Palette.SurfaceHover)),
 		ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 200 * time.Millisecond, Ease: ui.EaseOut}, Position: true, Colors: true}),
+		style.Dynamic(func() style.Attr {
+			a.l.rev.Get()
+			c.Theme()
+			return style.Hover(style.Background(a.shell().hover))
+		}),
 	).Label(locales.MenuNewFile()).Tooltip(locales.MenuNewFile()).OnClick(func() {
 		a.focusGroup(gi)
 		a.newFile()
 	})
 	btn.Children(func() {
-		ui.Text("+").Style(style.Dynamic(func() style.Attr {
-			a.l.rev.Get()
-			c.Theme()
-			return style.Of(style.FontSize(a.uiFontSize(3)), style.TextColor(a.shell().muted))
-		}))
+		ui.Icon(sidePlusIcon).Style(
+			style.Width(16), style.Height(16),
+			style.TextColor(func() style.Color {
+				a.l.rev.Get()
+				c.Theme()
+				return a.shell().sub
+			}),
+		)
 	})
 }
 
@@ -1070,9 +1124,10 @@ var (
 	)
 )
 
-func (a *app) tab(g *group, gi int, d *doc) {
+func (a *app) tab(g *group, gi int, d *doc, minWidth func() style.Length) {
 	c := ui.Current()
 	hovered := ui.NewSignal(false)
+	closeHovered := ui.NewSignal(false)
 	isActive := func() bool {
 		a.tabsRev.Get()
 		return g.current() == d
@@ -1093,13 +1148,14 @@ func (a *app) tab(g *group, gi int, d *doc) {
 		if isActive() && isFocused() {
 			return ch.text
 		}
-		return ch.muted
+		return ch.sub
 	}
 
 	var row ui.Element
 	row = ui.Row().Ref(&d.tabEl).Style(
-		style.Align(style.Center), style.Gap(6), style.Padding(0, 6, 0, 14),
-		style.Width(200), style.Shrink(1), style.MinWidth(tabMinW),
+		style.Align(style.Center), style.Gap(7), style.Padding(0, 8, 0, 13),
+		style.Shrink(1), style.MinWidth(minWidth), style.MaxWidth(tabMaxW),
+		style.Radius(cardRadius, cardRadius, 0, 0),
 		tabMotionAnim,
 		style.Dynamic(func() style.Attr {
 			a.l.rev.Get()
@@ -1107,13 +1163,12 @@ func (a *app) tab(g *group, gi int, d *doc) {
 			c.Theme()
 			ch := a.shell()
 			active := isActive()
-			focused := isFocused()
-			bg := ch.bg
+			bg := style.Transparent
+			z := 0
 			switch {
-			case active && focused:
-				bg = ch.tab
 			case active:
-				bg = ch.tab
+				bg = a.scheme.bg
+				z = 1
 			case hovered.Get():
 				bg = ch.hover
 			}
@@ -1122,7 +1177,9 @@ func (a *app) tab(g *group, gi int, d *doc) {
 				opacity = 0
 			}
 			return style.Of(
+				style.Height(max(float32(tabHeight), a.uiTabBarHeight()-2)),
 				style.Background(bg),
+				style.ZIndex(z),
 				style.Translate(-g.scrollVal(), 0),
 				style.Opacity(opacity),
 			)
@@ -1143,50 +1200,132 @@ func (a *app) tab(g *group, gi int, d *doc) {
 		a.handleTabPointer(row, g, d, ev)
 	})
 
-	rowSize := row.Size()
-	ui.Watch(func() ui.Size { return rowSize.Get() }, func(sz, _ ui.Size) {
-		if len(g.docs) > 0 && g.docs[0] == d && sz.Width > 0 {
-			g.tabW = sz.Width
+	row.DrawOver(func(p *ui.Painter, box ui.Rect) {
+		if g.current() != d {
+			return
 		}
+		if t := a.drag; t != nil && t.d == d && t.on && !a.alone() {
+			return
+		}
+		col := a.scheme.bg
+		r := float32(cardRadius)
+		k := float32(0.55228475) * r // Cubic approximation of a quarter circle.
+		y := box.Y + box.H
+		if len(g.docs) > 0 && (g.docs[0] != d || g.scroll > 0.5) {
+			x := box.X
+			var lp ui.Path
+			lp.MoveTo(x, y-r)
+			lp.CubeTo(x, y-r+k, x-r+k, y, x-r, y)
+			lp.LineTo(x, y)
+			lp.Close()
+			p.FillPath(&lp, col)
+		}
+		x := box.X + box.W
+		var rp ui.Path
+		rp.MoveTo(x, y-r)
+		rp.LineTo(x, y)
+		rp.LineTo(x+r, y)
+		rp.CubeTo(x+r-k, y, x, y-r+k, x, y-r)
+		rp.Close()
+		p.FillPath(&rp, col)
+	})
+
+	ui.Effect(func() {
+		a.l.rev.Get()
+		a.tabsRev.Get()
+		a.dragRev.Get()
+		g.scrollVal()
+		c.Theme()
+		row.Repaint()
 	})
 
 	row.Children(func() {
-		a.tabIcon(d, fgColor)
-		a.tabTitle(d, func() string {
+		ui.Show(func() bool {
+			a.tabsRev.Get()
+			idx := slices.Index(g.docs, d)
+			return idx > 0 && idx != g.active && idx-1 != g.active && !hovered.Get()
+		}, func() {
+			ui.Box().Style(
+				style.Position(style.Absolute), style.Left(0), style.Top(10),
+				style.Width(1), style.Height(14),
+				style.Background(func() style.Color {
+					a.l.rev.Get()
+					c.Theme()
+					return a.shell().line
+				}),
+			).PassThrough(true)
+		})
+		ui.Show(func() bool { return minWidth() >= 120 }, func() {
+			a.tabIcon(d, fgColor)
+		})
+		a.tabTitleStyled(d, func() string {
 			a.tabsRev.Get()
 			return g.tabDirs()[d]
-		}, fgColor)
+		}, fgColor, isActive)
 		btn := ui.Box().Style(
-			style.Width(18), style.Height(18), style.Radius(4),
+			style.Width(18), style.Height(18), style.Radius(4), style.NoShrink(true),
+			style.Margin(0, 0, 0, 2),
 			style.Align(style.Center), style.Justify(style.Center),
-			style.Hover(style.Background(style.Palette.SurfaceHover)),
 			colorFadeAnim,
+			style.Dynamic(func() style.Attr {
+				a.l.rev.Get()
+				c.Theme()
+				return style.Hover(style.Background(a.shell().hover))
+			}),
 		).Label(func() string {
 			a.tabsRev.Get()
 			return locales.TabClose(d.name())
+		}).OnHover(func(in bool) {
+			closeHovered.Set(in)
 		}).OnClick(func() {
 			a.closeDoc(d)
 		})
 		btn.Children(func() {
-			ui.Text(func() string {
+			showDot := func() bool {
 				a.tabsRev.Get()
 				if d.st != nil {
 					d.st.Version()
 				}
-				if d.dirty() && !hovered.Get() {
-					return "●"
-				}
-				return "×"
-			}).Style(style.Dynamic(func() style.Attr {
-				a.l.rev.Get()
-				c.Theme()
-				return style.Of(style.FontSize(a.uiFontSize(-1)), style.TextColor(fgColor()))
-			})).ContentTransition(ui.ContentTransition{})
+				return d.dirty() && !hovered.Get() && !closeHovered.Get()
+			}
+			ui.Show(showDot, func() {
+				ui.Box().Style(
+					style.Width(7), style.Height(7), style.Radius(4),
+					style.Background(func() style.Color {
+						a.l.rev.Get()
+						c.Theme()
+						return a.shell().active
+					}),
+				)
+			}, func() {
+				ui.Icon(tabCloseIcon).Style(
+					style.Width(12), style.Height(12),
+					style.Dynamic(func() style.Attr {
+						a.l.rev.Get()
+						a.tabsRev.Get()
+						c.Theme()
+						ch := a.shell()
+						col := ch.muted
+						if closeHovered.Get() {
+							col = ch.text
+						}
+						op := float32(0)
+						if isActive() || hovered.Get() || closeHovered.Get() {
+							op = 1
+						}
+						return style.Of(style.TextColor(col), style.Opacity(op))
+					}),
+				)
+			})
 		})
 	})
 }
 
 func (a *app) tabTitle(d *doc, dir func() string, fg func() style.Color) {
+	a.tabTitleStyled(d, dir, fg, func() bool { return false })
+}
+
+func (a *app) tabTitleStyled(d *doc, dir func() string, fg func() style.Color, bold func() bool) {
 	c := ui.Current()
 	ui.Text(func() string {
 		a.tabsRev.Get()
@@ -1196,16 +1335,16 @@ func (a *app) tabTitle(d *doc, dir func() string, fg func() style.Color) {
 		style.Dynamic(func() style.Attr {
 			a.l.rev.Get()
 			c.Theme()
-			attrs := []style.Attr{style.FontSize(a.uiFontSize(-1)), style.TextColor(fg())}
-			if dir() == "" {
-				attrs = append(attrs, style.Grow(1))
+			w := style.Regular
+			if bold() {
+				w = style.Semibold
 			}
-			return style.Of(attrs...)
+			return style.Of(style.FontSize(a.uiFontSize(-0.5)), style.FontWeight(w), style.TextColor(fg()))
 		}),
 	)
 	ui.Show(func() bool { return dir() != "" }, func() {
 		ui.Text(dir).Style(
-			style.SingleLine(true), style.Ellipsis("…"), style.Basis(0), style.Grow(1), style.MinWidth(0),
+			style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1), style.MinWidth(0),
 			style.Dynamic(func() style.Attr {
 				a.l.rev.Get()
 				c.Theme()
@@ -1231,30 +1370,35 @@ func (a *app) tabIcon(d *doc, fg func() style.Color) {
 
 func (a *app) statusBar() {
 	c := ui.Current()
-	leftText := func() string {
+	type posState struct {
+		single string
+		line   string
+		col    string
+	}
+	readPos := func() posState {
 		a.tabsRev.Get()
 		a.statusRev.Get()
 		d := a.current()
 		if d == nil {
-			return ""
+			return posState{}
 		}
 		d.rev.Get()
 		if d.img != nil {
 			w, h := d.img.Size()
-			return fmt.Sprintf("%d × %d", w, h)
+			return posState{single: fmt.Sprintf("%d × %d", w, h)}
 		}
 		if d.kind != textDoc {
-			return ""
+			return posState{}
 		}
 		st := d.st
 		sels := st.Selections()
 		if n := len(sels); n > 1 {
-			return locales.StatusSelections(n)
+			return posState{single: locales.StatusSelections(n)}
 		}
 		pos := st.CursorPos()
 		ver := st.Version()
 		loc := i18n.Locale()
-		if a.posText == "" || a.posDoc != d || a.posVer != ver || a.posLine != pos.Line+1 || a.posByteCol != pos.Col {
+		if a.posLineText == "" || a.posDoc != d || a.posVer != ver || a.posLine != pos.Line+1 || a.posByteCol != pos.Col {
 			snap := st.Buffer.Snapshot()
 			start := snap.LineStart(pos.Line)
 			end := min(start+pos.Col, snap.Len())
@@ -1265,12 +1409,14 @@ func (a *app) statusBar() {
 			})
 			a.posDoc, a.posVer, a.posLine, a.posByteCol = d, ver, pos.Line+1, pos.Col
 			a.posCol, a.posLocale = col, loc
-			a.posText = locales.StatusPosition(a.posLine, a.posCol)
+			a.posLineText = locales.StatusLine(a.posLine)
+			a.posColText = locales.StatusColumn(a.posCol)
 		} else if a.posLocale != loc {
 			a.posLocale = loc
-			a.posText = locales.StatusPosition(a.posLine, a.posCol)
+			a.posLineText = locales.StatusLine(a.posLine)
+			a.posColText = locales.StatusColumn(a.posCol)
 		}
-		return a.posText
+		return posState{line: a.posLineText, col: a.posColText}
 	}
 	selText := func() string {
 		a.tabsRev.Get()
@@ -1284,108 +1430,155 @@ func (a *app) statusBar() {
 		st.Version()
 		return d.selectionStatus(st, sels)
 	}
-	mutedTextStyle := style.Dynamic(func() style.Attr {
+	subTextStyle := style.Dynamic(func() style.Attr {
 		a.l.rev.Get()
 		c.Theme()
-		return style.Of(style.FontSize(a.uiFontSize(-1)), style.TextColor(a.shell().muted))
+		return style.Of(style.FontSize(a.uiFontSize(-1)), style.FontFeatures("tnum"), style.TextColor(a.shell().sub))
 	})
 
 	ui.Row().Style(
-		style.Width(style.Fill), style.NoShrink(true), style.Padding(0, 6), style.Gap(8), style.Align(style.Center),
+		style.Width(style.Fill), style.NoShrink(true), style.Padding(0, 10, 0, 0), style.Gap(2), style.Align(style.Center),
 		style.Dynamic(func() style.Attr {
 			a.l.rev.Get()
 			c.Theme()
 			small := a.uiFontSize(-1)
-			return style.Of(style.Height(max(24, small+12)), style.Background(a.shell().bg))
+			return style.Of(style.Height(max(float32(30), small+18)), style.Background(a.shell().bg))
 		}),
 	).Children(func() {
-		a.panelButtons()
-		ui.Text(leftText).Style(mutedTextStyle, style.SingleLine(true), style.NoShrink(true))
-		ui.Show(func() bool { return selText() != "" }, func() {
-			ui.Text(selText).Style(mutedTextStyle, style.SingleLine(true), style.NoShrink(true))
-		})
-		ui.Show(a.chordSig, func() {
-			ui.Text(shortcutText(ui.Cmd, ui.KeyK)+"…").Style(
-				style.SingleLine(true), style.NoShrink(true),
-				style.Dynamic(func() style.Attr {
-					a.l.rev.Get()
-					c.Theme()
-					return style.Of(style.FontSize(a.uiFontSize(-1)), style.TextColor(a.scheme.accent))
-				}),
-			)
-		})
-		ui.Show(func() bool {
-			a.statusRev.Get()
-			a.sideRev.Get()
-			return a.remote != ""
-		}, func() {
-			ui.Text(func() string {
-				a.statusRev.Get()
-				a.sideRev.Get()
-				return a.remote
-			}).Style(mutedTextStyle, style.SingleLine(true), style.NoShrink(true))
-		})
-		ui.DynamicOn(func() *comparison {
-			a.tabsRev.Get()
-			if d := a.current(); d != nil {
-				return d.cmp
-			}
-			return nil
-		}, func(cmp *comparison) {
-			if cmp != nil {
-				a.diffCounts(cmp)
-			}
-		})
-		ui.Show(func() bool {
-			a.statusRev.Get()
-			return a.notice.text != ""
-		}, func() {
-			noticeColor := func() style.Color {
+		ui.Row().Style(
+			style.NoShrink(true), style.Align(style.Center), style.Padding(0, 0, 0, 10),
+			style.Dynamic(func() style.Attr {
+				a.layoutRev.Get()
+				w := c.Size().Get().Width
 				a.l.rev.Get()
-				a.statusRev.Get()
-				c.Theme()
-				if a.notice.err {
-					return a.scheme.danger()
+				if a.side != noPanel && w >= 700 && w-a.sideBarW.Get() >= 38*a.uiFontSize(-1) {
+					return style.Width(max(a.sideBarW.Get(), 96))
 				}
-				return a.shell().muted
-			}
-			ui.Row().Style(style.Shrink(1), style.MinWidth(0), style.Gap(5), style.Align(style.Center)).Children(func() {
-				ui.Show(func() bool {
-					a.statusRev.Get()
-					return a.notice.err
-				}, func() {
-					ui.Icon(warningIcon).Style(style.Width(12), style.Height(12), style.NoShrink(true), style.TextColor(noticeColor))
+				return style.Margin(0, 8, 0, 0)
+			}),
+		).Children(func() {
+			a.panelButtons()
+		})
+
+		ui.Row().Style(style.Align(style.Center), style.Padding(0, 0, 0, 8), style.Gap(6), style.Shrink(1), style.MinWidth(0), style.Overflow(style.ClipX)).Children(func() {
+			ui.Show(func() bool { return readPos().line != "" }, func() {
+				ui.Text(func() string { return readPos().line }).Style(subTextStyle, style.SingleLine(true), style.NoShrink(true))
+				ui.Box().Style(
+					style.Width(1), style.Height(10), style.Margin(0, 2), style.NoShrink(true),
+					style.Background(func() style.Color {
+						a.l.rev.Get()
+						c.Theme()
+						return a.shell().line
+					}),
+				)
+				ui.Text(func() string { return readPos().col }).Style(subTextStyle, style.SingleLine(true), style.NoShrink(true))
+			}, func() {
+				ui.Show(func() bool { return readPos().single != "" }, func() {
+					ui.Text(func() string { return readPos().single }).Style(subTextStyle, style.SingleLine(true), style.NoShrink(true))
 				})
-				ui.Text(func() string {
-					a.statusRev.Get()
-					return a.notice.text
-				}).Style(
-					style.SingleLine(true), style.Ellipsis("…"),
+			})
+			ui.Show(func() bool { return selText() != "" }, func() {
+				ui.Text(selText).Tooltip(selText).Style(subTextStyle, style.SingleLine(true), style.Shrink(1), style.MinWidth(0), style.Ellipsis("…"), style.Margin(0, 0, 0, 4))
+			})
+			ui.Show(a.chordSig, func() {
+				ui.Text(shortcutText(ui.Cmd, ui.KeyK)+"…").Style(
+					style.SingleLine(true), style.NoShrink(true), style.Margin(0, 0, 0, 4),
 					style.Dynamic(func() style.Attr {
 						a.l.rev.Get()
 						c.Theme()
-						return style.Of(style.FontSize(a.uiFontSize(-1)), style.TextColor(noticeColor()))
+						return style.Of(style.FontSize(a.uiFontSize(-1)), style.TextColor(a.scheme.accent))
 					}),
 				)
 			})
+			ui.Show(func() bool {
+				a.statusRev.Get()
+				a.sideRev.Get()
+				return a.remote != ""
+			}, func() {
+				ui.Text(func() string {
+					a.statusRev.Get()
+					a.sideRev.Get()
+					return a.remote
+				}).Style(subTextStyle, style.SingleLine(true), style.NoShrink(true), style.Margin(0, 0, 0, 4))
+			})
+			ui.DynamicOn(func() *comparison {
+				a.tabsRev.Get()
+				if d := a.current(); d != nil {
+					return d.cmp
+				}
+				return nil
+			}, func(cmp *comparison) {
+				if cmp != nil {
+					a.diffCounts(cmp)
+				}
+			})
+			ui.Show(func() bool {
+				a.statusRev.Get()
+				return a.notice.text != ""
+			}, func() {
+				noticeColor := func() style.Color {
+					a.l.rev.Get()
+					a.statusRev.Get()
+					c.Theme()
+					if a.notice.err {
+						return a.scheme.danger()
+					}
+					return a.shell().sub
+				}
+				ui.Row().Style(style.Shrink(1), style.MinWidth(0), style.Gap(5), style.Align(style.Center), style.Margin(0, 0, 0, 4)).Children(func() {
+					ui.Show(func() bool {
+						a.statusRev.Get()
+						return a.notice.err
+					}, func() {
+						ui.Icon(warningIcon).Style(style.Width(12), style.Height(12), style.NoShrink(true), style.TextColor(noticeColor))
+					})
+					ui.Text(func() string {
+						a.statusRev.Get()
+						return a.notice.text
+					}).Style(
+						style.SingleLine(true), style.Ellipsis("…"),
+						style.Dynamic(func() style.Attr {
+							a.l.rev.Get()
+							c.Theme()
+							return style.Of(style.FontSize(a.uiFontSize(-1)), style.TextColor(noticeColor()))
+						}),
+					)
+				})
+			})
 		})
-		ui.Box().Style(style.Grow(1))
-		ui.Dynamic(func() {
-			a.tabsRev.Get()
-			a.statusRev.Get()
-			a.l.rev.Get()
-			d := a.current()
-			switch {
-			case d == nil:
-			case d.cmp != nil:
-				a.diffLayoutButton(d.cmp)
-			case d.kind == textDoc:
-				d.rev.Get()
-				a.encodingButton(d)
-				a.lineEndingButton(d)
-				a.indentButton(d)
-				a.syntaxButton(d)
-			}
+
+		ui.Box().Style(style.Grow(1), style.MinWidth(4))
+
+		ui.Row().Style(style.NoShrink(true), style.Align(style.Center), style.Gap(2)).Children(func() {
+			ui.Dynamic(func() {
+				a.tabsRev.Get()
+				a.statusRev.Get()
+				a.l.rev.Get()
+				d := a.current()
+				switch {
+				case d == nil:
+				case d.cmp != nil:
+					a.diffLayoutButton(d.cmp)
+				case d.kind == textDoc:
+					d.rev.Get()
+					ui.Show(func() bool {
+						return c.Size().Get().Width >= max(560, 44*a.uiFontSize(-1))
+					}, func() {
+						a.encodingButton(d)
+						a.lineEndingButton(d)
+						ui.Box().Style(
+							style.Width(1), style.Height(12), style.Margin(0, 4), style.NoShrink(true),
+							style.Background(func() style.Color {
+								a.l.rev.Get()
+								c.Theme()
+								return a.shell().line
+							}),
+						)
+					})
+					a.indentButton(d)
+					a.syntaxButton(d)
+				}
+			})
 		})
 	})
 }
@@ -1443,22 +1636,29 @@ func (a *app) syntaxButton(d *doc) {
 func (a *app) statusMenu(text, label string, menu func(m *ui.Menu)) ui.Element {
 	c := ui.Current()
 	btn := ui.ButtonBase().Style(
-		style.Padding(0, 8), style.Radius(4),
+		style.Radius(5), style.NoShrink(true),
+		colorFadeAnim,
 		style.Dynamic(func() style.Attr {
 			a.l.rev.Get()
 			c.Theme()
-			return style.Height(max(20, a.uiFontSize(-1)+8))
+			padX := float32(8)
+			if c.Size().Get().Width < 700 {
+				padX = 5
+			}
+			return style.Of(
+				style.Padding(0, padX),
+				style.Height(max(float32(22), a.uiFontSize(-1)+10)),
+				style.Hover(style.Background(a.shell().hover)),
+			)
 		}),
-		style.Hover(style.Background(style.Palette.SurfaceHover)),
-		colorFadeAnim,
 	).Label(label).Menu(menu)
 	btn.Children(func() {
 		ui.Text(text).Style(
-			style.SingleLine(true), style.Ellipsis("…"), style.MinWidth(0),
+			style.SingleLine(true), style.Ellipsis("…"), style.MinWidth(0), style.FontFeatures("tnum"),
 			style.Dynamic(func() style.Attr {
 				a.l.rev.Get()
 				c.Theme()
-				return style.Of(style.FontSize(a.uiFontSize(-1)), style.TextColor(a.shell().muted))
+				return style.Of(style.FontSize(a.uiFontSize(-1)), style.TextColor(a.shell().sub))
 			}),
 		)
 	})
