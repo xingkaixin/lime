@@ -108,7 +108,7 @@ func loadSettings(dir string) (settings, error) {
 		WordWrap: true, SideBar: true, SideBarWidth: 220, TerminalSplit: defaultTerminalSplit, LayoutStyle: compactLayout, FileIcons: fileIconsDefault, TabSize: 4, AutoComplete: true,
 		GitDiffTarget: "index", DetectIndentation: true, FallbackEncoding: defaultFallback,
 		Rulers: rulers{}, DrawWhiteSpace: whiteSpace{"selection"}, LineNumbers: true, DrawIndentGuides: true,
-		ScrollPastEnd: true, FontOptions: []string{}, InlineBlame: true, CursorStyle: "bar",
+		ScrollPastEnd: true, ShowScrollBars: true, FontOptions: []string{}, InlineBlame: true, CursorStyle: "bar",
 		TypingMode: normalTyping,
 	}
 	var err error
