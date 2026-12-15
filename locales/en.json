@@ -839,5 +839,19 @@
   "@dialogCLIInstalledWinDetail": {
     "placeholders": { "path": { "type": "String", "example": "C:\\Users\\Alice\\AppData\\Local\\Programs\\Lime\\bin" } }
   },
-  "dialogUnableToInstallCLI": "Unable to install CLI"
+  "dialogUnableToInstallCLI": "Unable to install CLI",
+
+  "titleOpenRecentProject": "Open Recent Project",
+  "projectSearchPlaceholder": "Search projects…",
+  "projectThisWindow": "This Window",
+  "projectRecentProjects": "Recent Projects",
+  "projectOpenInThisWindow": "Open Project in This Window",
+  "projectOpenInNewWindow": "Open in New Window",
+  "projectRemoveFromRecent": "Remove from Recent",
+  "projectOpenLocalFolder": "Open Local Folder…",
+  "projectNoMatches": "No matching projects",
+  "dialogProjectAlreadyInUse": "Project “{name}” is already open or has unsaved changes",
+  "@dialogProjectAlreadyInUse": {
+    "placeholders": { "name": { "type": "String", "example": "lime.sublime-project" } }
+  }
 }

@@ -575,5 +575,16 @@
   "dialogCLIInstalled": "已安装命令行工具",
   "dialogCLIInstalledMacDetail": "已将「lime」安装到 {path}。现在可以在终端中运行「lime」命令。",
   "dialogCLIInstalledWinDetail": "已将 {path} 添加到用户 PATH。重新打开终端即可运行「lime」命令。",
-  "dialogUnableToInstallCLI": "无法安装命令行工具"
+  "dialogUnableToInstallCLI": "无法安装命令行工具",
+
+  "titleOpenRecentProject": "打开最近项目",
+  "projectSearchPlaceholder": "搜索项目…",
+  "projectThisWindow": "当前窗口",
+  "projectRecentProjects": "最近项目",
+  "projectOpenInThisWindow": "在当前窗口打开项目",
+  "projectOpenInNewWindow": "在新窗口中打开",
+  "projectRemoveFromRecent": "从最近项目中移除",
+  "projectOpenLocalFolder": "打开本地文件夹…",
+  "projectNoMatches": "没有匹配的项目",
+  "dialogProjectAlreadyInUse": "项目「{name}」已在其他窗口打开或仍有未保存的修改"
 }

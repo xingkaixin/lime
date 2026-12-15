@@ -6895,3 +6895,123 @@ func DialogUnableToInstallCLI() string {
 func (msgs Messages) DialogUnableToInstallCLI() string {
 	return Catalog.Format(msgs.locale, "dialogUnableToInstallCLI", nil)
 }
+
+// TitleOpenRecentProject says "Open Recent Project"
+// in the language the app shows.
+func TitleOpenRecentProject() string {
+	return i18n.Say(func(l string) string { return In(l).TitleOpenRecentProject() })
+}
+
+// TitleOpenRecentProject says "Open Recent Project"
+// in the language of msgs.
+func (msgs Messages) TitleOpenRecentProject() string {
+	return Catalog.Format(msgs.locale, "titleOpenRecentProject", nil)
+}
+
+// ProjectSearchPlaceholder says "Search projects…"
+// in the language the app shows.
+func ProjectSearchPlaceholder() string {
+	return i18n.Say(func(l string) string { return In(l).ProjectSearchPlaceholder() })
+}
+
+// ProjectSearchPlaceholder says "Search projects…"
+// in the language of msgs.
+func (msgs Messages) ProjectSearchPlaceholder() string {
+	return Catalog.Format(msgs.locale, "projectSearchPlaceholder", nil)
+}
+
+// ProjectThisWindow says "This Window"
+// in the language the app shows.
+func ProjectThisWindow() string {
+	return i18n.Say(func(l string) string { return In(l).ProjectThisWindow() })
+}
+
+// ProjectThisWindow says "This Window"
+// in the language of msgs.
+func (msgs Messages) ProjectThisWindow() string {
+	return Catalog.Format(msgs.locale, "projectThisWindow", nil)
+}
+
+// ProjectRecentProjects says "Recent Projects"
+// in the language the app shows.
+func ProjectRecentProjects() string {
+	return i18n.Say(func(l string) string { return In(l).ProjectRecentProjects() })
+}
+
+// ProjectRecentProjects says "Recent Projects"
+// in the language of msgs.
+func (msgs Messages) ProjectRecentProjects() string {
+	return Catalog.Format(msgs.locale, "projectRecentProjects", nil)
+}
+
+// ProjectOpenInThisWindow says "Open Project in This Window"
+// in the language the app shows.
+func ProjectOpenInThisWindow() string {
+	return i18n.Say(func(l string) string { return In(l).ProjectOpenInThisWindow() })
+}
+
+// ProjectOpenInThisWindow says "Open Project in This Window"
+// in the language of msgs.
+func (msgs Messages) ProjectOpenInThisWindow() string {
+	return Catalog.Format(msgs.locale, "projectOpenInThisWindow", nil)
+}
+
+// ProjectOpenInNewWindow says "Open in New Window"
+// in the language the app shows.
+func ProjectOpenInNewWindow() string {
+	return i18n.Say(func(l string) string { return In(l).ProjectOpenInNewWindow() })
+}
+
+// ProjectOpenInNewWindow says "Open in New Window"
+// in the language of msgs.
+func (msgs Messages) ProjectOpenInNewWindow() string {
+	return Catalog.Format(msgs.locale, "projectOpenInNewWindow", nil)
+}
+
+// ProjectRemoveFromRecent says "Remove from Recent"
+// in the language the app shows.
+func ProjectRemoveFromRecent() string {
+	return i18n.Say(func(l string) string { return In(l).ProjectRemoveFromRecent() })
+}
+
+// ProjectRemoveFromRecent says "Remove from Recent"
+// in the language of msgs.
+func (msgs Messages) ProjectRemoveFromRecent() string {
+	return Catalog.Format(msgs.locale, "projectRemoveFromRecent", nil)
+}
+
+// ProjectOpenLocalFolder says "Open Local Folder…"
+// in the language the app shows.
+func ProjectOpenLocalFolder() string {
+	return i18n.Say(func(l string) string { return In(l).ProjectOpenLocalFolder() })
+}
+
+// ProjectOpenLocalFolder says "Open Local Folder…"
+// in the language of msgs.
+func (msgs Messages) ProjectOpenLocalFolder() string {
+	return Catalog.Format(msgs.locale, "projectOpenLocalFolder", nil)
+}
+
+// ProjectNoMatches says "No matching projects"
+// in the language the app shows.
+func ProjectNoMatches() string {
+	return i18n.Say(func(l string) string { return In(l).ProjectNoMatches() })
+}
+
+// ProjectNoMatches says "No matching projects"
+// in the language of msgs.
+func (msgs Messages) ProjectNoMatches() string {
+	return Catalog.Format(msgs.locale, "projectNoMatches", nil)
+}
+
+// DialogProjectAlreadyInUse says "Project “{name}” is already open or has unsaved changes"
+// in the language the app shows.
+func DialogProjectAlreadyInUse(name string) string {
+	return i18n.Say(func(l string) string { return In(l).DialogProjectAlreadyInUse(name) })
+}
+
+// DialogProjectAlreadyInUse says "Project “{name}” is already open or has unsaved changes"
+// in the language of msgs.
+func (msgs Messages) DialogProjectAlreadyInUse(name string) string {
+	return Catalog.Format(msgs.locale, "dialogProjectAlreadyInUse", map[string]any{"name": name})
+}
