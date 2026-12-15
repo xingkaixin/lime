@@ -10,8 +10,6 @@ import (
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
-	_ "golang.org/x/image/bmp"
-	_ "golang.org/x/image/webp"
 
 	"lime/locales"
 )
