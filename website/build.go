@@ -5,9 +5,11 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"compress/gzip"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"flag"
 	"fmt"
 	"image"
 	"image/color"
@@ -62,6 +64,9 @@ type rawDemo struct {
 }
 
 func main() {
+	fast := flag.Bool("fast", false, "skip precompression and Cloudflare output (for local site:dev)")
+	flag.Parse()
+
 	if err := os.RemoveAll(out); err != nil {
 		log.Fatal(err)
 	}
@@ -70,7 +75,8 @@ func main() {
 	}
 
 	tmpWasm := filepath.Join(out, "lime.wasm")
-	wasm := exec.Command("go", "build", "-trimpath", "-ldflags=-s -w -X github.com/egoist/mygo.production=1 -X github.com/egoist/mygo.packageName=Lime -X github.com/egoist/mygo.packageIdentifier=me.xingkaixin.lime", "-tags=mygo_noinspector", "-o", tmpWasm, "./cmd/lime")
+	// -gcflags=all=-l disables inlining, cutting compressed WASM by ~13.5%.
+	wasm := exec.Command("go", "build", "-trimpath", "-gcflags=all=-l", "-ldflags=-s -w -X github.com/egoist/mygo.production=1 -X github.com/egoist/mygo.packageName=Lime -X github.com/egoist/mygo.packageIdentifier=me.xingkaixin.lime", "-tags=mygo_noinspector", "-o", tmpWasm, "./cmd/lime")
 	wasm.Env = append(os.Environ(), "GOOS=js", "GOARCH=wasm", "CGO_ENABLED=0")
 	wasm.Stdout, wasm.Stderr = os.Stdout, os.Stderr
 	if err := wasm.Run(); err != nil {
@@ -81,8 +87,22 @@ func main() {
 		log.Fatal(err)
 	}
 	wasmName := "lime." + shortHash(wasmBytes) + ".wasm"
-	if err := os.Rename(tmpWasm, filepath.Join(out, wasmName)); err != nil {
+	wasmPath := filepath.Join(out, wasmName)
+	if err := os.Rename(tmpWasm, wasmPath); err != nil {
 		log.Fatal(err)
+	}
+	var wasmGz, wasmBr []byte
+	if !*fast {
+		wasmGz = compressGzip(wasmBytes)
+		if err := os.WriteFile(wasmPath+".gz", wasmGz, 0o644); err != nil {
+			log.Fatal(err)
+		}
+		wasmBr = compressBrotli(wasmBytes)
+		if len(wasmBr) > 0 {
+			if err := os.WriteFile(wasmPath+".br", wasmBr, 0o644); err != nil {
+				log.Fatal(err)
+			}
+		}
 	}
 
 	rawIconPNG := renderIconPNG("resources/icon.png", 128)
@@ -226,7 +246,13 @@ func main() {
 
 	sharedCSS := mustRead("website/style.css")
 	sharedMobileJS := mustRead("website/mobile.js")
-	wasmMB := fmt.Sprintf("%.1f MB", float64(len(wasmBytes))/(1024*1024))
+	transferBytes := len(wasmBytes)
+	if len(wasmBr) > 0 {
+		transferBytes = len(wasmBr)
+	} else if len(wasmGz) > 0 {
+		transferBytes = len(wasmGz)
+	}
+	wasmMB := fmt.Sprintf("%.1f MB", float64(transferBytes)/(1024*1024))
 	renderPage := func(srcPath, dstRel string) {
 		html := mustRead(srcPath)
 		html = strings.ReplaceAll(html, "/*__SHARED_CSS__*/", sharedCSS)
@@ -368,6 +394,10 @@ func main() {
 	)
 	if err := os.WriteFile(filepath.Join(out, "_headers"), []byte(headers.String()), 0o644); err != nil {
 		log.Fatal(err)
+	}
+
+	if !*fast {
+		writeCloudflareOutput(wasmName)
 	}
 }
 
@@ -980,6 +1010,125 @@ func copyFile(from, to string) {
 		log.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(out, to), b, 0o644); err != nil {
+		log.Fatal(err)
+	}
+}
+
+func compressGzip(src []byte) []byte {
+	var buf bytes.Buffer
+	w, err := gzip.NewWriterLevel(&buf, gzip.BestCompression)
+	if err != nil {
+		log.Fatal(err)
+	}
+	if _, err := w.Write(src); err != nil {
+		log.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		log.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func compressBrotli(src []byte) []byte {
+	br, err := exec.LookPath("brotli")
+	if err != nil {
+		log.Printf("warning: brotli not found; skipping .wasm.br precompression")
+		return nil
+	}
+	cmd := exec.Command(br, "-q", "11", "-c")
+	cmd.Stdin = bytes.NewReader(src)
+	cmd.Stderr = os.Stderr
+	b, err := cmd.Output()
+	if err != nil {
+		log.Fatal(err)
+	}
+	return b
+}
+
+// writeCloudflareOutput emits Build Output Specification v1 files under
+// .cloudflare/output/v1 so cf deploy --prebuilt uploads the precompressed
+// .wasm.br/.wasm.gz assets (staying well under the 25 MiB asset limit) and
+// serves them with Content-Encoding via website/worker.js.
+func writeCloudflareOutput(wasmName string) {
+	cfRoot := filepath.Join(".cloudflare", "output", "v1")
+	workerDir := filepath.Join(cfRoot, "workers", "default")
+	bundleDir := filepath.Join(workerDir, "bundle")
+	assetsDir := filepath.Join(workerDir, "assets")
+
+	if err := os.RemoveAll(cfRoot); err != nil {
+		log.Fatal(err)
+	}
+	for _, dir := range []string{bundleDir, assetsDir} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			log.Fatal(err)
+		}
+	}
+
+	rootCfg := map[string]any{
+		"producer":     map[string]string{"name": "lime-site", "version": "1.0.0"},
+		"buildContext": map[string]any{"isPreview": false},
+	}
+	writeJSONFile(filepath.Join(cfRoot, "config.json"), rootCfg)
+
+	workerCfg := map[string]any{
+		"name":              "lime",
+		"compatibilityDate": "2026-11-24",
+		"domains":           []string{"lime.xingkaixin.me"},
+		"workersDev":        false,
+		"env": map[string]any{
+			"ASSETS": map[string]string{"type": "assets"},
+		},
+		"assets": map[string]any{
+			"runWorkerFirst": []string{"/lime.*.wasm"},
+		},
+		"manifest": map[string]any{
+			"type":       "complete",
+			"mainModule": "index.mjs",
+			"modules": map[string]any{
+				"index.mjs": map[string]string{"type": "esm"},
+			},
+		},
+	}
+	writeJSONFile(filepath.Join(workerDir, "worker.config.json"), workerCfg)
+
+	workerSrc := mustRead("website/worker.js")
+	if err := os.WriteFile(filepath.Join(bundleDir, "index.mjs"), []byte(workerSrc), 0o644); err != nil {
+		log.Fatal(err)
+	}
+
+	// Copy build/site into assets/, omitting the uncompressed .wasm which can
+	// exceed Cloudflare's 25 MiB per-file limit; the Worker serves .br / .gz.
+	if err := filepath.WalkDir(out, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(out, p)
+		if err != nil {
+			return err
+		}
+		if rel == "." || rel == wasmName {
+			return nil
+		}
+		dst := filepath.Join(assetsDir, rel)
+		if d.IsDir() {
+			return os.MkdirAll(dst, 0o755)
+		}
+		b, err := os.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(dst, b, 0o644)
+	}); err != nil {
+		log.Fatal(err)
+	}
+}
+
+func writeJSONFile(path string, v any) {
+	b, err := json.Marshal(v)
+	if err != nil {
+		log.Fatal(err)
+	}
+	if err := os.WriteFile(path, b, 0o644); err != nil {
 		log.Fatal(err)
 	}
 }
