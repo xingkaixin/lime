@@ -10,10 +10,6 @@ import (
 	"github.com/egoist/mygo/style"
 )
 
-// The side bar tints the names of files and folders as git status has
-// them, as Zed's project panel does, and dims what git ignores, as
-// Sublime Text's side bar does.
-
 // gitMark is what git says of a file or folder. A folder takes the
 // highest mark of what it holds, ignored files apart.
 type gitMark uint8
@@ -30,15 +26,21 @@ const (
 type gitMarks struct {
 	folders []string // the folders read; nil reads them again as the side bar shows them
 	bases   map[string]gitBase
-	cache   map[string]gitMark
+	cache   map[string]gitBadge
 	// One reading runs at a time; again reads once more after it, for
 	// what changed meanwhile, as a Save All or many changes on disk ask
 	// for one each.
 	reading, again bool
 }
 
+type gitBadge struct {
+	mark  gitMark
+	label string
+}
+
 type gitBase struct {
 	marks  map[string]gitMark
+	badges map[string]byte
 	prefix string // "" or ending in a slash
 }
 
@@ -110,7 +112,7 @@ func readGitBases(folders []string) map[string]gitBase {
 		var next []place
 		for _, p := range level {
 			s := read[p.top]
-			bases[p.dir] = gitBase{s.marks, p.prefix}
+			bases[p.dir] = gitBase{s.marks, s.badges, p.prefix}
 			for _, r := range s.repos {
 				if rest, ok := strings.CutPrefix(r, p.prefix); ok {
 					sub := filepath.Join(p.dir, filepath.FromSlash(rest))
@@ -124,8 +126,9 @@ func readGitBases(folders []string) map[string]gitBase {
 }
 
 type treeStatus struct {
-	marks map[string]gitMark
-	repos []string
+	marks  map[string]gitMark
+	badges map[string]byte
+	repos  []string
 }
 
 // readTreeStatus reads git status of the work tree at top, with the
@@ -137,7 +140,7 @@ func readTreeStatus(top string) treeStatus {
 }
 
 func parseTreeStatus(out string) treeStatus {
-	s := treeStatus{marks: map[string]gitMark{}}
+	s := treeStatus{marks: map[string]gitMark{}, badges: map[string]byte{}}
 	for len(out) > 0 {
 		var line string
 		if z := strings.IndexByte(out, '\x00'); z >= 0 {
@@ -150,6 +153,7 @@ func parseTreeStatus(out string) treeStatus {
 		}
 		var p string
 		var m gitMark
+		var b byte
 		switch line[0] {
 		case '!':
 			// It marks no folder it is in.
@@ -157,14 +161,14 @@ func parseTreeStatus(out string) treeStatus {
 			s.marks[p] = max(s.marks[p], gitIgnored)
 			continue
 		case '?':
-			p, m = nfcString(line[2:]), gitAdded
+			p, m, b = nfcString(line[2:]), gitAdded, 'U'
 			// With all untracked files listed, a folder is a repository.
 			if strings.HasSuffix(p, "/") {
 				p = p[:len(p)-1]
 				s.repos = append(s.repos, p)
 			}
 		case 'u':
-			p, m = nfcString(statusField(line, 10)), gitConflict
+			p, m, b = nfcString(statusField(line, 10)), gitConflict, '!'
 		case '1', '2':
 			if len(line) < 9 {
 				continue
@@ -179,7 +183,14 @@ func parseTreeStatus(out string) treeStatus {
 					out = ""
 				}
 			}
-			p, m = nfcString(statusField(line, n)), max(changeMark(line[2]), changeMark(line[3]))
+			mx, my := changeMark(line[2]), changeMark(line[3])
+			m = max(mx, my)
+			if my >= mx && my != gitClean {
+				b = statusKind(line[3])
+			} else {
+				b = statusKind(line[2])
+			}
+			p = nfcString(statusField(line, n))
 			// A submodule, S, whose tracked files changed, M, or that has
 			// untracked files, U.
 			if line[5] == 'S' && (line[7] == 'M' || line[8] == 'U') {
@@ -189,7 +200,13 @@ func parseTreeStatus(out string) treeStatus {
 			continue
 		}
 		for {
-			s.marks[p] = max(s.marks[p], m)
+			prev := s.marks[p]
+			if m > prev {
+				s.marks[p] = m
+				s.badges[p] = b
+			} else if m == prev && (s.badges[p] == 0 || (s.badges[p] == 'U' && b != 'U')) {
+				s.badges[p] = b
+			}
 			if p == "" {
 				break
 			}
@@ -221,21 +238,25 @@ func changeMark(c byte) gitMark {
 // NFC, as git on macOS prints them, where the names read from a folder
 // may be in NFD.
 func (g *gitMarks) mark(path string) gitMark {
+	return g.lookup(path).mark
+}
+
+func (g *gitMarks) lookup(path string) gitBadge {
 	if len(g.bases) == 0 {
-		return gitClean
+		return gitBadge{}
 	}
 	if m, ok := g.cache[path]; ok {
 		return m
 	}
 	m := g.computeMark(path)
 	if g.cache == nil {
-		g.cache = make(map[string]gitMark, 64)
+		g.cache = make(map[string]gitBadge, 64)
 	}
 	g.cache[path] = m
 	return m
 }
 
-func (g *gitMarks) computeMark(path string) gitMark {
+func (g *gitMarks) computeMark(path string) gitBadge {
 	for p := path; ; {
 		dir := filepath.Dir(p)
 		if dir == p {
@@ -259,20 +280,23 @@ func (g *gitMarks) computeMark(path string) gitMark {
 	if b, ok := g.bases[path]; ok {
 		return b.mark(strings.TrimSuffix(b.prefix, "/"))
 	}
-	return gitClean
+	return gitBadge{}
 }
 
-func (b gitBase) mark(p string) gitMark {
+func (b gitBase) mark(p string) gitBadge {
 	if m, ok := b.marks[p]; ok {
-		return m
+		if c := b.badges[p]; c != 0 {
+			return gitBadge{m, string(c)}
+		}
+		return gitBadge{mark: m}
 	}
 	// What an ignored folder holds, which git status leaves out.
 	for j := strings.LastIndexByte(p, '/'); j > 0; j = strings.LastIndexByte(p, '/') {
 		if p = p[:j]; b.marks[p] == gitIgnored {
-			return gitIgnored
+			return gitBadge{mark: gitIgnored}
 		}
 	}
-	return gitClean
+	return gitBadge{}
 }
 
 type gitTintKey struct {
@@ -282,7 +306,7 @@ type gitTintKey struct {
 
 var gitTintCache = map[gitTintKey]style.Color{}
 
-// gitTint is the color of the name of a file or folder git marks m: the
+// gitTint is the color of the status letter beside a file or folder: the
 // gutter's, taken toward black on a light scheme, or white on a dark
 // one, until it reads as text on the side bar, as some schemes' are too
 // pale to.
@@ -309,12 +333,7 @@ func (s *scheme) computeGitTint(m gitMark) style.Color {
 	if s.dark {
 		to = style.RGB(255, 255, 255)
 	}
-	tint := c
-	// 4.5 is WCAG's least contrast for text.
-	for t := float32(0.05); t <= 1 && contrast(tint, bg) < 4.5; t += 0.05 {
-		tint = c.Mix(to, t)
-	}
-	return tint
+	return ensureContrast(c, bg, to, 4.5)
 }
 
 func contrast(a, b style.Color) float64 {

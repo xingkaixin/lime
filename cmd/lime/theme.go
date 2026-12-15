@@ -251,32 +251,66 @@ func (s *settings) theme(dark bool) *scheme {
 	return schemeNamed(fallback)
 }
 
-var black = style.RGB(0, 0, 0)
+var (
+	black = style.RGB(0, 0, 0)
+	white = style.RGB(255, 255, 255)
+)
 
 func (s *scheme) danger() style.Color { return s.tokens[editor.TokenDeleted].Color }
 
 type chrome struct {
-	bg, hover, line, panel, tab style.Color
-	text, muted                 style.Color
+	bg, hover, line, hair, panel, tab style.Color
+	text, tree, sub, muted            style.Color
+	picked, pickedHover, ink, active  style.Color
+}
+
+func ensureContrast(c, bg, to style.Color, minRatio float64) style.Color {
+	out := c
+	for t := float32(0.05); t <= 1 && contrast(out, bg) < minRatio; t += 0.05 {
+		out = c.Mix(to, t)
+	}
+	return out
 }
 
 func (s *scheme) chrome() chrome {
 	if s.chSet {
 		return s.ch
 	}
-	shade := func(dark, light float32) style.Color {
-		if s.dark {
-			return s.bg.Mix(black, dark)
-		}
-		return s.bg.Mix(black, light)
+	active := s.accent
+	switch s.name {
+	case "GitHub Light":
+		active = style.Hex("#15845b")
+	case "GitHub Dark":
+		active = style.Hex("#70d5aa")
 	}
-	panel := s.bg.Mix(style.RGB(255, 255, 255), 0.06)
-	if !s.dark {
+	var bg, hair, line, panel, tree, sub, muted, picked, pickedHover, ink style.Color
+	if s.dark {
+		bg = s.bg.Mix(s.fg, 0.055)
+		hair = s.bg.Mix(s.fg, 0.13)
+		line = s.bg.Mix(s.fg, 0.21)
+		panel = s.bg.Mix(white, 0.06)
+		tree = s.fg.Mix(s.bg, 0.10)
+		sub = s.fg.Mix(s.bg, 0.22)
+		muted = s.fg.Mix(s.bg, 0.36)
+		picked = bg.Mix(active, 0.18)
+		pickedHover = bg.Mix(active, 0.24)
+		ink = ensureContrast(active.Mix(white, 0.32), pickedHover, white, 4.5)
+	} else {
+		bg = s.bg.Mix(s.fg, 0.045)
+		hair = s.bg.Mix(s.fg, 0.11)
+		line = s.bg.Mix(s.fg, 0.19)
 		panel = s.bg
+		tree = s.fg.Mix(s.bg, 0.12)
+		sub = s.fg.Mix(s.bg, 0.28)
+		muted = s.fg.Mix(s.bg, 0.40)
+		picked = bg.Mix(active, 0.13)
+		pickedHover = bg.Mix(active, 0.19)
+		ink = ensureContrast(active.Mix(s.fg, 0.28), pickedHover, black, 4.5)
 	}
 	s.ch = chrome{
-		bg: shade(0.2, 0.05), hover: shade(0.1, 0.025), line: shade(0.38, 0.13), panel: panel, tab: s.bg,
-		text: s.fg, muted: s.fg.Mix(s.bg, 0.4),
+		bg: bg, hover: s.fg.Alpha(0.065), line: line, hair: hair, panel: panel, tab: s.bg,
+		text: s.fg, tree: tree, sub: sub, muted: muted,
+		picked: picked, pickedHover: pickedHover, ink: ink, active: active,
 	}
 	s.chSet = true
 	return s.ch
@@ -288,6 +322,7 @@ func (a *app) shell() chrome {
 	ch := a.scheme.chrome()
 	if a.ctx != nil && a.ctx.Vibrancy().Get() {
 		ch.bg, ch.hover, ch.tab = style.Transparent, ch.text.Alpha(0.08), ch.tab.Alpha(0.5)
+		ch.picked, ch.pickedHover = ch.active.Alpha(0.18), ch.active.Alpha(0.26)
 	}
 	return ch
 }
