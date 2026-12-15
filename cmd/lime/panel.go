@@ -60,6 +60,7 @@ type peek struct {
 const maxShown = 100
 
 func (a *app) openPanel(p *panel) {
+	a.closeProjectPicker()
 	p.stale = true
 	p.querySig = ui.NewSignal(p.query)
 	a.panel = p

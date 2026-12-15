@@ -124,6 +124,7 @@ type project struct {
 	folders        []string
 	meta           map[string]json.RawMessage
 	folderMeta     map[string]map[string]json.RawMessage
+	extraFolders   []projectFolder
 	open           map[string]*bool
 	dirs           map[string][]os.DirEntry
 	dirItems       map[string][]dirItem
@@ -1024,28 +1025,57 @@ func (a *app) indexFolders() {
 	}()
 }
 
-func (a *app) addFolder(dir string) {
-	if slices.Contains(a.proj.folders, dir) {
-		return
+func projectLabel(p string) string {
+	return strings.TrimSuffix(filepath.Base(p), ".sublime-project")
+}
+
+func (a *app) projectKey() string {
+	if a.proj.path != "" {
+		return a.proj.path
 	}
-	a.proj.folders = append(a.proj.folders, dir)
+	if len(a.proj.folders) > 0 {
+		return a.proj.folders[0]
+	}
+	return ""
+}
+
+func (a *app) projectName() string {
+	if key := a.projectKey(); key != "" {
+		return projectLabel(key)
+	}
+	return ""
+}
+
+func (a *app) setFolderNoIndex(dir string) bool {
+	dir = filepath.Clean(dir)
+	if len(a.proj.folders) == 1 && a.proj.folders[0] == dir && a.proj.path == "" {
+		return false
+	}
+	a.proj.unwatch()
+	a.proj = project{folders: []string{dir}, gen: a.proj.gen + 1, jump: true}
 	if a.side == noPanel {
 		a.side = filesPanel
 	}
-	a.indexFolders()
+	return true
 }
 
-func (a *app) promptAddFolder() {
+func (a *app) addFolder(dir string) {
+	if !a.setFolderNoIndex(dir) {
+		return
+	}
+	a.indexFolders()
+	a.touchLayout()
+	a.touchSide()
+}
+
+func (a *app) promptOpenFolder() {
 	go func() {
-		dirs, err := mygo.Dialog.Open(mygo.OpenDialogOptions{Parent: a.win, Directory: true, Multiple: true})
+		dirs, err := mygo.Dialog.Open(mygo.OpenDialogOptions{Parent: a.win, Directory: true})
 		if err != nil || len(dirs) == 0 {
 			return
 		}
 		a.win.Update(func() {
-			for _, d := range dirs {
-				a.addFolder(d)
-			}
-			a.l.addRecent(nil, dirs)
+			a.switchProject(dirs[0])
 		})
 	}()
 }
@@ -1056,9 +1086,44 @@ func (a *app) refreshFolders() {
 	a.readMarks()
 }
 
-func (a *app) closeProject() {
+func (a *app) clearProject() {
 	a.proj.unwatch()
-	a.proj = project{gen: a.proj.gen + 1}
+	a.proj = project{gen: a.proj.gen + 1, jump: true}
+}
+
+func (a *app) resetDocs() {
+	a.layout = layouts[0]
+	a.groups = []*group{{active: -1}}
+	a.cols, a.rows = nil, nil
+	a.focus = 0
+	a.setFocused(place{})
+	a.mru = nil
+	a.closed = nil
+	a.jumps = jumps{}
+	a.cycle = nil
+	a.drag = nil
+	a.panel = nil
+	a.scroll = nil
+	a.fif.open = false
+}
+
+func (a *app) closeProject() {
+	hadProject := a.projectKey() != ""
+	if hadProject {
+		a.l.saveWorkspace(a)
+	}
+	a.clearProject()
+	a.marks = gitMarks{}
+	a.git = gitRepo{gen: a.git.gen + 1}
+	a.hist = history{gen: a.hist.gen + 1}
+	a.changes = changes{gen: a.changes.gen + 1}
+	a.remote = ""
+	if hadProject {
+		a.resetDocs()
+		a.newFile()
+		a.l.syncDocWatches()
+	}
+	a.touchAll()
 }
 
 // projStripJSONC strips UTF-8 BOM, // line comments, /* */ block comments, and
@@ -1187,43 +1252,64 @@ func (a *app) openProject(path string) error {
 	if err != nil {
 		return err
 	}
-	a.useProject(path, pf)
+	a.switchProjectFile(filepath.Clean(path), pf)
 	return nil
 }
 
-func (a *app) useProject(path string, pf projectFile) {
-	a.closeProject()
+func (a *app) applyProjectFileNoIndex(path string, pf projectFile) {
+	a.clearProject()
 	a.proj.path, a.proj.jump = path, true
 	a.proj.loadProjectFields(path, pf)
 	if a.side == noPanel {
 		a.side = filesPanel
 	}
-	a.indexFolders()
-	a.l.addRecent(nil, []string{path})
 }
 
 func (p *project) loadProjectFields(path string, pf projectFile) {
 	p.meta = pf.extra
+	p.folders = nil
 	p.folderMeta = make(map[string]map[string]json.RawMessage)
-	for _, f := range pf.Folders {
-		dir := filepath.FromSlash(f.Path)
+	p.extraFolders = nil
+	// Single-project sidebar: expose only the first folder while retaining any
+	// remaining entries so Save Project preserves legacy multi-folder files.
+	if len(pf.Folders) == 0 {
+		return
+	}
+	f := pf.Folders[0]
+	dir := filepath.FromSlash(f.Path)
+	if !filepath.IsAbs(dir) {
+		dir = filepath.Join(filepath.Dir(path), dir)
+	}
+	dir = filepath.Clean(dir)
+	p.folders = []string{dir}
+	p.folderMeta[dir] = f.extra
+	for _, extra := range pf.Folders[1:] {
+		dir := filepath.FromSlash(extra.Path)
 		if !filepath.IsAbs(dir) {
 			dir = filepath.Join(filepath.Dir(path), dir)
 		}
 		dir = filepath.Clean(dir)
-		p.folders = append(p.folders, dir)
-		p.folderMeta[dir] = f.extra
+		p.extraFolders = append(p.extraFolders, projectFolder{Path: dir, extra: extra.extra})
 	}
 }
 
 // saveProject writes the folders to path, relative to it as Sublime Text
 // writes them, preserving any unknown top-level and per-folder fields.
 func (a *app) saveProject(path string) error {
+	path = filepath.Clean(path)
+	if w := a.l.windowWithProject(path); w != nil && w != a {
+		return errors.New(locales.DialogProjectAlreadyInUse(filepath.Base(path)))
+	}
+	if path != a.projectKey() {
+		if sw, ok := a.l.workspaces[path]; ok && workspaceHasUnsaved(sw) {
+			return errors.New(locales.DialogProjectAlreadyInUse(filepath.Base(path)))
+		}
+	}
 	out := make(map[string]any, len(a.proj.meta)+1)
 	for k, v := range a.proj.meta {
 		out[k] = v
 	}
-	folders := make([]map[string]any, 0, len(a.proj.folders))
+	folders := make([]map[string]any, 0, len(a.proj.folders)+len(a.proj.extraFolders))
 	for _, f := range a.proj.folders {
 		p := f
 		if r, err := filepath.Rel(filepath.Dir(path), f); err == nil {
@@ -1231,6 +1317,18 @@ func (a *app) saveProject(path string) error {
 		}
 		entry := make(map[string]any, len(a.proj.folderMeta[f])+1)
 		for k, v := range a.proj.folderMeta[f] {
+			entry[k] = v
+		}
+		entry["path"] = filepath.ToSlash(p)
+		folders = append(folders, entry)
+	}
+	for _, extra := range a.proj.extraFolders {
+		p := extra.Path
+		if r, err := filepath.Rel(filepath.Dir(path), extra.Path); err == nil {
+			p = r
+		}
+		entry := make(map[string]any, len(extra.extra)+1)
+		for k, v := range extra.extra {
 			entry[k] = v
 		}
 		entry["path"] = filepath.ToSlash(p)
@@ -1244,8 +1342,15 @@ func (a *app) saveProject(path string) error {
 	if err := os.WriteFile(path, append(b, '\n'), 0o644); err != nil {
 		return err
 	}
+	if oldKey := a.projectKey(); oldKey != "" && oldKey != path {
+		if _, had := a.l.workspaces[oldKey]; had {
+			delete(a.l.workspaces, oldKey)
+			a.l.workspacesRev++
+		}
+	}
 	a.proj.path = path
 	a.l.addRecent(nil, []string{path})
+	a.touchSide()
 	return nil
 }
 
@@ -1422,6 +1527,9 @@ func (a *app) renamed(from, to string) {
 		for i, f := range w.proj.folders {
 			w.proj.folders[i] = moved(f, from, to)
 			rootsMoved = rootsMoved || w.proj.folders[i] != f
+		}
+		for i, ef := range w.proj.extraFolders {
+			w.proj.extraFolders[i].Path = moved(ef.Path, from, to)
 		}
 		if rootsMoved || w == a || w.proj.holds(from) || w.proj.holds(to) {
 			w.proj.jump = true

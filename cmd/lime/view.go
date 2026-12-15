@@ -243,17 +243,11 @@ func (a *app) view() {
 	}
 
 	root.Children(func() {
+		a.titleBar()
 		ui.Show(func() bool {
 			a.layoutRev.Get()
 			return a.side != noPanel
 		}, func() {
-			// The window controls sit over the side bar's top.
-			ui.Watch(func() float32 { return c.TitleBar().Get().Left }, func(w, _ float32) {
-				if w > 0 && a.sideBarW.Peek() < w+controlsGap {
-					a.set.SideBarWidth = max(a.set.SideBarWidth, w+controlsGap)
-					a.sideBarW.Set(a.set.SideBarWidth)
-				}
-			})
 			swapOn(func() bool {
 				a.l.rev.Get()
 				return a.comfortable()
@@ -272,6 +266,7 @@ func (a *app) view() {
 		a.draggedTab()
 	})
 	a.panelView()
+	a.projectPickerView()
 	a.tabSwitcherView()
 	a.settingsView()
 }
@@ -378,15 +373,21 @@ func (a *app) groupsView() {
 	type layoutKey struct {
 		cols, rows  int
 		nGroups     int
+		root        *group
 		comfortable bool
 	}
 	swapOn(func() layoutKey {
 		a.layoutRev.Get()
 		a.l.rev.Get()
+		var root *group
+		if len(a.groups) > 0 {
+			root = a.groups[0]
+		}
 		return layoutKey{
 			cols:        a.layout.cols,
 			rows:        a.layout.rows,
 			nGroups:     len(a.groups),
+			root:        root,
 			comfortable: a.comfortable(),
 		}
 	}, func(k layoutKey) {
@@ -635,12 +636,8 @@ func (a *app) tabBar(g *group, gi int) {
 			a.l.rev.Get()
 			a.layoutRev.Get()
 			c.Theme()
-			var band float32
-			if gi < a.layout.cols {
-				band = a.titleBand()
-			}
 			attrs := []style.Attr{
-				style.Height(max(band, a.uiTabBarHeight())),
+				style.Height(a.uiTabBarHeight()),
 				style.Background(a.shell().bg),
 			}
 			if a.comfortable() {
@@ -650,20 +647,6 @@ func (a *app) tabBar(g *group, gi int) {
 		}),
 	)
 	row.Children(func() {
-		// Without the side bar, the window controls sit before the first
-		// group's tabs, apart from them and outside the bar that dragged
-		// tabs measure.
-		ui.Show(func() bool {
-			a.layoutRev.Get()
-			return gi == 0 && c.TitleBar().Get().Left > 0 && a.side == noPanel
-		}, func() {
-			ui.Box().Style(
-				style.NoShrink(true),
-				style.Width(func() style.Length {
-					return style.Px(c.TitleBar().Get().Left + controlsGap)
-				}),
-			).DragWindow()
-		})
 		// Pressing a tab leaves the keyboard in the editor, as in Sublime Text.
 		bar := ui.Row().Style(style.Grow(1), style.MinWidth(0), style.Align(style.Stretch)).KeepFocus()
 		g.barEl = bar
@@ -757,21 +740,11 @@ func (a *app) tabBar(g *group, gi int) {
 
 			a.newTabButton(gi)
 
-			// Along the window's top, the room past the tabs is the title bar,
-			// which drags the window. Elsewhere a double click there opens a
-			// new tab, as in Sublime Text.
-			ui.Show(func() bool {
-				a.layoutRev.Get()
-				return gi < a.layout.cols && a.titleBand() > 0
-			}, func() {
-				ui.Box().Style(style.Grow(1)).Label(locales.TabBar()).DragWindow()
-			}, func() {
-				ui.Box().Style(style.Grow(1)).Label(locales.TabBar()).OnPointer(func(ev ui.PointerEvent) {
-					if ev.Kind == ui.PointerPress && ev.Button == 0 && ev.Clicks == 2 {
-						a.focusGroup(gi)
-						a.newFile()
-					}
-				})
+			ui.Box().Style(style.Grow(1)).Label(locales.TabBar()).OnPointer(func(ev ui.PointerEvent) {
+				if ev.Kind == ui.PointerPress && ev.Button == 0 && ev.Clicks == 2 {
+					a.focusGroup(gi)
+					a.newFile()
+				}
 			})
 		})
 	})

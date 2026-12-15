@@ -22,7 +22,6 @@ func (a *app) sideBar() {
 			return a.shell().bg
 		}),
 	).ContextMenu(a.projectMenu).Children(func() {
-		a.sideBarTitle()
 		type sideKind int
 		const (
 			sideFiles sideKind = iota
@@ -82,9 +81,12 @@ func (a *app) sideBar() {
 			case sideEmpty:
 				a.sideBarEmpty()
 			case sideFiles:
-				if !slices.Equal(a.marks.folders, a.proj.folders) {
-					a.readMarks()
-				}
+				ui.Effect(func() {
+					a.sideRev.Get()
+					if !slices.Equal(a.marks.folders, a.proj.folders) {
+						a.readMarks()
+					}
+				})
 				a.filesTree()
 			}
 		})
@@ -129,54 +131,6 @@ func (a *app) showPanel(p sidePanel) {
 	a.l.saveSettings()
 }
 
-// sideBarTitle is the side bar's part of the window's top, level with the
-// tab bars: the work tree and the branch of the project's repository,
-// after the window controls, as Zed's title bar shows them.
-func (a *app) sideBarTitle() {
-	c := ui.Current()
-	ui.Show(func() bool {
-		a.sideRev.Get()
-		return a.git.root != ""
-	}, func() {
-		ui.Row().Style(
-			s.Width(s.Fill), s.NoShrink(true), s.Gap(2), s.Align(s.Stretch),
-			s.Height(func() s.Length {
-				a.l.rev.Get()
-				c.Theme()
-				return s.Px(max(a.titleBand(), a.uiTabBarHeight()))
-			}),
-		).Children(func() {
-			lead := ui.Box().Style(
-				s.NoShrink(true),
-				s.Width(func() s.Length { return s.Px(c.TitleBar().Get().Left + controlsGap/2) }),
-			)
-			ui.Show(func() bool { return a.titleBand() > 0 }, func() {
-				lead.DragWindow()
-			})
-			// The branch gives way first: the work tree's name is most often main.
-			a.gitButton(worktreeIcon, func() string {
-				a.sideRev.Get()
-				return a.git.tree
-			}, locales.GitSwitchWorktree(), a.showWorktrees).Style(s.NoShrink(true), s.MaxWidth(120))
-			a.gitButton(branchIcon, func() string {
-				a.sideRev.Get()
-				return a.git.branch
-			}, locales.GitSwitchBranch(), a.showBranches)
-			a.syncButton()
-			ui.Show(func() bool { return a.titleBand() > 0 }, func() {
-				ui.Box().Style(s.Grow(1)).DragWindow()
-			})
-		})
-	}, func() {
-		ui.Show(func() bool { return a.titleBand() > 0 }, func() {
-			ui.Box().Style(
-				s.Width(s.Fill), s.NoShrink(true),
-				s.Height(func() s.Length { return s.Px(a.titleBand()) }),
-			).DragWindow()
-		})
-	})
-}
-
 func (a *app) sideBarEmpty() {
 	c := ui.Current()
 	dragOver := ui.NewSignal(false)
@@ -209,7 +163,7 @@ func (a *app) sideBarEmpty() {
 				return s.Of(s.FontSize(a.uiFontSize(-1)), s.TextColor(a.shell().muted))
 			}),
 		)
-		a.button(locales.MenuOpenFolder(), a.promptAddFolder)
+		a.button(locales.MenuOpenFolder(), a.promptOpenFolder)
 	})
 }
 

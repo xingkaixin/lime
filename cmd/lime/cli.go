@@ -166,21 +166,29 @@ func (a *app) openCLI(args []string) {
 }
 
 func (a *app) openCLIIn(args []openArg, wd string) {
+	target := a
 	for _, arg := range args {
 		p := resolveCLIPath(arg.path, wd)
-		if d := a.docAt(p); d != nil {
-			a.show(d)
+		if fi, err := os.Stat(p); err == nil && fi.IsDir() {
+			if w := target.l.windowWithProject(p); w != nil && w != target {
+				target.focusOpenProject(p)
+				target = w
+				continue
+			}
+		}
+		if d := target.docAt(p); d != nil {
+			target.show(d)
 			goToPos(d, arg.line, arg.col)
 			continue
 		}
 		if _, err := os.Stat(p); errors.Is(err, os.ErrNotExist) {
-			d := a.add(p, "")
+			d := target.add(p, "")
 			goToPos(d, arg.line, arg.col)
 			continue
 		}
-		a.open([]string{p})
+		target.open([]string{p})
 		if arg.line > 0 {
-			if d := a.docAt(p); d != nil {
+			if d := target.docAt(p); d != nil {
 				goToPos(d, arg.line, arg.col)
 			}
 		}

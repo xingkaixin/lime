@@ -372,9 +372,11 @@ type lime struct {
 	set    settings
 	wins   []*app
 	last   *app // the window last focused, which the menu goes to
-	menu   *mygo.Menu
-	keys   *keymap
-	recent recentList
+	menu          *mygo.Menu
+	keys          *keymap
+	recent        recentList
+	workspaces    map[string]sessionWindow
+	workspacesRev uint64
 
 	menuPaused bool
 
@@ -427,6 +429,7 @@ type app struct {
 	title            string
 	scheme           *scheme
 	panel            *panel
+	projPicker       *projectPicker
 	scroll           *peek
 	jumps            jumps
 	find             finding
@@ -479,6 +482,7 @@ type app struct {
 	tabsRev      *ui.Signal[uint64]
 	sideRev      *ui.Signal[uint64]
 	panelRev     *ui.Signal[uint64]
+	pickerRev    *ui.Signal[uint64]
 	fifRev       *ui.Signal[uint64]
 	termRev      *ui.Signal[uint64]
 	statusRev    *ui.Signal[uint64]
@@ -517,6 +521,7 @@ func bump(sig *ui.Signal[uint64]) {
 func (a *app) touchLayout() { bump(a.layoutRev) }
 func (a *app) touchTabs()   { bump(a.tabsRev) }
 func (a *app) touchSide()   { bump(a.sideRev) }
+func (a *app) touchPicker() { bump(a.pickerRev) }
 func (a *app) touchPanel()  { bump(a.panelRev) }
 func (a *app) touchFif()    { bump(a.fifRev) }
 func (a *app) touchTerm()   { bump(a.termRev) }
@@ -549,6 +554,7 @@ func (a *app) touchAll() {
 	a.touchTabs()
 	a.touchSide()
 	a.touchPanel()
+	a.touchPicker()
 	a.touchFif()
 	a.touchTerm()
 	a.touchStatus()
@@ -569,7 +575,7 @@ func (a *app) touchAll() {
 
 func newLime(dir string) *lime {
 	set, err := loadSettings(dir)
-	l := &lime{dir: dir, set: set, setErr: err, rev: ui.NewSignal[uint64](0)}
+	l := &lime{dir: dir, set: set, setErr: err, workspaces: make(map[string]sessionWindow), rev: ui.NewSignal[uint64](0)}
 	l.keys = newKeymap(l.set.Keys)
 	return l
 }
@@ -596,6 +602,7 @@ func (l *lime) newWindow() *app {
 		tabsRev:      ui.NewSignal[uint64](0),
 		sideRev:      ui.NewSignal[uint64](0),
 		panelRev:     ui.NewSignal[uint64](0),
+		pickerRev:    ui.NewSignal[uint64](0),
 		fifRev:       ui.NewSignal[uint64](0),
 		termRev:      ui.NewSignal[uint64](0),
 		statusRev:    ui.NewSignal[uint64](0),
@@ -1068,6 +1075,39 @@ func (a *app) open(paths []string) {
 		d     *doc
 	}
 	items := make([]prepared, len(paths))
+	var folders []string
+	var dirTarget *app
+	for i, p := range paths {
+		p, _ = filepath.Abs(p)
+		items[i].path = p
+		fi, err := os.Stat(p)
+		if err == nil && fi.IsDir() {
+			items[i].isDir = true
+			if w := a.l.windowWithProject(p); w != nil && w != a {
+				a.focusOpenProject(p)
+				dirTarget = w
+			} else if a.projectKey() != p {
+				a.switchProjectFolder(p)
+			}
+			folders = append(folders, p)
+			continue
+		}
+		if err == nil {
+			items[i].disk = stamp{fi.ModTime(), fi.Size()}
+		}
+	}
+	if dirTarget != nil {
+		var rest []string
+		for _, it := range items {
+			if !it.isDir {
+				rest = append(rest, it.path)
+			}
+		}
+		if len(rest) > 0 {
+			dirTarget.open(rest)
+		}
+		return
+	}
 	var openExact map[string]*doc
 	var openFold map[string][]canonDoc
 	if len(paths) > 1 {
@@ -1108,18 +1148,11 @@ func (a *app) open(paths []string) {
 		return nil, keyP
 	}
 	var toRead []int
-	for i, p := range paths {
-		p, _ = filepath.Abs(p)
-		items[i].path = p
-		fi, err := os.Stat(p)
-		if err == nil && fi.IsDir() {
-			items[i].isDir = true
+	for i := range items {
+		if items[i].isDir {
 			continue
 		}
-		if err == nil {
-			items[i].disk = stamp{fi.ModTime(), fi.Size()}
-		}
-		if d, ck := findOpen(p); d != nil {
+		if d, ck := findOpen(items[i].path); d != nil {
 			items[i].exist = d
 			continue
 		} else {
@@ -1153,7 +1186,7 @@ func (a *app) open(paths []string) {
 		}
 	}
 
-	var files, folders []string
+	var files []string
 	var added []*doc
 	seen := make(map[string]*doc, len(items))
 	var seenCanon map[string][]canonDoc
@@ -1163,8 +1196,6 @@ func (a *app) open(paths []string) {
 	watchesDirty := false
 	for _, it := range items {
 		if it.isDir {
-			a.addFolder(it.path)
-			folders = append(folders, it.path)
 			continue
 		}
 		if it.exist != nil {
@@ -1984,6 +2015,7 @@ func (a *app) closing(e *mygo.CloseEvent) {
 		}
 	}
 	if n == 0 {
+		l.saveWorkspace(a)
 		return
 	}
 	e.PreventDefault()

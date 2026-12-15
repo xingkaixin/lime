@@ -234,7 +234,6 @@ func (l *lime) newMenu() *mygo.Menu {
 			l.menuItem(locales.MenuSaveProjectAs(), "save_project_as"),
 			l.menuItem(locales.MenuCloseProject(), "close_project"),
 			mygo.Separator(),
-			l.menuItem(locales.MenuAddFolderToProject(), "prompt_add_folder"),
 			l.menuItem(locales.MenuRefreshFolders(), "refresh_folders"),
 		}},
 		{Role: mygo.RoleWindowMenu},

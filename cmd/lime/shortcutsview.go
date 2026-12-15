@@ -145,7 +145,7 @@ var shortcutGroups = func() []shortcutGroup {
 		{m.MenuProject, []shortcut{
 			s("prompt_open_project", m.MenuOpenProject), s("prompt_select_workspace", m.MenuQuickSwitchProject),
 			s("save_project_as", m.MenuSaveProjectAs),
-			s("close_project", m.MenuCloseProject), s("prompt_add_folder", m.MenuAddFolderToProject),
+			s("close_project", m.MenuCloseProject),
 			s("refresh_folders", m.MenuRefreshFolders),
 		}},
 		{m.ShortcutGroupGit, []shortcut{

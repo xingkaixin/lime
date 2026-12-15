@@ -102,10 +102,7 @@ func (a *app) folderMenu(m *ui.Menu, root int, dir string, isRoot bool) {
 		return
 	}
 	m.Separator()
-	m.Item(locales.MenuRemoveFolder()).OnClick(func() {
-		a.proj.folders = slices.DeleteFunc(a.proj.folders, func(f string) bool { return f == dir })
-		a.indexFolders()
-	})
+	m.Item(locales.MenuCloseProject()).OnClick(a.closeProject)
 }
 
 // projectMenu makes new files and folders in the first folder, as VS Code's
@@ -117,6 +114,6 @@ func (a *app) projectMenu(m *ui.Menu) {
 		m.Item(locales.MenuNewFolder()).OnClick(func() { a.startCreate(dir, true) })
 		m.Separator()
 	}
-	m.Item(locales.MenuAddFolderToProject()).OnClick(func() { a.promptAddFolder() })
+	m.Item(locales.MenuOpenFolder()).OnClick(a.promptOpenFolder)
 	m.Item(locales.MenuRefreshFolders()).OnClick(func() { a.refreshFolders() })
 }

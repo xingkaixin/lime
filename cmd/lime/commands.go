@@ -241,7 +241,7 @@ func makeCommands() []command {
 	c := []command{
 		{id: "new_file", caption: locales.Messages.CmdNewFile, run: (*app).newFile},
 		{id: "prompt_open", caption: locales.Messages.CmdOpen, run: (*app).promptOpen},
-		{id: "prompt_open_folder", caption: locales.Messages.CmdOpenFolder, run: (*app).promptAddFolder},
+		{id: "prompt_open_folder", caption: locales.Messages.CmdOpenFolder, run: (*app).promptOpenFolder},
 		{id: "reopen_last_file", caption: locales.Messages.CmdReopenClosedFile, run: (*app).reopenClosed},
 		{id: "save", caption: locales.Messages.CmdSave, run: withSource((*app).save)},
 		{id: "prompt_save_as", caption: locales.Messages.CmdSaveAs, run: withSource((*app).saveAs)},
@@ -374,7 +374,6 @@ func makeCommands() []command {
 		{id: "move_to_next_group", run: func(a *app) { a.moveToGroup(a.neighbor(1)) }},
 		{id: "move_to_prev_group", run: func(a *app) { a.moveToGroup(a.neighbor(-1)) }},
 
-		{id: "prompt_add_folder", caption: locales.Messages.CmdAddFolder, run: (*app).promptAddFolder},
 		{id: "prompt_open_project", caption: locales.Messages.CmdOpenProject, run: (*app).promptOpenProject},
 		{id: "prompt_select_workspace", caption: locales.Messages.CmdQuickSwitchProject, run: (*app).showWorkspaces},
 		{id: "save_project_as", caption: locales.Messages.CmdSaveProjectAs, run: (*app).promptSaveProject},

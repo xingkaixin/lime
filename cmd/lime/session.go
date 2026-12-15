@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"sync"
+	"time"
 	"unicode/utf8"
 
 	"github.com/egoist/mygo"
@@ -21,8 +22,9 @@ import (
 // Text's hot exit does: the tabs, with the text of those not saved, the
 // layout and the folders; and what Open Recent lists.
 type session struct {
-	Windows []sessionWindow `json:"windows"`
-	Recent  recentList      `json:"recent"`
+	Windows    []sessionWindow          `json:"windows"`
+	Recent     recentList               `json:"recent"`
+	Workspaces map[string]sessionWindow `json:"workspaces,omitempty"`
 }
 
 type sessionWindow struct {
@@ -33,12 +35,18 @@ type sessionWindow struct {
 	Groups      []sessionGroup                        `json:"groups"`
 	Folders     []string                              `json:"folders,omitempty"`
 	Project     string                                `json:"project,omitempty"`
-	ProjectMeta map[string]json.RawMessage            `json:"project_meta,omitempty"`
-	FolderMeta  map[string]map[string]json.RawMessage `json:"folder_meta,omitempty"`
+	ProjectMeta  map[string]json.RawMessage            `json:"project_meta,omitempty"`
+	FolderMeta   map[string]map[string]json.RawMessage `json:"folder_meta,omitempty"`
+	ExtraFolders []sessionExtraFolder                  `json:"extra_folders,omitempty"`
 	Bounds      mygo.Rectangle                        `json:"bounds"`
 	// SideBar is one of panelNames; older sessions, without it, open
 	// with settings' side bar.
 	SideBar string `json:"side_bar,omitempty"`
+}
+
+type sessionExtraFolder struct {
+	Path string                     `json:"path"`
+	Meta map[string]json.RawMessage `json:"meta,omitempty"`
 }
 
 var panelNames = [...]string{noPanel: "none", filesPanel: "files", gitPanel: "git"}
@@ -64,6 +72,11 @@ type sessionDoc struct {
 	// Encoding is the name of the file's encoding, as Sublime Text names
 	// it; sessions before encodings have none.
 	Encoding string `json:"encoding,omitempty"`
+	// DiskMod, DiskSize and DiskNew preserve the file's original disk state for
+	// dirty buffers so Save detects external edits or creations while inactive.
+	DiskMod  int64 `json:"disk_mod,omitempty"`
+	DiskSize int64 `json:"disk_size,omitempty"`
+	DiskNew  bool  `json:"disk_new,omitempty"`
 	// unsaved is the text Text or Raw takes as the session is written, off the
 	// main thread.
 	unsaved *editor.Snapshot
@@ -79,18 +92,166 @@ func (l *lime) sessionPath() string {
 func (l *lime) session() session { return l.sessionFor(false) }
 
 func (l *lime) sessionFor(autosave bool) session {
-	s := session{Recent: recentList{slices.Clone(l.recent.Files), slices.Clone(l.recent.Folders)}}
+	s := session{
+		Recent:     recentList{slices.Clone(l.recent.Files), slices.Clone(l.recent.Folders)},
+		Workspaces: maps.Clone(l.workspaces),
+	}
 	for _, a := range l.wins {
 		s.Windows = append(s.Windows, a.sessionFor(autosave))
 	}
 	return s
 }
 
+func materializeSessionWindow(w *sessionWindow) {
+	for gi := range w.Groups {
+		for di := range w.Groups[gi].Docs {
+			d := &w.Groups[gi].Docs[di]
+			if u := d.unsaved; u != nil {
+				text := u.String()
+				d.unsaved = nil
+				if utf8.ValidString(text) {
+					d.Text = &text
+				} else {
+					d.Raw = []byte(text)
+				}
+			}
+		}
+	}
+}
+
+func (l *lime) saveWorkspace(a *app) {
+	key := a.projectKey()
+	if key == "" {
+		return
+	}
+	sw := a.session()
+	materializeSessionWindow(&sw)
+	sw.Bounds = mygo.Rectangle{}
+	if l.workspaces == nil {
+		l.workspaces = make(map[string]sessionWindow)
+	}
+	l.workspaces[key] = sw
+	l.pruneWorkspaces()
+	l.workspacesRev++
+}
+
+func workspaceHasUnsaved(sw sessionWindow) bool {
+	for _, g := range sw.Groups {
+		for _, d := range g.Docs {
+			if d.Text != nil || d.Raw != nil || d.unsaved != nil {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (l *lime) pruneWorkspaces() {
+	for k, sw := range l.workspaces {
+		if workspaceHasUnsaved(sw) || slices.Contains(l.recent.Folders, k) {
+			continue
+		}
+		open := false
+		for _, w := range l.wins {
+			if w.projectKey() == k {
+				open = true
+				break
+			}
+		}
+		if !open {
+			delete(l.workspaces, k)
+		}
+	}
+}
+
+func (l *lime) renameWorkspace(from, to string) {
+	if len(l.workspaces) == 0 {
+		return
+	}
+	changed := false
+	next := make(map[string]sessionWindow, len(l.workspaces))
+	for k, sw := range l.workspaces {
+		nk := moved(k, from, to)
+		wChanged := nk != k
+		if np := moved(sw.Project, from, to); np != sw.Project {
+			sw.Project = np
+			wChanged = true
+		}
+		if slices.ContainsFunc(sw.Folders, func(f string) bool { return moved(f, from, to) != f }) {
+			f := slices.Clone(sw.Folders)
+			for i := range f {
+				f[i] = moved(f[i], from, to)
+			}
+			sw.Folders = f
+			wChanged = true
+		}
+		metaMoved := false
+		for fk := range sw.FolderMeta {
+			if moved(fk, from, to) != fk {
+				metaMoved = true
+				break
+			}
+		}
+		if metaMoved {
+			nm := make(map[string]map[string]json.RawMessage, len(sw.FolderMeta))
+			for fk, v := range sw.FolderMeta {
+				nm[moved(fk, from, to)] = v
+			}
+			sw.FolderMeta = nm
+			wChanged = true
+		}
+		if slices.ContainsFunc(sw.ExtraFolders, func(ef sessionExtraFolder) bool { return moved(ef.Path, from, to) != ef.Path }) {
+			ef := slices.Clone(sw.ExtraFolders)
+			for i := range ef {
+				ef[i].Path = moved(ef[i].Path, from, to)
+			}
+			sw.ExtraFolders = ef
+			wChanged = true
+		}
+		docsMoved := false
+		for _, g := range sw.Groups {
+			for _, d := range g.Docs {
+				if d.Path != "" && moved(d.Path, from, to) != d.Path {
+					docsMoved = true
+					break
+				}
+			}
+			if docsMoved {
+				break
+			}
+		}
+		if docsMoved {
+			groups := slices.Clone(sw.Groups)
+			for gi := range groups {
+				docs := slices.Clone(groups[gi].Docs)
+				for di := range docs {
+					if docs[di].Path != "" {
+						docs[di].Path = moved(docs[di].Path, from, to)
+					}
+				}
+				groups[gi].Docs = docs
+			}
+			sw.Groups = groups
+			wChanged = true
+		}
+		changed = changed || wChanged
+		next[nk] = sw
+	}
+	if changed {
+		l.workspaces = next
+		l.workspacesRev++
+	}
+}
+
 func (a *app) session() sessionWindow { return a.sessionFor(false) }
 
 func (a *app) sessionFor(autosave bool) sessionWindow {
+	var extra []sessionExtraFolder
+	for _, ef := range a.proj.extraFolders {
+		extra = append(extra, sessionExtraFolder{Path: ef.Path, Meta: maps.Clone(ef.extra)})
+	}
 	s := sessionWindow{Layout: a.layout.name, Cols: slices.Clone(a.cols), Rows: slices.Clone(a.rows), Focus: a.focus,
-		Folders: slices.Clone(a.proj.folders), Project: a.proj.path, ProjectMeta: a.proj.meta, FolderMeta: maps.Clone(a.proj.folderMeta), SideBar: panelNames[a.side]}
+		Folders: slices.Clone(a.proj.folders), Project: a.proj.path, ProjectMeta: a.proj.meta, FolderMeta: maps.Clone(a.proj.folderMeta), ExtraFolders: extra, SideBar: panelNames[a.side]}
 	if a.win != nil {
 		s.Bounds = a.win.Bounds()
 	}
@@ -116,6 +277,13 @@ func (a *app) sessionFor(autosave bool) sessionWindow {
 				// explicit saveSession on quit still preserves them.
 				if !autosave || snap.Len() <= largeFile {
 					sd.unsaved, sd.LineEnding = &snap, endingType(d.lineEnding())
+					if d.path != "" {
+						if !d.disk.mod.IsZero() {
+							sd.DiskMod, sd.DiskSize = d.disk.mod.UnixNano(), d.disk.size
+						} else {
+							sd.DiskNew = true
+						}
+					}
 				}
 			}
 			for _, sel := range d.st.Selections() {
@@ -147,20 +315,8 @@ func (l *lime) writeSession(s session, gen uint64) error {
 	if gen < l.written {
 		return nil
 	}
-	for _, w := range s.Windows {
-		for _, g := range w.Groups {
-			for i := range g.Docs {
-				if u := g.Docs[i].unsaved; u != nil {
-					text := u.String()
-					g.Docs[i].unsaved = nil
-					if utf8.ValidString(text) {
-						g.Docs[i].Text = &text
-					} else {
-						g.Docs[i].Raw = []byte(text)
-					}
-				}
-			}
-		}
+	for i := range s.Windows {
+		materializeSessionWindow(&s.Windows[i])
 	}
 	if err := os.MkdirAll(l.dir, 0o755); err != nil {
 		return err
@@ -211,6 +367,8 @@ func (l *lime) sessionChanged() bool {
 		b = append(b, f...)
 		b = append(b, 0)
 	}
+	b = append(b, 'W')
+	b = strconv.AppendUint(b, l.workspacesRev, 10)
 	for _, a := range l.wins {
 		b = append(b, '#')
 		b = append(b, a.layout.name...)
@@ -326,6 +484,9 @@ func (l *lime) restoreSession() {
 		s.Windows = append(s.Windows, s.sessionWindow)
 	}
 	l.recent = s.Recent
+	if s.Workspaces != nil {
+		l.workspaces = s.Workspaces
+	}
 	for _, sw := range s.Windows {
 		l.newWindow().restore(sw)
 	}
@@ -393,7 +554,15 @@ func buildRestoredDoc(r restoredFile) *doc {
 		d.kind = r.kind
 		return d
 	}
-	d := newDocWithStamp(sd.Path, r.disk, r.st)
+	diskStamp := r.st
+	if sd.Text != nil {
+		if sd.DiskNew {
+			diskStamp = stamp{}
+		} else if sd.DiskMod != 0 || sd.DiskSize != 0 {
+			diskStamp = stamp{mod: time.Unix(0, sd.DiskMod), size: sd.DiskSize}
+		}
+	}
+	d := newDocWithStamp(sd.Path, r.disk, diskStamp)
 	d.enc = r.enc
 	d.tabSize, d.indent = sd.TabSize, indentStyle(sd.TranslateTabsToSpaces)
 	if sd.Text != nil {
@@ -424,7 +593,7 @@ func (a *app) restore(s sessionWindow) {
 			a.setLayout(l)
 		}
 	}
-	a.cols, a.rows, a.bounds = s.Cols, s.Rows, s.Bounds
+	a.cols, a.rows, a.bounds = slices.Clone(s.Cols), slices.Clone(s.Rows), s.Bounds
 	totalDocs := 0
 	for gi, sg := range s.Groups {
 		if gi >= len(a.groups) {
@@ -472,17 +641,50 @@ func (a *app) restore(s sessionWindow) {
 		}
 		g.active = min(max(s.Groups[gi].Active, 0), len(g.docs)-1)
 	}
-	a.proj.meta, a.proj.folderMeta = s.ProjectMeta, s.FolderMeta
+	a.proj.meta, a.proj.folderMeta = s.ProjectMeta, maps.Clone(s.FolderMeta)
+	a.proj.extraFolders = nil
+	for _, ef := range s.ExtraFolders {
+		a.proj.extraFolders = append(a.proj.extraFolders, projectFolder{Path: ef.Path, extra: maps.Clone(ef.Meta)})
+	}
 	if s.Project != "" && s.ProjectMeta == nil && s.FolderMeta == nil {
 		if pf, err := readProject(s.Project); err == nil {
 			a.proj.loadProjectFields(s.Project, pf)
 		}
 	}
-	a.proj.folders, a.proj.path = s.Folders, s.Project
+	folders := slices.Clone(s.Folders)
+	if len(folders) > 1 {
+		// Preserve legacy multi-folder session entries for future Save Project.
+		if len(a.proj.extraFolders) == 0 {
+			for _, f := range folders[1:] {
+				a.proj.extraFolders = append(a.proj.extraFolders, projectFolder{Path: f, extra: maps.Clone(s.FolderMeta[f])})
+			}
+		}
+		folders = folders[:1]
+	}
+	a.proj.folders, a.proj.path = folders, s.Project
 	if i := slices.Index(panelNames[:], s.SideBar); i >= 0 {
 		a.side = sidePanel(i)
 	}
 	a.focusGroup(min(max(s.Focus, 0), len(a.groups)-1))
+}
+
+func (a *app) restoreWorkspace(sw sessionWindow) {
+	bounds := a.bounds
+	a.clearProject()
+	a.resetDocs()
+	a.restore(sw)
+	a.bounds = bounds
+	if a.side == noPanel {
+		a.side = filesPanel
+	}
+	if a.docCount() == 0 {
+		a.newFile()
+	}
+	a.marks = gitMarks{}
+	a.git = gitRepo{gen: a.git.gen + 1}
+	a.hist = history{gen: a.hist.gen + 1}
+	a.changes = changes{gen: a.changes.gen + 1}
+	a.remote = ""
 }
 
 // restoreDoc makes the tab sd kept: the file as it is on disk, with the
