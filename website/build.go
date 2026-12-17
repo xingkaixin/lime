@@ -230,7 +230,11 @@ func main() {
 		"__DEMO_URL__", demoName,
 		"__FONT_URLS__", string(fontMapJSON),
 	).Replace(appHTML)
-	if err := os.WriteFile(filepath.Join(out, "app.html"), []byte(appHTML), 0o644); err != nil {
+	appDir := filepath.Join(out, "app")
+	if err := os.MkdirAll(appDir, 0o755); err != nil {
+		log.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(appDir, "index.html"), []byte(appHTML), 0o644); err != nil {
 		log.Fatal(err)
 	}
 

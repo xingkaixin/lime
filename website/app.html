@@ -14,11 +14,12 @@
 </style>
 <script>/*__INLINE_SCRIPTS__*/</script>
 <script>
-const WASM_URL = "__WASM_URL__"
+const assetURL = (p) => new URL(p, location.origin).href
+const WASM_URL = assetURL("__WASM_URL__")
 const WASM_SIZE = __WASM_SIZE__
-const DEMO_URL = "__DEMO_URL__"
+const DEMO_URL = assetURL("__DEMO_URL__")
 const FONT_URLS = __FONT_URLS__
-globalThis.limeFontURL = (name) => FONT_URLS[name] || ("fonts/" + name + ".ttf")
+globalThis.limeFontURL = (name) => assetURL(FONT_URLS[name] || ("fonts/" + name + ".ttf"))
 
 // Build virtual FS paths without leading-slash literals so Googlebot's JS
 // extractor does not crawl them as site routes.
