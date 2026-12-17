@@ -65,6 +65,47 @@
   }
 }
 </script>
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "FAQPage",
+  "inLanguage": "zh-Hans",
+  "mainEntity": [
+    {
+      "@type": "Question",
+      "name": "Sublime Text 是免费的吗？",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Sublime Text 支持不限时免费试用，但持续使用需要购买 99 美元授权，未注册状态下保存文件会定期弹出购买提醒。Lime 完全免费且以 MIT 协议开源，无授权费也没有付费弹窗。"
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "Lime 支持 Sublime Text 插件或 Package Control 吗？",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "不支持。Lime 刻意不引入插件系统，以便将全部高频能力打包进单一的纯 Go 原生二进制中，免去插件配置与兼容性问题。常见依赖插件的功能——Git 暂存与历史 Diff、Blame、文件对比、Markdown 预览与集成终端——均已原生内置。"
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "Lime 支持哪些操作系统？",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "目前提供 macOS（Apple 芯片与 Intel）和 Windows（x64 与 Arm64）的预构建安装包；Linux（amd64 / arm64）可直接用 Go（CGO_ENABLED=0）从源码构建。"
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "Lime 的快捷键和 Sublime Text 一致吗？",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Lime 直接以 Sublime Text 的命令 ID 与各平台默认键位为参考，涵盖 Goto Anything、命令面板、多光标选中下一个相同项、分屏布局与 Find All。所有快捷键都可在设置窗口中自定义，并内置冲突检测。"
+      }
+    }
+  ]
+}
+</script>
 <style>
 /*__SHARED_CSS__*/
 </style>
@@ -245,6 +286,28 @@
     </div>
   </section>
 
+  <section id="faq">
+    <div class="head"><h2>常见问题</h2></div>
+    <div class="faq">
+      <div class="faq-item">
+        <h3>Sublime Text 是免费的吗？</h3>
+        <p>Sublime Text 支持不限时免费试用，但持续使用需要购买 99 美元授权，未注册状态下保存文件会定期弹出购买提醒。Lime 完全免费且以 MIT 协议开源，无授权费也没有付费弹窗。</p>
+      </div>
+      <div class="faq-item">
+        <h3>Lime 支持 Sublime Text 插件或 Package Control 吗？</h3>
+        <p>不支持。Lime 刻意不引入插件系统，以便将全部高频能力打包进单一的纯 Go 原生二进制中，免去插件配置与兼容性问题。常见依赖插件的功能——Git 暂存与历史 Diff、Blame、文件对比、Markdown 预览与集成终端——均已原生内置。</p>
+      </div>
+      <div class="faq-item">
+        <h3>Lime 支持哪些操作系统？</h3>
+        <p>目前提供 macOS（Apple 芯片与 Intel）和 Windows（x64 与 Arm64）的预构建安装包；Linux（amd64 / arm64）可直接用 Go（<code>CGO_ENABLED=0</code>）从源码构建。</p>
+      </div>
+      <div class="faq-item">
+        <h3>Lime 的快捷键和 Sublime Text 一致吗？</h3>
+        <p>Lime 直接以 Sublime Text 的命令 ID 与各平台默认键位为参考，涵盖 Goto Anything、命令面板、多光标选中下一个相同项、分屏布局与 Find All。所有快捷键都可在设置窗口中自定义，并内置冲突检测。</p>
+      </div>
+    </div>
+  </section>
+
   <section id="download">
     <div class="head">
       <h2>下载 Lime</h2>
@@ -261,7 +324,10 @@
       </div>
     </div>
     <div class="source">
-      <h3>或者先在线试玩</h3>
+      <div class="source-head">
+        <h3>Linux 与源码构建</h3>
+        <p>目前提供 macOS 与 Windows 安装包；Linux（amd64 / arm64）可直接用 Go 从源码构建。</p>
+      </div>
       <a class="btn wasm small" href="/zh/#demo" data-umami-event="cta-wasm" data-umami-event-loc="download">启动浏览器 WebAssembly 试玩</a>
       <code>git clone https://github.com/xingkaixin/lime &amp;&amp; cd lime &amp;&amp; go tool mygo build</code>
     </div>

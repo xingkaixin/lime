@@ -264,6 +264,7 @@
   }
   .preview-meta { font: 12.5px/1.45 var(--sans); color: var(--muted); }
   .preview-meta strong { display: block; color: var(--ink); font-weight: 600; }
+  .preview-meta .meta-mobile { display: none; }
   .preview-launch {
     background: var(--btn); border-color: var(--btn); color: var(--btn-ink);
   }
@@ -328,11 +329,21 @@
   .split ul { margin: 14px 0 0; padding-left: 18px; color: var(--muted); font: 13.5px/1.75 var(--mono); }
   .split li + li { margin-top: 8px; }
 
+  .faq { display: grid; grid-template-columns: repeat(2, 1fr); border-top: 1px solid var(--line); }
+  .faq-item { padding: 30px 28px 32px; border-bottom: 1px solid var(--line); }
+  .faq-item:nth-child(even) { border-left: 1px solid var(--line); }
+  .faq-item:nth-last-child(-n + 2) { border-bottom: 0; }
+  .faq-item p { margin-top: 10px; color: var(--muted); font: 13.5px/1.7 var(--mono); }
+  :lang(zh-Hans) .faq-item p { font: 14px/1.75 var(--sans); }
+
   .platforms { display: grid; grid-template-columns: repeat(2, 1fr); border-top: 1px solid var(--line); }
   .platforms > div { padding: 30px 28px 34px; }
   .platforms > div + div { border-left: 1px solid var(--line); }
   .platforms .row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
-  .source { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 20px; padding: 26px 28px; border-top: 1px solid var(--line); }
+  .source { display: flex; flex-wrap: wrap; align-items: center; gap: 14px 20px; padding: 26px 28px; border-top: 1px solid var(--line); }
+  .source-head { flex: 1 0 100%; }
+  .source-head p { margin-top: 6px; color: var(--muted); font: 13px/1.6 var(--mono); }
+  :lang(zh-Hans) .source-head p { font: 13.5px/1.65 var(--sans); }
   .source code {
     flex: 1 1 380px; min-width: 0; overflow-x: auto; padding: 12px 14px;
     border: 1px solid var(--line); border-radius: 8px; background: var(--surface);
@@ -371,21 +382,30 @@
     footer a { padding: 8px 0; }
   }
 
-  /* Touch-only devices have no physical keyboard: simplify desktop shortcut chrome */
+  /* Touch-only devices have no physical keyboard: simplify desktop shortcut chrome
+     and de-emphasize the desktop-oriented WASM demo. */
   @media (hover: none) and (pointer: coarse) {
     .key-btn { padding: 0 14px; }
     .key-btn span { display: none; }
     .demo.is-preview ~ #features .card .keys,
     .demo.is-preview ~ #features .card .layouts { display: none; }
+    .cta .btn.wasm, .source .btn.wasm { display: none; }
+    .preview-shot { cursor: default; }
+    .preview-meta .meta-desktop { display: none; }
+    .preview-meta .meta-mobile { display: block; }
+    .preview-launch { background: var(--surface); border-color: var(--line-strong); color: var(--muted); }
   }
 
   @media (max-width: 900px) {
     .demo { padding: 0 16px 32px; }
-    .pillars, .grid, .platforms, .split { grid-template-columns: 1fr; }
+    .pillars, .grid, .platforms, .split, .faq { grid-template-columns: 1fr; }
     .pillars div + div, .platforms > div + div, .split > div + div { border-left: 0; border-top: 1px solid var(--line); }
     .card:not(:nth-child(3n + 1)) { border-left: 0; }
     .grid .card:nth-last-child(-n + 3) { border-bottom: 1px solid var(--line); }
     .grid .card:last-child { border-bottom: 0; }
+    .faq-item:nth-child(even) { border-left: 0; }
+    .faq-item:nth-last-child(-n + 2) { border-bottom: 1px solid var(--line); }
+    .faq-item:last-child { border-bottom: 0; }
   }
 
   @media (max-width: 640px) {
@@ -397,7 +417,7 @@
     .cta .btn.primary { grid-column: 1 / -1; width: 100%; }
     .cta .btn { width: 100%; padding: 0 12px; }
     .head { padding: 44px 16px 24px; }
-    .pillars div, .card, .platforms > div, .source, .split > div { padding-inline: 16px; }
+    .pillars div, .card, .platforms > div, .source, .split > div, .faq-item { padding-inline: 16px; }
     .titlebar .title { inset: 0 70px; }
 
     /* Convert comparison table into readable stacked cards on mobile */
@@ -516,6 +536,10 @@
       line-height: 15px;
     }
     .tabbar.folded .tab-item.active svg { width: 17px; height: 17px; }
+  }
+
+  @media (hover: none) and (pointer: coarse) and (max-width: 640px) {
+    .cta .btn.primary { grid-column: auto; }
   }
 
   @media (max-width: 640px) and (display-mode: standalone) {

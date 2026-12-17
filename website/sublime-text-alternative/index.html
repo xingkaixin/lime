@@ -63,6 +63,46 @@
   }
 }
 </script>
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "FAQPage",
+  "mainEntity": [
+    {
+      "@type": "Question",
+      "name": "Is Sublime Text free?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Sublime Text can be evaluated for free without a time limit, but continued use requires a $99 license and evaluation mode periodically shows purchase reminders on save. Lime is free and MIT open source with no license fees or popups."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "Does Lime support Sublime Text plugins or Package Control?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "No. Lime omits a plugin runtime by design so everything ships in one fast pure-Go binary with zero package setup. Common workflows that usually need plugins—Git staging and history diffs, blame, file compare, Markdown preview, and an integrated terminal—are built in."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "Which platforms does Lime support?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Prebuilt installers are available for macOS (Apple silicon and Intel) and Windows (x64 and Arm64). On Linux (amd64 and arm64), Lime can be built directly from source with Go and CGO_ENABLED=0."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "How close are Lime's keybindings to Sublime Text?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Lime models its command IDs and per-platform default keymaps directly on Sublime Text, including Goto Anything, Command Palette, Quick Add Next, split layouts, and Find All. Any shortcut can be customized in the Settings dialog with built-in conflict detection."
+      }
+    }
+  ]
+}
+</script>
 <style>
 /*__SHARED_CSS__*/
 </style>
@@ -243,6 +283,28 @@
     </div>
   </section>
 
+  <section id="faq">
+    <div class="head"><h2>Frequently asked questions</h2></div>
+    <div class="faq">
+      <div class="faq-item">
+        <h3>Is Sublime Text free?</h3>
+        <p>Sublime Text can be evaluated for free without a time limit, but continued use requires a $99 license and evaluation mode periodically shows purchase reminders on save. Lime is free and MIT open source with no license fees or popups.</p>
+      </div>
+      <div class="faq-item">
+        <h3>Does Lime support Sublime Text plugins or Package Control?</h3>
+        <p>No. Lime omits a plugin runtime by design so everything ships in one fast pure-Go binary with zero package setup. Common workflows that usually need plugins—Git staging and history diffs, blame, file compare, Markdown preview, and an integrated terminal—are built in.</p>
+      </div>
+      <div class="faq-item">
+        <h3>Which platforms does Lime support?</h3>
+        <p>Prebuilt installers are available for macOS (Apple silicon and Intel) and Windows (x64 and Arm64). On Linux (amd64 and arm64), Lime can be built directly from source with Go and <code>CGO_ENABLED=0</code>.</p>
+      </div>
+      <div class="faq-item">
+        <h3>How close are Lime's keybindings to Sublime Text?</h3>
+        <p>Lime models its command IDs and per-platform default keymaps directly on Sublime Text, including Goto Anything, Command Palette, Quick Add Next, split layouts, and Find All. Any shortcut can be customized in the Settings dialog with built-in conflict detection.</p>
+      </div>
+    </div>
+  </section>
+
   <section id="download">
     <div class="head">
       <h2>Download Lime</h2>
@@ -259,7 +321,10 @@
       </div>
     </div>
     <div class="source">
-      <h3>Or try it first</h3>
+      <div class="source-head">
+        <h3>Linux &amp; build from source</h3>
+        <p>Prebuilt installers ship for macOS and Windows. On Linux (amd64 / arm64), build directly from source with Go.</p>
+      </div>
       <a class="btn wasm small" href="/#demo" data-umami-event="cta-wasm" data-umami-event-loc="download">Launch WebAssembly Demo</a>
       <code>git clone https://github.com/xingkaixin/lime &amp;&amp; cd lime &amp;&amp; go tool mygo build</code>
     </div>

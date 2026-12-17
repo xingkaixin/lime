@@ -125,8 +125,8 @@
         </button>
         <div class="preview-foot">
           <div class="preview-meta">
-            <strong>WebAssembly 实时演示</strong>
-            在当前页面直接运行 Lime 本体 · 按需加载（__WASM_MB__）
+            <span class="meta-desktop"><strong>WebAssembly 实时演示</strong>在当前页面直接运行 Lime 本体 · 按需加载（__WASM_MB__）</span>
+            <span class="meta-mobile"><strong>桌面端界面预览</strong>面向 macOS 与 Windows · 在线演示建议在桌面端体验（__WASM_MB__）</span>
           </div>
           <button class="btn small preview-launch" id="launch-demo" type="button">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polygon points="6 4 20 12 6 20 6 4"/></svg>
@@ -241,7 +241,10 @@
       </div>
     </div>
     <div class="source">
-      <h3>或从源码构建</h3>
+      <div class="source-head">
+        <h3>Linux 与源码构建</h3>
+        <p>目前提供 macOS 与 Windows 安装包；Linux（amd64 / arm64）可直接用 Go 从源码构建。</p>
+      </div>
       <code>git clone https://github.com/xingkaixin/lime &amp;&amp; cd lime &amp;&amp; go tool mygo build</code>
     </div>
   </section>
@@ -361,7 +364,9 @@
   }
 
   document.getElementById("launch-demo")?.addEventListener("click", () => startDemo("preview"))
-  document.getElementById("preview-shot")?.addEventListener("click", () => startDemo("preview"))
+  document.getElementById("preview-shot")?.addEventListener("click", () => {
+    if (!touchOnly) startDemo("preview")
+  })
   document.getElementById("try-wasm").addEventListener("click", (e) => {
     e.preventDefault()
     focusDemo("hero")
