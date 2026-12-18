@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 
@@ -1456,7 +1457,8 @@ func TestJumps(t *testing.T) {
 
 func TestSideBarDrag(t *testing.T) {
 	dir := t.TempDir()
-	os.Mkdir(filepath.Join(dir, "sub"), 0o755)
+	sub := filepath.Join(dir, "sub")
+	os.Mkdir(sub, 0o755)
 	file := filepath.Join(dir, "a.txt")
 	os.WriteFile(file, []byte("a\n"), 0o644)
 	a := newApp("")
@@ -1468,9 +1470,24 @@ func TestSideBarDrag(t *testing.T) {
 	if !ok {
 		t.Fatalf("side bar: %q", tt.Texts())
 	}
+
 	tt.Press(ui.Point{X: f.X + 4, Y: f.Y + 4}, 0)
 	for i := float32(1); i <= 8; i++ {
 		tt.MoveTo(ui.Point{X: f.X + 4, Y: f.Y + 4 + (g.Y-f.Y)*i/8})
+	}
+	dd := tt.DataDrag()
+	if dd == nil {
+		t.Fatal("dragging a.txt did not start a native data drag")
+	}
+	if dd.Local != treeDrag(file) {
+		t.Fatalf("data drag local = %v, want %v", dd.Local, treeDrag(file))
+	}
+	files, err := dd.Data.Files()
+	if err != nil || !slices.Equal(files, []string{file}) {
+		t.Fatalf("data drag files = %v, %v; want [%s]", files, err, file)
+	}
+	if dd.Options.Operations != transfer.Copy || dd.Options.LocalOperations != transfer.Copy|transfer.Move {
+		t.Fatalf("data drag ops = (%v, local %v); want (Copy, Copy|Move)", dd.Options.Operations, dd.Options.LocalOperations)
 	}
 	tt.HoldModifiers(copyMods)
 	if tt.Cursor() != style.CursorCopy {
@@ -1481,28 +1498,54 @@ func TestSideBarDrag(t *testing.T) {
 		t.Fatal("letting go of copyMods keeps the copy cursor")
 	}
 	tt.Release(ui.Point{X: g.X + 4, Y: g.Y + 4})
-	tt.Frame()
-	moved := filepath.Join(dir, "sub", "a.txt")
-	if _, err := os.Stat(moved); err != nil || a.current().path != moved {
-		t.Fatalf("moving a.txt into sub: %v, tab at %s", err, a.current().path)
+	tt.FinishDataDrag(transfer.Result{Operation: transfer.Copy})
+	if tt.DataDrag() != nil {
+		t.Fatal("data drag stayed active after finish")
 	}
 
-	f, ok = tt.Find("a.txt")
-	if !ok {
-		t.Fatalf("side bar after moving into sub: %q", tt.Texts())
+	tt.Press(ui.Point{X: g.X + 4, Y: g.Y + 4}, 0)
+	tt.MoveTo(ui.Point{X: g.X + 4, Y: g.Y + 24})
+	if dd := tt.DataDrag(); dd == nil || dd.Local != treeDrag(sub) {
+		t.Fatalf("dragging subfolder: %+v", dd)
 	}
+	tt.Release(ui.Point{X: g.X + 4, Y: g.Y + 24})
+	tt.FinishDataDrag(transfer.Result{Canceled: true})
+
 	info, ok := tt.AccessByRole(ui.RoleTreeItem, filepath.Base(dir))
 	if !ok {
 		t.Fatalf("root folder in side bar: %q", tt.Texts())
 	}
 	root := info.Bounds
-	tt.Press(ui.Point{X: f.X + 4, Y: f.Y + 4}, 0)
-	tt.HoldModifiers(copyMods)
-	for i := float32(1); i <= 8; i++ {
-		tt.MoveTo(ui.Point{X: f.X + 4, Y: f.Y + 4 + (root.Y-f.Y)*i/8})
+	tt.Press(ui.Point{X: root.X + 4, Y: root.Y + 4}, 0)
+	tt.MoveTo(ui.Point{X: root.X + 4, Y: root.Y + 24})
+	if dd := tt.DataDrag(); dd != nil {
+		t.Fatalf("root folder started a drag: %+v", dd)
 	}
-	tt.Release(ui.Point{X: root.X + 4, Y: root.Y + 4})
-	tt.HoldModifiers(0)
+	tt.Release(ui.Point{X: root.X + 4, Y: root.Y + 24})
+
+	localOffer := transfer.Offer{Operations: transfer.Copy | transfer.Move}
+	if op := treeDropOperation(treeDrag(file), sub, localOffer); op != transfer.Move {
+		t.Fatalf("valid default op = %v; want Move", op)
+	}
+	copyOffer := transfer.Offer{Operations: transfer.Copy | transfer.Move, Suggested: transfer.Copy}
+	if op := treeDropOperation(treeDrag(file), sub, copyOffer); op != transfer.Copy {
+		t.Fatalf("valid copy op = %v; want Copy", op)
+	}
+	if op := treeDropOperation(treeDrag(file), dir, localOffer); op != transfer.None {
+		t.Fatalf("same-dir op = %v; want None", op)
+	}
+	if op := treeDropOperation(treeDrag(sub), sub, localOffer); op != transfer.None {
+		t.Fatalf("self-folder op = %v; want None", op)
+	}
+
+	a.dropInto(file, sub, false)
+	tt.Frame()
+	moved := filepath.Join(dir, "sub", "a.txt")
+	if _, err := os.Stat(moved); err != nil || a.current().path != moved {
+		t.Fatalf("moving a.txt into sub: %v, tab at %s", err, a.current().path)
+	}
+	a.dropInto(moved, dir, true)
+	tt.Frame()
 	if _, err := os.Stat(file); err != nil {
 		t.Fatalf("copying a.txt back: %v", err)
 	}
@@ -1513,6 +1556,12 @@ func TestSideBarDrag(t *testing.T) {
 		if got := keepBoth(filepath.Join(dir, name)); got != filepath.Join(dir, want) {
 			t.Errorf("keeping both of %s: %s", name, filepath.Base(got))
 		}
+	}
+
+	ext := filepath.Join(dir, "ext.txt")
+	os.WriteFile(ext, []byte("ext\n"), 0o644)
+	if !tt.DropFiles(ui.Point{X: 500, Y: 300}, ext) || a.current().path != ext {
+		t.Fatalf("external file drop opened %q, want %q", a.current().path, ext)
 	}
 }
 

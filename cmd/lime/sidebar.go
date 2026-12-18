@@ -7,6 +7,7 @@ import (
 	"time"
 
 	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 
 	"lime/locales"
@@ -523,13 +524,7 @@ func (a *app) filesTree() {
 					a.touchSide()
 				}).
 				ContextMenu(func(m *ui.Menu) { a.folderMenu(m, it.root, it.path, it.depth == 0) })
-			row.OnDrop[treeDrag](func(p treeDrag, _ ui.Point) {
-				if canDrop(string(p), dragTarget) {
-					a.dropInto(string(p), dragTarget, c.Modifiers()&copyMods != 0)
-				}
-			}).OnDragOver[treeDrag](func(p treeDrag, over bool) {
-				dragOver.Set(over && canDrop(string(p), dragTarget))
-			})
+			a.treeDrop(row, dragTarget, dragOver, c)
 			if it.depth > 0 {
 				treeSource(row, it.path, dragging)
 			}
@@ -545,13 +540,7 @@ func (a *app) filesTree() {
 		}, dragOver).
 			OnClick(func() { a.open([]string{it.path}) }).
 			ContextMenu(func(m *ui.Menu) { a.fileMenu(m, it.root, it.path) })
-		row.OnDrop[treeDrag](func(p treeDrag, _ ui.Point) {
-			if canDrop(string(p), dragTarget) {
-				a.dropInto(string(p), dragTarget, c.Modifiers()&copyMods != 0)
-			}
-		}).OnDragOver[treeDrag](func(p treeDrag, over bool) {
-			dragOver.Set(over && canDrop(string(p), dragTarget))
-		})
+		a.treeDrop(row, dragTarget, dragOver, c)
 		treeSource(row, it.path, dragging)
 	})
 	list.Style(
@@ -578,10 +567,42 @@ func (a *app) filesTree() {
 	})
 }
 
-// treeSource makes row drag path, showing the copy cursor while copyMods
-// are held.
+// treeSource makes row drag path within the sidebar and to other apps.
 func treeSource(row ui.Element, path string, dragging *ui.Signal[bool]) {
 	row.Drag(treeDrag(path)).OnDragging(func(on bool) { dragging.Set(on) })
+	if runtime.GOOS != "js" {
+		if data, err := transfer.FileData(path); err == nil {
+			row.DragData(data, transfer.DragOptions{
+				Operations:      transfer.Copy,
+				LocalOperations: transfer.Copy | transfer.Move,
+			})
+		}
+	}
+}
+
+func (a *app) treeDrop(row ui.Element, target string, dragOver *ui.Signal[bool], c *ui.Context) {
+	row.OnDropOperation[treeDrag](func(p treeDrag, offer transfer.Offer) transfer.Operation {
+		return treeDropOperation(p, target, offer)
+	}).OnDrop[treeDrag](func(p treeDrag, _ ui.Point) {
+		if canDrop(string(p), target) {
+			a.dropInto(string(p), target, c.Modifiers()&copyMods != 0)
+		}
+	}).OnDragOver[treeDrag](func(p treeDrag, over bool) {
+		dragOver.Set(over && canDrop(string(p), target))
+	})
+}
+
+func treeDropOperation(p treeDrag, target string, offer transfer.Offer) transfer.Operation {
+	if !canDrop(string(p), target) {
+		return transfer.None
+	}
+	if offer.Suggested == transfer.Copy && offer.Operations&transfer.Copy != 0 {
+		return transfer.Copy
+	}
+	if offer.Operations&transfer.Move != 0 {
+		return transfer.Move
+	}
+	return transfer.Copy
 }
 
 func (a *app) treeInput(cr *creation, depth int) {

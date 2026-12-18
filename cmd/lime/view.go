@@ -11,6 +11,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/i18n"
 	"github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 
@@ -233,7 +234,10 @@ func (a *app) view() {
 		}),
 	).OnFileDrop(func(files []string) {
 		a.open(files)
-	})
+	}).
+		// Refuse sidebar drags outside tree rows so they don't fall through to OnFileDrop.
+		OnDrop[treeDrag](func(treeDrag, ui.Point) {}).
+		OnDropOperation[treeDrag](func(treeDrag, transfer.Offer) transfer.Operation { return transfer.None })
 
 	if mac {
 		// MyGo leaves Option characters to text inputs before window shortcuts.
