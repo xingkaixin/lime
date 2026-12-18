@@ -718,7 +718,9 @@ func (a *app) commitTab(gi int, d *doc) {
 		}
 	})
 	col.Children(func() {
-		a.commitBar(cv, d)
+		if cv.worktree() {
+			a.commitBar(cv, d)
+		}
 		ui.Dynamic(func() {
 			d.rev.Get()
 			a.l.rev.Get()
@@ -963,27 +965,43 @@ func (a *app) hunkRow(cv *commitView, f *commitFile, i int) {
 	if unstage {
 		label = locales.ChangesUnstage()
 	}
-	button := func(label string, onClick func()) {
+	stageBtn := func(label string, onClick func()) {
 		btn := ui.ButtonBase().Style(
-			style.Height(max(20, small+8)), style.Padding(0, 8), style.Radius(4),
-			style.NoShrink(true), style.BorderWidth(1), style.BorderColor(ch.line),
-			style.Hover(style.Background(ch.hover)),
+			style.Height(max(20, small+8)), style.Padding(0, 9), style.Radius(4),
+			style.NoShrink(true),
+			style.Background(a.scheme.accent.Alpha(0.14)),
+			style.Hover(style.Background(a.scheme.accent.Alpha(0.22))),
+			colorFadeAnim,
+		).Label(label).OnClick(onClick)
+		btn.Children(func() {
+			ui.Text(label).Style(style.FontSize(small), style.FontWeight(style.Medium), style.TextColor(a.scheme.accent))
+		})
+	}
+	discardBtn := func(label string, onClick func()) {
+		btn := ui.ButtonBase().Style(
+			style.Height(max(20, small+8)), style.Padding(0, 7), style.Radius(4),
+			style.NoShrink(true),
+			style.Hover(style.Background(a.scheme.danger().Alpha(0.10))),
 			colorFadeAnim,
 		).Label(label).OnClick(onClick)
 		btn.Children(func() {
 			ui.Text(label).Style(style.FontSize(small), style.TextColor(ch.muted))
 		})
 	}
-	ui.Row().Style(style.Width(style.Fill), style.Height(max(28, small+16)), style.Padding(0, 12), style.Gap(6), style.Align(style.Center), style.Background(a.scheme.bg)).Unselectable().Children(func() {
+	ui.Row().Style(
+		style.Width(style.Fill), style.Height(max(28, small+16)), style.Padding(0, 12), style.Gap(6),
+		style.Align(style.Center), style.Background(a.scheme.bg.Mix(a.scheme.fg, 0.025)),
+		style.BorderWidth(0, 0, 1, 0), style.BorderColor(ch.hair),
+	).Unselectable().Children(func() {
 		ui.Box().Style(style.Grow(1))
 		if !unstage {
-			button(locales.ButtonDiscard(), func() {
+			discardBtn(locales.ButtonDiscard(), func() {
 				h := f.hunks[i]
 				a.confirm(locales.DialogDiscardHunk(filepath.Base(f.path)), locales.DialogDiscardLost(), locales.ButtonDiscard(),
 					func() { a.discardHunkIn(cv.root, f.path, h) })
 			})
 		}
-		button(label, func() { a.stageHunkIn(cv.root, f.path, f.hunks[i], unstage) })
+		stageBtn(label, func() { a.stageHunkIn(cv.root, f.path, f.hunks[i], unstage) })
 	})
 }
 
@@ -1042,75 +1060,97 @@ var (
 		<path d="M4.5 6h7M4.5 10h7" />
 	</g>
 </svg>`))
+	copyIcon = ui.MustParseSVG([]byte(`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="5" width="8.5" height="8.5" rx="1.5"/><path d="M3 11V3.5A1.5 1.5 0 0 1 4.5 2H11"/></svg>`))
+	externalLinkIcon = ui.MustParseSVG([]byte(`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6.5 3.5h-3a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1v-3M9.5 2.5h4v4M13.5 2.5 7 9"/></svg>`))
 )
+
+func (a *app) commitViewControls(cv *commitView, d *doc) {
+	ui.Show(func() bool {
+		d.rev.Get()
+		a.sideRev.Get()
+		for _, f := range cv.files {
+			if !f.folded {
+				return true
+			}
+		}
+		return false
+	}, func() {
+		a.barButton(foldAllIcon, locales.CommitCollapseAll(), func() bool { return false }, func() {
+			cv.foldAll(true)
+			bump(d.rev)
+		})
+	}, func() {
+		a.barButton(unfoldAllIcon, locales.CommitExpandAll(), func() bool { return false }, func() {
+			cv.foldAll(false)
+			bump(d.rev)
+		})
+	})
+	a.barButton(splitIcon, locales.CompareSideBySide(), func() bool {
+		d.rev.Get()
+		a.l.rev.Get()
+		return !cv.unified
+	}, func() {
+		a.layDiffs(cv, false)
+		bump(d.rev)
+	})
+	a.barButton(unifiedIcon, locales.CompareUnified(), func() bool {
+		d.rev.Get()
+		a.l.rev.Get()
+		return cv.unified
+	}, func() {
+		a.layDiffs(cv, true)
+		bump(d.rev)
+	})
+}
+
+func (a *app) commitTotalCounts(cv *commitView, d *doc) {
+	c := ui.Current()
+	ui.Row().Style(style.Gap(8), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+		ui.Text(func() string {
+			d.rev.Get()
+			a.sideRev.Get()
+			return locales.CommitFilesCount(len(cv.files))
+		}).Style(style.NoShrink(true), style.FontFeatures("tnum"), style.Dynamic(func() style.Attr {
+			a.l.rev.Get()
+			c.Theme()
+			return style.Of(style.FontSize(a.uiFontSize(-1)), style.TextColor(a.scheme.chrome().muted))
+		}))
+		a.counts(func() (int, int) {
+			d.rev.Get()
+			a.sideRev.Get()
+			added, deleted := 0, 0
+			for _, f := range cv.files {
+				added, deleted = added+max(f.added, 0), deleted+max(f.deleted, 0)
+			}
+			return added, deleted
+		})
+	})
+}
 
 func (a *app) commitBar(cv *commitView, d *doc) {
 	c := ui.Current()
 	ui.Row().Style(
-		style.Width(style.Fill), style.NoShrink(true), style.Padding(0, 8), style.Gap(2),
+		style.Width(style.Fill), style.NoShrink(true), style.Padding(0, 12), style.Gap(2),
 		style.Align(style.Center), style.BorderWidth(0, 0, 1, 0),
 		style.Dynamic(func() style.Attr {
 			a.l.rev.Get()
 			c.Theme()
 			ch := a.scheme.chrome()
 			return style.Of(
-				style.Height(max(30, a.uiFontSize(-1)+18)),
+				style.Height(max(32, a.uiFontSize(-1)+20)),
 				style.Background(ch.bg),
-				style.BorderColor(ch.line),
+				style.BorderColor(ch.hair),
 			)
 		}),
 	).Children(func() {
-		ui.Show(func() bool {
-			d.rev.Get()
-			a.sideRev.Get()
-			for _, f := range cv.files {
-				if !f.folded {
-					return true
-				}
-			}
-			return false
-		}, func() {
-			a.barButton(foldAllIcon, locales.CommitCollapseAll(), func() bool { return false }, func() {
-				cv.foldAll(true)
-				bump(d.rev)
-			})
-		}, func() {
-			a.barButton(unfoldAllIcon, locales.CommitExpandAll(), func() bool { return false }, func() {
-				cv.foldAll(false)
-				bump(d.rev)
-			})
-		})
-		a.barButton(splitIcon, locales.CompareSideBySide(), func() bool {
-			d.rev.Get()
-			a.l.rev.Get()
-			return !cv.unified
-		}, func() {
-			a.layDiffs(cv, false)
-			bump(d.rev)
-		})
-		a.barButton(unifiedIcon, locales.CompareUnified(), func() bool {
-			d.rev.Get()
-			a.l.rev.Get()
-			return cv.unified
-		}, func() {
-			a.layDiffs(cv, true)
-			bump(d.rev)
-		})
+		a.commitViewControls(cv, d)
 		ui.Box().Style(style.Grow(1))
 		ui.Show(func() bool {
 			d.rev.Get()
 			a.sideRev.Get()
 			return cv.loaded
 		}, func() {
-			a.counts(func() (int, int) {
-				d.rev.Get()
-				a.sideRev.Get()
-				added, deleted := 0, 0
-				for _, f := range cv.files {
-					added, deleted = added+max(f.added, 0), deleted+max(f.deleted, 0)
-				}
-				return added, deleted
-			})
+			a.commitTotalCounts(cv, d)
 		})
 	})
 }
@@ -1158,22 +1198,24 @@ func (a *app) barButton(icon *ui.SVG, label string, on func() bool, onClick func
 
 func (a *app) counts(get func() (added, deleted int)) {
 	c := ui.Current()
-	ui.Text(func() string {
-		added, _ := get()
-		return "+" + strconv.Itoa(added)
-	}).Style(style.NoShrink(true), style.Dynamic(func() style.Attr {
-		a.l.rev.Get()
-		c.Theme()
-		return style.Of(style.FontSize(a.uiFontSize(-1)), style.TextColor(a.scheme.tokens[editor.TokenInserted].Color))
-	}))
-	ui.Text(func() string {
-		_, deleted := get()
-		return "−" + strconv.Itoa(deleted)
-	}).Style(style.NoShrink(true), style.Dynamic(func() style.Attr {
-		a.l.rev.Get()
-		c.Theme()
-		return style.Of(style.FontSize(a.uiFontSize(-1)), style.TextColor(a.scheme.danger()))
-	}))
+	ui.Row().Style(style.Gap(6), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+		ui.Text(func() string {
+			added, _ := get()
+			return "+" + strconv.Itoa(added)
+		}).Style(style.NoShrink(true), style.FontFeatures("tnum"), style.Dynamic(func() style.Attr {
+			a.l.rev.Get()
+			c.Theme()
+			return style.Of(style.FontSize(a.uiFontSize(-1)), style.TextColor(a.scheme.tokens[editor.TokenInserted].Color))
+		}))
+		ui.Text(func() string {
+			_, deleted := get()
+			return "−" + strconv.Itoa(deleted)
+		}).Style(style.NoShrink(true), style.FontFeatures("tnum"), style.Dynamic(func() style.Attr {
+			a.l.rev.Get()
+			c.Theme()
+			return style.Of(style.FontSize(a.uiFontSize(-1)), style.TextColor(a.scheme.danger()))
+		}))
+	})
 }
 
 func (a *app) moreButton(cv *commitView, d *doc) {
@@ -1218,57 +1260,88 @@ func (a *app) commitMessage(cv *commitView, d *doc) {
 		return
 	}
 	ch := a.scheme.chrome()
-	ui.Row().Style(style.Width(style.Fill), style.Padding(16), style.Gap(12), style.Align(style.Start), style.Background(a.scheme.bg)).Children(func() {
-		a.avatar(cv.email, 40)
-		ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(4)).Children(func() {
-			body := strings.TrimSpace(cv.body)
-			ui.Row().Style(style.Gap(4), style.Align(style.Center)).Children(func() {
-				ui.Text(cv.author).Style(style.FontWeight(style.Bold), style.TextColor(ch.text))
-				if strings.Contains(body, "\n") {
+	small := a.uiFontSize(-1)
+	body := strings.TrimSpace(cv.body)
+	_, rest, hasBody := strings.Cut(body, "\n")
+	rest = strings.TrimSpace(rest)
+
+	ui.Column().Style(
+		style.Width(style.Fill), style.Padding(14, 16, 12, 16), style.Gap(10),
+		style.Background(a.scheme.bg),
+	).Children(func() {
+		ui.Row().Style(style.Width(style.Fill), style.Gap(12), style.Align(style.Center)).Children(func() {
+			ui.Row().Style(style.Grow(1), style.MinWidth(0), style.Gap(6), style.Align(style.Center)).Children(func() {
+				ui.Text(cv.subject).Style(
+					style.FontWeight(style.Semibold), style.FontSize(a.uiFontSize(2)),
+					style.TextColor(ch.text), style.SingleLine(true), style.Ellipsis("…"),
+					style.Shrink(1), style.MinWidth(0),
+				)
+				if hasBody && rest != "" {
 					a.moreButton(cv, d)
 				}
 			})
-			small := a.uiFontSize(-1)
-			ui.Text(cv.when.Format("2006-01-02 15:04")+" · "+cv.email).Style(style.FontSize(small), style.TextColor(ch.muted), style.SingleLine(true), style.Ellipsis("…"))
-			ui.Text(func() string {
-				d.rev.Get()
-				if cv.more {
-					return body
+			ui.Row().Style(style.Gap(4), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+				hash := cv.hash
+				shaBtn := ui.ButtonBase().Style(
+					style.Height(max(22, small+10)), style.Padding(0, 8), style.Gap(5),
+					style.Radius(5), style.Align(style.Center), style.NoShrink(true),
+					style.Background(ch.bg), style.Hover(style.Background(ch.hover)),
+					colorFadeAnim,
+				).Label(locales.CommitCopySHA()).Tooltip(hash).OnClick(func() {
+					c.WriteClipboard(hash)
+					a.notify(locales.CommitCopied(cv.short))
+				})
+				shaBtn.Children(func() {
+					ui.Text(cv.short).Style(style.Font(a.codeFont()), style.FontSize(a.uiFontSize(-1.5)), style.TextColor(ch.sub), style.SingleLine(true))
+					ui.Icon(copyIcon).Style(style.Width(11), style.Height(11), style.TextColor(ch.muted))
+				})
+				if cv.github != "" {
+					link := cv.github + "/commit/" + cv.hash
+					a.barButton(externalLinkIcon, locales.MenuOpenOnGitHub(), func() bool { return false }, func() { mygo.Shell.OpenExternal(link) })
 				}
-				return cv.subject
-			}).Style(style.TextColor(ch.text), style.Margin(6, 0, 0, 0))
+				ui.Box().Style(style.Width(1), style.Height(14), style.Margin(0, 2), style.NoShrink(true), style.Background(ch.hair))
+				a.commitViewControls(cv, d)
+			})
 		})
-		small := a.uiFontSize(-1)
-		button := func(label, tooltip string, click func()) {
-			btn := ui.ButtonBase().Style(
-				style.Height(max(22, small+10)), style.Padding(0, 8), style.Radius(4), style.NoShrink(true),
-				style.Hover(style.Background(ch.hover)),
-				colorFadeAnim,
-			).Label(label).Tooltip(tooltip).OnClick(click)
-			btn.Children(func() {
-				ui.Text(label).Style(style.FontSize(small), style.TextColor(ch.muted))
+		if hasBody && rest != "" {
+			ui.Show(func() bool {
+				d.rev.Get()
+				return cv.more
+			}, func() {
+				ui.Text(rest).Style(style.TextColor(ch.sub))
 			})
 		}
-		ui.Row().Style(style.Gap(4), style.NoShrink(true)).Children(func() {
-			if cv.github != "" {
-				link := cv.github + "/commit/" + cv.hash
-				button(locales.MenuOpenOnGitHub(), link, func() { mygo.Shell.OpenExternal(link) })
-			}
-			hash := cv.hash
-			button(locales.CommitCopySHA(), hash, func() {
-				c.WriteClipboard(hash)
-				a.notify(locales.CommitCopied(cv.short))
+		ui.Row().Style(style.Width(style.Fill), style.Gap(12), style.Align(style.Center)).Children(func() {
+			ui.Row().Style(style.Grow(1), style.MinWidth(0), style.Gap(8), style.Align(style.Center)).Children(func() {
+				a.avatar(cv.email, 20)
+				ui.Text(cv.author).Tooltip(cv.email).Style(
+					style.FontSize(small), style.FontWeight(style.Medium), style.TextColor(ch.text),
+					style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1), style.MinWidth(0),
+				)
+				ui.Text(cv.when.Format("2006-01-02 15:04")).Style(
+					style.FontSize(small), style.FontFeatures("tnum"), style.TextColor(ch.muted),
+					style.SingleLine(true), style.NoShrink(true),
+				)
 			})
+			a.commitTotalCounts(cv, d)
 		})
 	})
 }
 
 func (a *app) fileHeader(cv *commitView, d *doc, f *commitFile) {
 	ch := a.scheme.chrome()
+	colors := a.scheme.editorTheme()
+	statusTint := colors.Modified
+	switch f.status {
+	case 'A', '?':
+		statusTint = colors.Added
+	case 'D', 'U':
+		statusTint = colors.Deleted
+	}
 	row := ui.Row().Style(
 		style.Width(style.Fill), style.Height(max(32, a.set.uiFontSize()+19)),
-		style.Padding(0, 12), style.Gap(8), style.Align(style.Center),
-		style.Background(ch.bg), style.BorderColor(ch.line), style.BorderWidth(1, 0, 1, 0),
+		style.Padding(0, 14), style.Gap(8), style.Align(style.Center),
+		style.Background(ch.bg), style.BorderColor(ch.hair), style.BorderWidth(1, 0, 1, 0),
 	).Role(ui.RoleButton).Label(f.path).Expanded(func() bool {
 		d.rev.Get()
 		return !f.folded
@@ -1285,11 +1358,17 @@ func (a *app) fileHeader(cv *commitView, d *doc, f *commitFile) {
 		ic := a.fileIcon(f.path)
 		ic.view(treeIcon, ic.tint(ch.muted))
 		name, dir := filepath.Base(f.path), filepath.Dir(filepath.FromSlash(f.path))
-		ui.Text(name).Style(style.TextColor(ch.text), style.SingleLine(true), style.NoShrink(true), style.MaxWidth(320), style.Ellipsis("…"))
+		ui.Text(name).Style(style.FontWeight(style.Medium), style.TextColor(ch.text), style.SingleLine(true), style.NoShrink(true), style.MaxWidth(320), style.Ellipsis("…"))
 		if dir != "." {
 			ui.Text(dir).Style(style.FontSize(a.uiFontSize(-1)), style.TextColor(ch.muted), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1), style.MinWidth(0))
 		}
 		ui.Box().Style(style.Grow(1))
+		if f.status != 0 {
+			ui.Text(string(f.status)).Style(
+				style.Font(a.codeFont()), style.FontSize(a.uiFontSize(-1.5)), style.FontWeight(style.Semibold),
+				style.TextColor(statusTint), style.NoShrink(true), style.Margin(0, 4, 0, 0),
+			)
+		}
 		if !f.binary {
 			added, deleted := f.added, f.deleted
 			a.counts(func() (int, int) { return added, deleted })

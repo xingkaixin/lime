@@ -462,6 +462,10 @@
   "@commitUnchangedLines": {
     "placeholders": { "count": { "type": "int", "example": "12" } }
   },
+  "commitFilesCount": "{count, plural, one {# file} other {# files}}",
+  "@commitFilesCount": {
+    "placeholders": { "count": { "type": "int", "example": "3" } }
+  },
   "gitSwitchWorktree": "Switch Worktree",
   "gitBranchPlaceholder": "Switch Branch or Apply Stash",
   "gitCurrent": "Current",

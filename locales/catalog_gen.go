@@ -4028,6 +4028,18 @@ func (msgs Messages) CommitUnchangedLines(count int) string {
 	return Catalog.Format(msgs.locale, "commitUnchangedLines", map[string]any{"count": count})
 }
 
+// CommitFilesCount says "{count, plural, one {# file} other {# files}}"
+// in the language the app shows.
+func CommitFilesCount(count int) string {
+	return Catalog.Say("commitFilesCount", map[string]any{"count": count})
+}
+
+// CommitFilesCount says "{count, plural, one {# file} other {# files}}"
+// in the language of msgs.
+func (msgs Messages) CommitFilesCount(count int) string {
+	return Catalog.Format(msgs.locale, "commitFilesCount", map[string]any{"count": count})
+}
+
 // GitSwitchWorktree says "Switch Worktree"
 // in the language the app shows.
 func GitSwitchWorktree() string {

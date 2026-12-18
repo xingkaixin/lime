@@ -338,6 +338,7 @@
   "commitHideMessage": "收起完整信息",
   "commitCopied": "已复制 {hash}",
   "commitUnchangedLines": "{count, plural, other {# 行未改动}}",
+  "commitFilesCount": "{count, plural, other {# 个文件}}",
   "gitSwitchWorktree": "切换工作树",
   "gitBranchPlaceholder": "切换分支或应用 Stash",
   "gitCurrent": "当前",
