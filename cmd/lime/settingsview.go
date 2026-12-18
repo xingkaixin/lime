@@ -196,7 +196,7 @@ func (a *app) settingsView() {
 			style.Dynamic(func() style.Attr {
 				a.l.rev.Get()
 				ch := a.scheme.chrome()
-				return style.Of(style.Background(ch.bg), style.BorderColor(ch.line))
+				return style.Of(style.Background(ch.bg), style.BorderColor(ch.hair))
 			}),
 		).Children(func() {
 			a.dragBand(ui.Row()).Style(style.Padding(0, 18)).Children(func() {
@@ -340,18 +340,21 @@ func (a *app) settingsGroup(rows func()) {
 		style.Width(style.Fill),
 		style.Gap(1),
 		style.Radius(8),
-		style.BorderWidth(1),
 		style.Overflow(style.Clip),
 		style.Dynamic(func() style.Attr {
 			a.l.rev.Get()
 			ch := a.scheme.chrome()
-			return style.Of(style.BorderColor(ch.line), style.Background(ch.panel.Mix(ch.text, 0.02)))
+			return style.Background(ch.panel.Mix(ch.text, 0.035))
 		}),
-	).Dividers(style.Rule{Width: 1, Color: style.Palette.Border}).Children(rows)
+	).Dividers(style.Rule{Width: 1, Color: style.Palette.Text.Alpha(0.09)}).Children(rows)
 }
 
 func (a *app) settingsRow(label, detail string, control func()) {
-	ui.Row().Style(style.Width(style.Fill), style.MinHeight(52), style.Padding(10, 14), style.Gap(16), style.Align(style.Center)).Children(func() {
+	minH := float32(44)
+	if detail != "" {
+		minH = 52
+	}
+	ui.Row().Style(style.Width(style.Fill), style.MinHeight(minH), style.Padding(8, 14), style.Gap(16), style.Align(style.Center)).Children(func() {
 		ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
 			ui.Text(label)
 			if detail != "" {
@@ -367,7 +370,13 @@ func (a *app) settingsRow(label, detail string, control func()) {
 
 func (a *app) heading(title string, inUse func() bool) {
 	ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-		ui.Text(title).Style(style.FontWeight(style.Bold))
+		ui.Text(title).Style(
+			style.FontWeight(style.Semibold),
+			style.Dynamic(func() style.Attr {
+				a.l.rev.Get()
+				return style.Of(style.FontSize(a.uiFontSize(-1)), style.TextColor(a.scheme.chrome().sub))
+			}),
+		)
 		if inUse != nil {
 			ui.Show(inUse, func() {
 				a.tag(locales.SettingsInUse())
@@ -517,11 +526,10 @@ func (a *app) appearancePage() {
 				style.Padding(2),
 				style.NoShrink(true),
 				style.Radius(7),
-				style.BorderWidth(1),
 				style.Dynamic(func() style.Attr {
 					a.l.rev.Get()
 					ch := a.scheme.chrome()
-					return style.Of(style.Background(ch.bg), style.BorderColor(ch.line))
+					return style.Background(ch.text.Alpha(0.06))
 				}),
 			).Label(locales.SettingsMode()).OnChange(func() {
 				a.set.Appearance = modes[atSig.Peek()]
@@ -649,7 +657,7 @@ func (a *app) choiceCard(name string, on func() bool, choose func(), picture fun
 					style.Shadow(style.BoxShadow{X: 0, Y: 0, Blur: 0, Spread: 1, Color: a.scheme.accent}),
 				)
 			}
-			return style.Of(style.Background(ch.panel), style.BorderColor(ch.line))
+			return style.Of(style.Background(ch.panel), style.BorderColor(ch.hair))
 		}),
 	).Label(name).OnClick(choose)
 	card.Children(func() {
@@ -658,7 +666,7 @@ func (a *app) choiceCard(name string, on func() bool, choose func(), picture fun
 			style.BorderWidth(0, 0, 1, 0),
 			style.BorderColor(func() style.Color {
 				a.l.rev.Get()
-				return a.scheme.chrome().line
+				return a.scheme.chrome().hair
 			}),
 		).Children(func() {
 			picture()
@@ -715,20 +723,33 @@ func themePicture(sc *scheme) {
 }
 
 func (a *app) fontsPage() {
-	a.fontSection("ui", locales.SettingsFontUI(), &a.set.UIFont, locales.SettingsUIFont(), locales.SettingsSystemDefault(), false,
-		func() float32 { return a.set.uiFontSize() }, locales.SettingsUIFontSmaller(), locales.SettingsUIFontLarger(), func(by int) {
-			a.setUIFontSize(a.set.uiFontSize() + float32(by))
+	colHeadStyle := style.Dynamic(func() style.Attr {
+		a.l.rev.Get()
+		return style.Of(style.FontSize(a.uiFontSize(-1)), style.TextColor(a.scheme.chrome().muted))
+	})
+	ui.Column().Style(style.Width(style.Fill), style.Gap(6)).Children(func() {
+		ui.Row().Style(style.Width(style.Fill), style.Padding(0, 14), style.Gap(12), style.Align(style.Center)).Children(func() {
+			ui.Text(locales.SettingsFontArea()).Style(style.Width(76), style.NoShrink(true), colHeadStyle)
+			ui.Text(locales.SettingsFontFamily()).Style(style.Grow(1), style.MinWidth(0), colHeadStyle)
+			ui.Text(locales.SettingsFontSize()).Style(style.Width(96), style.NoShrink(true), style.TextAlign(style.End), colHeadStyle)
 		})
-	a.fontSection("content", locales.SettingsFontContent(), &a.set.ContentFont, locales.SettingsContentFont(), locales.SettingsSystemMono(), true,
-		func() float32 { return a.set.fontSize() }, locales.SettingsContentFontSmaller(), locales.SettingsContentFontLarger(), func(by int) {
-			a.setFontSize(a.set.fontSize() + float32(by))
+		a.settingsGroup(func() {
+			a.fontRow("ui", locales.SettingsFontUI(), &a.set.UIFont, locales.SettingsUIFont(), locales.SettingsSystemDefault(), false,
+				func() float32 { return a.set.uiFontSize() }, locales.SettingsUIFontSmaller(), locales.SettingsUIFontLarger(), func(by int) {
+					a.setUIFontSize(a.set.uiFontSize() + float32(by))
+				})
+			a.fontRow("content", locales.SettingsFontContent(), &a.set.ContentFont, locales.SettingsContentFont(), locales.SettingsSystemMono(), true,
+				func() float32 { return a.set.fontSize() }, locales.SettingsContentFontSmaller(), locales.SettingsContentFontLarger(), func(by int) {
+					a.setFontSize(a.set.fontSize() + float32(by))
+				})
+			if terminalSupported {
+				a.fontRow("terminal", locales.SettingsFontTerminal(), &a.set.TerminalFont, locales.SettingsTerminalFont(), locales.SettingsSystemMono(), true,
+					func() float32 { return a.set.terminalFontSize() }, locales.SettingsTerminalFontSmaller(), locales.SettingsTerminalFontLarger(), func(by int) {
+						a.setTerminalFontSize(a.set.terminalFontSize() + float32(by))
+					})
+			}
 		})
-	if terminalSupported {
-		a.fontSection("terminal", locales.SettingsFontTerminal(), &a.set.TerminalFont, locales.SettingsTerminalFont(), locales.SettingsSystemMono(), true,
-			func() float32 { return a.set.terminalFontSize() }, locales.SettingsTerminalFontSmaller(), locales.SettingsTerminalFontLarger(), func(by int) {
-				a.setTerminalFontSize(a.set.terminalFontSize() + float32(by))
-			})
-	}
+	})
 	p := &a.prefs
 	if p.preview == nil {
 		buf := editor.NewBuffer(previewText)
@@ -741,18 +762,18 @@ func (a *app) fontsPage() {
 		st.Theme, st.Font, st.LineHeight = a.scheme.editorTheme(), a.set.font(), a.set.lineHeight()
 		st.Refresh()
 	})
-	ui.Column().Style(style.Width(style.Fill), style.Gap(10)).Children(func() {
+	ui.Column().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
 		a.heading(locales.SettingsPreview(), nil)
 		ui.Column().Style(
 			style.Width(style.Fill),
-			style.Height(150),
+			style.Height(168),
 			style.Padding(8, 0, 8, 0),
 			style.Radius(8),
 			style.BorderWidth(1),
 			style.Overflow(style.Clip),
 			style.Dynamic(func() style.Attr {
 				a.l.rev.Get()
-				return style.Of(style.BorderColor(a.scheme.chrome().line), style.Background(a.scheme.bg))
+				return style.Of(style.BorderColor(a.scheme.chrome().hair), style.Background(a.scheme.bg))
 			}),
 		).Children(func() {
 			editor.View(st).Key("preview").Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0))
@@ -760,20 +781,14 @@ func (a *app) fontsPage() {
 	})
 }
 
-func (a *app) fontSection(id, title string, family *string, familyLabel, system string, monoFirst bool, size func() float32, smaller, larger string, step func(by int)) {
-	ui.Column().Key(id).Style(style.Width(style.Fill), style.Gap(10)).Children(func() {
-		a.heading(title, nil)
-		a.settingsGroup(func() {
-			a.settingsRow(locales.SettingsFontFamily(), "", func() {
-				a.fontChoice(family, familyLabel, system, monoFirst)
-			})
-			a.settingsRow(locales.SettingsFontSize(), "", func() {
-				a.stepper(func() string {
-					a.l.rev.Get()
-					return fmt.Sprintf("%g", size())
-				}, smaller, larger, step)
-			})
-		})
+func (a *app) fontRow(id, title string, family *string, familyLabel, system string, monoFirst bool, size func() float32, smaller, larger string, step func(by int)) {
+	ui.Row().Key(id).Style(style.Width(style.Fill), style.MinHeight(46), style.Padding(8, 14), style.Gap(12), style.Align(style.Center)).Children(func() {
+		ui.Text(title).Style(style.Width(76), style.NoShrink(true), style.FontWeight(style.Medium), style.SingleLine(true), style.Ellipsis("…"))
+		a.fontChoice(family, familyLabel, system, monoFirst)
+		a.stepper(func() string {
+			a.l.rev.Get()
+			return fmt.Sprintf("%g", size())
+		}, smaller, larger, step)
 	})
 }
 
@@ -800,7 +815,7 @@ func (a *app) fontChoice(family *string, label, system string, monoFirst bool) {
 		}
 		*family = choice
 		a.l.saveSettings()
-	}).Style(style.Width(prefsControlW), style.NoShrink(true))
+	}).Style(style.Grow(1), style.MinWidth(0))
 }
 
 func (a *app) stepper(value func() string, less, more string, step func(by int)) {
@@ -854,7 +869,7 @@ func (a *app) stepper(value func() string, less, more string, step func(by int))
 			style.Justify(style.Center),
 			style.BorderWidth(0, 1, 0, 1),
 			style.Dynamic(func() style.Attr {
-				return style.Of(style.Height(height()), style.BorderColor(a.scheme.chrome().line))
+				return style.Of(style.Height(height()), style.BorderColor(a.scheme.chrome().hair))
 			}),
 		).Children(func() {
 			ui.Text(value).Style(style.FontFeatures("tnum"))
@@ -868,11 +883,36 @@ var indentStyles = []editor.IndentStyle{editor.IndentAuto, editor.IndentTabs, ed
 var whiteSpaces = []whiteSpace{{}, {"selection"}, {"trailing", "isolated"}, {"all"}}
 
 func (a *app) editorPage() {
-	ui.Column().Style(style.Width(style.Fill), style.Gap(10)).Children(func() {
+	ui.Column().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
 		a.heading(locales.SettingsDisplay(), nil)
 		a.settingsGroup(func() {
 			a.settingsRow(locales.MenuWordWrap(), "", func() {
 				a.settingSwitch(locales.MenuWordWrap(), func() bool { return a.set.WordWrap }, func(v bool) { a.set.WordWrap = v })
+			})
+			a.settingsRow(locales.SettingsLineNumbers(), "", func() {
+				a.settingSwitch(locales.SettingsLineNumbers(), func() bool { return a.set.LineNumbers }, func(v bool) { a.set.LineNumbers = v })
+			})
+			a.settingsRow(locales.SettingsHighlightLine(), "", func() {
+				a.settingSwitch(locales.SettingsHighlightLine(), func() bool { return a.set.HighlightLine }, func(v bool) { a.set.HighlightLine = v })
+			})
+			a.settingsRow(locales.SettingsIndentGuides(), "", func() {
+				a.settingSwitch(locales.SettingsIndentGuides(), func() bool { return a.set.DrawIndentGuides }, func(v bool) { a.set.DrawIndentGuides = v })
+			})
+			a.settingsRow(locales.SettingsScrollPastEnd(), "", func() {
+				a.settingSwitch(locales.SettingsScrollPastEnd(), func() bool { return bool(a.set.ScrollPastEnd) }, func(v bool) { a.set.ScrollPastEnd = pastEnd(v) })
+			})
+			a.settingsRow(locales.SettingsScrollBars(), "", func() {
+				a.settingSwitch(locales.SettingsScrollBars(), func() bool { return a.set.ShowScrollBars }, func(v bool) { a.set.ShowScrollBars = v })
+			})
+			a.settingsRow(locales.SettingsWhiteSpace(), "", func() {
+				options := []string{locales.SettingsWhiteSpaceNone(), locales.SettingsWhiteSpaceSelection(), locales.SettingsWhiteSpaceTrailing(), locales.SettingsWhiteSpaceAll()}
+				a.settingSelect(locales.SettingsWhiteSpace(), options, func() string {
+					i := slices.IndexFunc(whiteSpaces, func(w whiteSpace) bool { return w.mode() == a.set.DrawWhiteSpace.mode() })
+					return options[i]
+				}, func(choice string) {
+					a.set.DrawWhiteSpace = whiteSpaces[slices.Index(options, choice)]
+					a.l.saveSettings()
+				})
 			})
 			a.settingsRow(locales.SettingsRulers(), "", func() {
 				p := &a.prefs
@@ -895,31 +935,11 @@ func (a *app) editorPage() {
 					}
 				}).Style(style.Width(prefsControlW)).Ref(&p.ruler)
 			})
-			a.settingsRow(locales.SettingsWhiteSpace(), "", func() {
-				options := []string{locales.SettingsWhiteSpaceNone(), locales.SettingsWhiteSpaceSelection(), locales.SettingsWhiteSpaceTrailing(), locales.SettingsWhiteSpaceAll()}
-				a.settingSelect(locales.SettingsWhiteSpace(), options, func() string {
-					i := slices.IndexFunc(whiteSpaces, func(w whiteSpace) bool { return w.mode() == a.set.DrawWhiteSpace.mode() })
-					return options[i]
-				}, func(choice string) {
-					a.set.DrawWhiteSpace = whiteSpaces[slices.Index(options, choice)]
-					a.l.saveSettings()
-				})
-			})
-			a.settingsRow(locales.SettingsLineNumbers(), "", func() {
-				a.settingSwitch(locales.SettingsLineNumbers(), func() bool { return a.set.LineNumbers }, func(v bool) { a.set.LineNumbers = v })
-			})
-			a.settingsRow(locales.SettingsHighlightLine(), "", func() {
-				a.settingSwitch(locales.SettingsHighlightLine(), func() bool { return a.set.HighlightLine }, func(v bool) { a.set.HighlightLine = v })
-			})
-			a.settingsRow(locales.SettingsIndentGuides(), "", func() {
-				a.settingSwitch(locales.SettingsIndentGuides(), func() bool { return a.set.DrawIndentGuides }, func(v bool) { a.set.DrawIndentGuides = v })
-			})
-			a.settingsRow(locales.SettingsScrollPastEnd(), "", func() {
-				a.settingSwitch(locales.SettingsScrollPastEnd(), func() bool { return bool(a.set.ScrollPastEnd) }, func(v bool) { a.set.ScrollPastEnd = pastEnd(v) })
-			})
-			a.settingsRow(locales.SettingsScrollBars(), "", func() {
-				a.settingSwitch(locales.SettingsScrollBars(), func() bool { return a.set.ShowScrollBars }, func(v bool) { a.set.ShowScrollBars = v })
-			})
+		})
+	})
+	ui.Column().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
+		a.heading(locales.SettingsCursorAndInput(), nil)
+		a.settingsGroup(func() {
 			a.settingsRow(locales.SettingsCursorStyle(), "", func() {
 				m := locales.In(i18n.Locale())
 				var options []string
