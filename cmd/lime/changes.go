@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/egoist/mygo"
@@ -530,12 +531,11 @@ func (a *app) gitTabs() {
 	).Children(func() {
 		tabs := ui.TabsBase(a.gitTabSig)
 		tabs.List.Key("gitTabs").Style(
-			s.Gap(2), s.Padding(2), s.Radius(7), s.BorderWidth(1),
+			s.Gap(2), s.Padding(2), s.Radius(7),
 			s.Dynamic(func() s.Attr {
 				a.l.rev.Get()
 				c.Theme()
-				ch := a.shell()
-				return s.Of(s.Background(ch.bg), s.BorderColor(ch.line))
+				return s.Background(a.shell().text.Alpha(0.06))
 			}),
 		).Children(func() {
 			for i, label := range labels {
@@ -548,13 +548,13 @@ func (a *app) gitTabs() {
 						a.l.rev.Get()
 						c.Theme()
 						ch := a.shell()
-						attrs := []s.Attr{s.Height(max(24, a.uiFontSize(-1)+12))}
+						attrs := []s.Attr{s.Height(max(22, a.uiFontSize(-1)+10))}
 						if idx == a.gitTabSig.Get() {
 							bg := ch.panel
 							if a.scheme.dark {
 								bg = ch.panel.Mix(ch.text, 0.14)
 							}
-							attrs = append(attrs, s.Background(bg), s.Shadow(s.BoxShadow{X: 0, Y: 1, Blur: 2, Color: black.Alpha(0.15)}))
+							attrs = append(attrs, s.Background(bg), s.Shadow(s.BoxShadow{X: 0, Y: 1, Blur: 2, Color: black.Alpha(0.10)}))
 						} else {
 							attrs = append(attrs, s.Background(s.Transparent), s.Shadow(s.BoxShadow{}))
 						}
@@ -567,10 +567,12 @@ func (a *app) gitTabs() {
 						c.Theme()
 						ch := a.shell()
 						fg := ch.muted
+						weight := s.Regular
 						if idx == a.gitTabSig.Get() {
 							fg = ch.text
+							weight = s.Medium
 						}
-						return s.Of(s.FontSize(a.uiFontSize(-1)), s.TextColor(fg))
+						return s.Of(s.FontSize(a.uiFontSize(-1)), s.FontWeight(weight), s.TextColor(fg))
 					}))
 				})
 			}
@@ -854,31 +856,39 @@ func (a *app) commitBox() {
 		return ready
 	}
 	ui.Column().Style(
-		s.Width(s.Fill), s.NoShrink(true), s.Padding(8), s.Gap(8), s.BorderWidth(1, 0, 0, 0),
+		s.Width(s.Fill), s.NoShrink(true), s.Padding(8), s.Gap(6), s.BorderWidth(1, 0, 0, 0),
 		s.BorderColor(func() s.Color {
 			a.l.rev.Get()
 			c.Theme()
-			return a.shell().line
+			return a.shell().hair
 		}),
 	).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
+			ui.Checkbox(w.amendSig, locales.ChangesAmend()).Key("amend").Style(s.NoShrink(true))
+			ui.Text(shortcutText(ui.Cmd, ui.KeyEnter)).Style(
+				s.NoShrink(true),
+				s.Dynamic(func() s.Attr {
+					a.l.rev.Get()
+					c.Theme()
+					return s.Of(s.FontSize(a.uiFontSize(-2)), s.TextColor(a.shell().muted))
+				}),
+			)
+		})
 		ui.TextArea(w.messageSig).Lines(2, 10).Placeholder(locales.ChangesMessage()).
 			Key("commitMessage").Style(s.MinHeight(0), s.Width(s.Fill)).
 			Label(locales.ChangesMessage()).OnShortcut(ui.Cmd, ui.KeyEnter, commit)
-		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
-			ui.Checkbox(w.amendSig, locales.ChangesAmend()).Key("amend").Style(s.NoShrink(true))
-			btn := ui.ButtonBase().Key("commit").Style(
-				s.Grow(1), s.Radius(6), s.Align(s.Center), s.Justify(s.Center),
-				s.Background(s.Palette.Accent),
-				s.Hover(s.Background(s.Palette.AccentHover)),
-				s.Disabled(s.Opacity(0.5)),
-				colorFadeAnim,
-				s.Height(func() s.Length {
-					a.l.rev.Get()
-					return s.Px(max(28, c.Theme().FontSize+15))
-				}),
-			).Label(commitLabel).Disabled(func() bool { return !commitReady() }).OnClick(commit)
-			btn.Children(func() { ui.Text(commitLabel).Style(s.TextColor(s.Palette.AccentText)) })
-		})
+		btn := ui.ButtonBase().Key("commit").Style(
+			s.Width(s.Fill), s.Radius(6), s.Align(s.Center), s.Justify(s.Center),
+			s.Background(s.Palette.Accent),
+			s.Hover(s.Background(s.Palette.AccentHover)),
+			s.Disabled(s.Opacity(0.5)),
+			colorFadeAnim,
+			s.Height(func() s.Length {
+				a.l.rev.Get()
+				return s.Px(max(28, c.Theme().FontSize+14))
+			}),
+		).Label(commitLabel).Disabled(func() bool { return !commitReady() }).OnClick(commit)
+		btn.Children(func() { ui.Text(commitLabel).Style(s.FontWeight(s.Medium), s.TextColor(s.Palette.AccentText)) })
 	})
 }
 
@@ -906,29 +916,46 @@ func (a *app) changeRow(r changeRow, lr ui.ListRow) {
 	rowH := func() float32 {
 		a.l.rev.Get()
 		th := c.Theme()
-		return max(th.Space(7), th.FontSize+14)
+		return max(float32(treeRowHeight), th.FontSize+13)
 	}
 	if r.header() {
 		label := [...]string{locales.ChangesConflicts(), locales.ChangesStaged(), locales.ChangesUnstaged()}[r.key.sec]
+		sec := r.key.sec
 		ui.Row().Style(
 			s.Width(s.Fill), s.Align(s.Center),
 			s.Dynamic(func() s.Attr {
 				a.l.rev.Get()
 				th := c.Theme()
-				return s.Of(s.Height(rowH()), s.Padding(0, th.Space(3)), s.Background(a.shell().bg))
+				topPad := float32(0)
+				if lr.Index() > 0 {
+					topPad = 6
+				}
+				return s.Of(s.Height(rowH()+topPad), s.Padding(topPad, th.Space(3), 0, th.Space(3)), s.Background(a.shell().bg))
 			}),
 		).Children(func() {
-			ui.Text(label).Style(
-				s.FontWeight(s.Bold), s.SingleLine(true),
-				s.Dynamic(func() s.Attr {
-					a.l.rev.Get()
-					c.Theme()
-					return s.Of(s.FontSize(a.uiFontSize(-2)), s.TextColor(a.shell().muted))
-				}),
-			)
+			ui.Row().Style(s.Gap(6), s.Align(s.Baseline), s.NoShrink(true)).Children(func() {
+				ui.Text(label).Style(
+					s.FontWeight(s.Semibold), s.SingleLine(true),
+					s.Dynamic(func() s.Attr {
+						a.l.rev.Get()
+						c.Theme()
+						return s.Of(s.FontSize(a.uiFontSize(-1.5)), s.TextColor(a.shell().sub))
+					}),
+				)
+				ui.Text(func() string {
+					a.sideRev.Get()
+					return strconv.Itoa(len(a.changes.files[sec]))
+				}).Style(
+					s.FontFeatures("tnum"), s.SingleLine(true),
+					s.Dynamic(func() s.Attr {
+						a.l.rev.Get()
+						c.Theme()
+						return s.Of(s.FontSize(a.uiFontSize(-2)), s.TextColor(a.shell().muted))
+					}),
+				)
+			})
 			ui.Box().Style(s.Grow(1))
-			if r.key.sec != conflicted {
-				sec := r.key.sec
+			if sec != conflicted {
 				a.stageBox(sec, func() []change { return a.changes.files[sec] }, true)
 			}
 		})

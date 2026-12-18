@@ -226,15 +226,15 @@ func (a *app) historyView() {
 		if idx := r.Index(); idx >= 0 && idx < len(h.paths) {
 			at = h.paths[idx]
 		}
-		a.historyRow(cm, at, cm.author+" · "+ago(cm.when, now)+" · "+cm.short)
+		a.historyRow(cm, at, ago(cm.when, now))
 	})
 	list.Style(
 		s.Grow(1), s.Width(s.Fill),
 		s.Dynamic(func() s.Attr {
 			a.l.rev.Get()
-			return s.Padding(0, c.Theme().Space(1))
+			return s.Padding(2, c.Theme().Space(1.5))
 		}),
-	).Label(locales.GitHistory())
+	).Dividers(s.Rule{Width: 1, Color: s.Palette.Text.Alpha(0.07)}).Label(locales.GitHistory())
 }
 
 func (a *app) fileHistoryBar() {
@@ -295,62 +295,89 @@ func (a *app) fileHistoryBar() {
 	})
 }
 
-func (a *app) historyRow(cm commit, at, detail string) {
+func (a *app) historyRow(cm commit, at, when string) {
 	c := ui.Current()
 	isSelected := func() bool {
 		a.tabsRev.Get()
 		d := a.current()
 		return d != nil && d.commit != nil && d.commit.hash == cm.hash
 	}
+	subColor := func() s.Color {
+		a.l.rev.Get()
+		c.Theme()
+		ch := a.shell()
+		if isSelected() {
+			return ch.ink.Alpha(0.8)
+		}
+		return ch.muted
+	}
 	row := ui.Column().Style(
 		s.Width(s.Fill),
-		s.Hover(s.Background(s.Palette.SurfaceHover)),
 		colorFadeAnim,
 		s.Dynamic(func() s.Attr {
 			a.l.rev.Get()
 			th := c.Theme()
-			bg := s.Transparent
+			ch := a.shell()
+			bg, hover := s.Transparent, ch.hover
 			if isSelected() {
-				bg = s.Palette.Accent
+				bg, hover = ch.picked, ch.pickedHover
 			}
 			return s.Of(
-				s.Padding(th.Space(1.5), th.Space(2)),
+				s.Padding(th.Space(1.75), th.Space(2)),
 				s.Gap(th.Space(1)),
-				s.Radius(th.Radius),
+				s.Radius(6),
 				s.Background(bg),
+				s.Hover(s.Background(hover)),
 			)
 		}),
 	).Label(cm.subject).Selected(isSelected).OnClick(func() { a.showCommit(cm).at = at })
 	row.Children(func() {
-		ui.Text(cm.subject).Style(
-			s.SingleLine(true), s.Ellipsis("…"), s.MinWidth(0),
-			s.TextColor(func() s.Color {
-				a.l.rev.Get()
-				c.Theme()
-				if isSelected() {
-					return s.Palette.AccentText
-				}
-				return a.shell().text
-			}),
-		)
-		ui.Row().Style(
-			s.Width(s.Fill), s.Align(s.Center),
-			s.Gap(func() float32 {
-				a.l.rev.Get()
-				return c.Theme().Space(1.5)
-			}),
-		).Children(func() {
-			a.avatar(cm.email, 16)
-			ui.Text(detail).Style(
-				s.SingleLine(true), s.Ellipsis("…"), s.Shrink(1), s.MinWidth(0),
+		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Baseline)).Children(func() {
+			ui.Text(cm.subject).Style(
+				s.FontWeight(s.Medium), s.SingleLine(true), s.Ellipsis("…"), s.Grow(1), s.Shrink(1), s.MinWidth(0),
+				s.TextColor(func() s.Color {
+					a.l.rev.Get()
+					c.Theme()
+					ch := a.shell()
+					if isSelected() {
+						return ch.ink
+					}
+					return ch.text
+				}),
+			)
+			ui.Text(when).Style(
+				s.FontFeatures("tnum"), s.SingleLine(true), s.NoShrink(true),
 				s.Dynamic(func() s.Attr {
 					a.l.rev.Get()
 					c.Theme()
-					muted := a.shell().muted
-					if isSelected() {
-						muted = s.Palette.AccentText.Alpha(0.8)
-					}
-					return s.Of(s.FontSize(a.uiFontSize(-2)), s.TextColor(muted))
+					return s.Of(s.FontSize(a.uiFontSize(-2)), s.TextColor(subColor()))
+				}),
+			)
+		})
+		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
+			ui.Row().Style(
+				s.Grow(1), s.MinWidth(0), s.Align(s.Center),
+				s.Gap(func() float32 {
+					a.l.rev.Get()
+					return c.Theme().Space(1.5)
+				}),
+			).Children(func() {
+				a.avatar(cm.email, 15)
+				ui.Text(cm.author).Style(
+					s.SingleLine(true), s.Ellipsis("…"), s.Shrink(1), s.MinWidth(0),
+					s.Dynamic(func() s.Attr {
+						a.l.rev.Get()
+						c.Theme()
+						return s.Of(s.FontSize(a.uiFontSize(-2)), s.TextColor(subColor()))
+					}),
+				)
+			})
+			ui.Text(cm.short).Style(
+				s.SingleLine(true), s.NoShrink(true),
+				s.Dynamic(func() s.Attr {
+					a.l.rev.Get()
+					c.Theme()
+					return s.Of(s.Font(a.codeFont()), s.FontSize(a.uiFontSize(-2.5)), s.TextColor(subColor()))
 				}),
 			)
 		})
