@@ -126,14 +126,18 @@ func skipNext(st *editor.State) {
 }
 
 const (
-	findToggleW = 28
-	// The status and the buttons share a width, which they give up to
-	// findSlotMin in a narrow group before the query does.
+	findToggleW = 24
 	findSlotW   = 84
-	findSlotMin = 48
+	findRailW   = 228
+	findRailMin = 172
 	findQueryW  = 120
 
 	findMotionTime = 200 * time.Millisecond
+)
+
+var (
+	findPrevIcon = ui.MustParseSVG([]byte(`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 9.5 8 6l3.5 3.5"/></svg>`))
+	findNextIcon = ui.MustParseSVG([]byte(`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 6.5 8 10l3.5-3.5"/></svg>`))
 )
 
 var (
@@ -195,7 +199,7 @@ func (a *app) findBar(bar ui.Element, f *editor.FindBar, d *doc) {
 
 	rowH := func() float32 {
 		a.l.rev.Get()
-		return max(float32(24), c.Theme().FontSize+11)
+		return max(float32(28), c.Theme().FontSize+14)
 	}
 	small := func() float32 {
 		a.l.rev.Get()
@@ -207,13 +211,13 @@ func (a *app) findBar(bar ui.Element, f *editor.FindBar, d *doc) {
 	bar.Style(
 		style.Attach(style.AnchorBottomLeft, style.AnchorBottomLeft),
 		style.Top(0), style.Right(0), style.Width(style.Percent(100)),
-		style.Gap(6), style.Padding(6, 8),
+		style.Gap(6), style.Padding(7, 10),
 		style.BorderWidth(1, 0, 0, 0),
 		style.Dynamic(func() style.Attr {
 			a.l.rev.Get()
 			c.Theme()
 			ch := a.scheme.chrome()
-			return style.Of(style.Background(ch.bg), style.BorderColor(ch.line))
+			return style.Of(style.Background(ch.bg), style.BorderColor(ch.hair))
 		}),
 		findBarAnim,
 	).OnKey(func(ev ui.KeyEvent) bool {
@@ -224,125 +228,152 @@ func (a *app) findBar(bar ui.Element, f *editor.FindBar, d *doc) {
 		return false
 	})
 
-	field := func(value *ui.Signal[string], label string, wire func(*ui.TextInputElement) *ui.TextInputElement) ui.Element {
-		in := ui.TextInputBase(value).Placeholder(label)
-		if wire != nil {
-			in = wire(in)
-		}
-		return in.Style(
-			style.Grow(1), style.MinWidth(findQueryW), style.Padding(0, 8),
-			style.BorderWidth(1), style.Radius(3),
-			style.Dynamic(func() style.Attr {
-				a.l.rev.Get()
-				c.Theme()
-				sc, ch := a.scheme, a.scheme.chrome()
-				return style.Of(style.Height(rowH()), style.Background(sc.bg), style.BorderColor(ch.line))
-			}),
-		).Label(label)
-	}
 	toggle := func(on *ui.Signal[bool], label, tip string) {
 		ui.ToggleBase(on).Style(
-			style.Width(findToggleW), style.Align(style.Center), style.Justify(style.Center), style.Radius(3),
+			style.Width(findToggleW), style.Height(22), style.Align(style.Center), style.Justify(style.Center), style.Radius(4),
 			style.Dynamic(func() style.Attr {
 				a.l.rev.Get()
 				c.Theme()
 				sc := a.scheme
 				bg := style.Transparent
 				if on.Get() {
-					bg = sc.accent.Alpha(0.25)
+					bg = sc.accent.Alpha(0.18)
 				}
-				return style.Of(style.Height(rowH()), style.Background(bg))
+				return style.Background(bg)
 			}),
 			style.Hover(style.Background(style.Palette.SurfaceHover)),
 			colorFadeAnim,
-		).Label(tip).Tooltip(tip).KeepFocus().Children(func() {
+		).TabStop(false).Label(tip).Tooltip(tip).KeepFocus().Children(func() {
 			ui.Text(label).Style(style.Dynamic(func() style.Attr {
 				a.l.rev.Get()
 				c.Theme()
-				ch := a.scheme.chrome()
-				fg := ch.muted
+				fg := a.scheme.chrome().muted
 				if on.Get() {
-					fg = ch.text
+					fg = a.scheme.accent
 				}
 				return style.Of(style.FontSize(small()), style.TextColor(fg))
 			}))
 		})
 	}
-	slotAttr := style.Of(style.Width(findSlotW), style.Shrink(1), style.MinWidth(findSlotMin))
-	button := func(label string, run func()) {
+	fieldBox := func(value *ui.Signal[string], label string, wire func(*ui.TextInputElement) *ui.TextInputElement, trail func()) {
+		padRight := float32(8)
+		if trail != nil {
+			padRight = 3
+		}
+		ui.Row().Style(
+			style.Grow(1), style.MinWidth(findQueryW), style.Padding(0, padRight, 0, 8), style.Gap(4),
+			style.Align(style.Center), style.BorderWidth(1), style.Radius(6),
+			style.Dynamic(func() style.Attr {
+				a.l.rev.Get()
+				c.Theme()
+				sc, ch := a.scheme, a.scheme.chrome()
+				return style.Of(style.Height(rowH()), style.Background(sc.bg), style.BorderColor(ch.line))
+			}),
+		).Children(func() {
+			in := ui.TextInputBase(value).Placeholder(label)
+			if wire != nil {
+				in = wire(in)
+			}
+			in.Style(style.Grow(1), style.MinWidth(0), style.Height(style.Fill)).Label(label)
+			if trail != nil {
+				trail()
+			}
+		})
+	}
+	iconBtn := func(ic *ui.SVG, label string, run func()) {
 		ui.ButtonBase().Style(
-			slotAttr,
-			style.Align(style.Center), style.Justify(style.Center), style.Radius(3),
-			style.BorderWidth(1),
+			style.NoShrink(true), style.Align(style.Center), style.Justify(style.Center), style.Radius(5),
+			style.Dynamic(func() style.Attr {
+				h := max(float32(26), rowH()-2)
+				return style.Of(style.Width(h), style.Height(h))
+			}),
+			style.Hover(style.Background(style.Palette.SurfaceHover)),
+			colorFadeAnim,
+		).Label(label).Tooltip(label).KeepFocus().OnClick(run).Children(func() {
+			ui.Icon(ic).Style(style.Width(14), style.Height(14), style.TextColor(func() style.Color {
+				a.l.rev.Get()
+				c.Theme()
+				return a.scheme.chrome().sub
+			}))
+		})
+	}
+	actionBtn := func(label string, primary, quiet bool, run func()) {
+		ui.ButtonBase().Style(
+			style.NoShrink(true), style.Padding(0, 10), style.Align(style.Center), style.Justify(style.Center), style.Radius(5),
 			style.Dynamic(func() style.Attr {
 				a.l.rev.Get()
 				c.Theme()
 				ch := a.scheme.chrome()
-				return style.Of(style.Height(rowH()), style.Background(ch.panel), style.BorderColor(ch.line))
+				h := max(float32(26), rowH()-2)
+				switch {
+				case primary:
+					return style.Of(
+						style.Height(h), style.Background(a.scheme.accent),
+						style.Hover(style.Background(a.scheme.accent.Mix(textOn(a.scheme.accent), 0.12))),
+					)
+				case quiet:
+					return style.Of(
+						style.Height(h), style.Background(ch.hover),
+						style.Hover(style.Background(ch.text.Alpha(0.11))),
+					)
+				default:
+					return style.Of(
+						style.Height(h), style.BorderWidth(1), style.BorderColor(ch.line), style.Background(ch.panel),
+						style.Hover(style.Background(style.Palette.SurfaceHover)),
+					)
+				}
 			}),
-			style.Hover(style.Background(style.Palette.SurfaceHover)),
 			colorFadeAnim,
 		).Label(label).KeepFocus().OnClick(run).Children(func() {
 			ui.Text(label).Style(style.SingleLine(true), style.Ellipsis("…"), style.Dynamic(func() style.Attr {
 				a.l.rev.Get()
 				c.Theme()
-				return style.Of(style.FontSize(small()), style.TextColor(a.scheme.chrome().text))
+				fg := a.scheme.chrome().text
+				if primary {
+					fg = textOn(a.scheme.accent)
+				}
+				return style.Of(style.FontSize(small()), style.TextColor(fg))
 			}))
 		})
 	}
-	closeBtn := func() {
-		ui.ButtonBase().Style(
-			style.NoShrink(true), style.Align(style.Center), style.Justify(style.Center), style.Radius(3),
-			style.Dynamic(func() style.Attr {
-				h := rowH()
-				return style.Of(style.Width(h), style.Height(h))
-			}),
-			style.Hover(style.Background(style.Palette.SurfaceHover)),
-			colorFadeAnim,
-		).Label(locales.SettingsClose()).Tooltip(locales.SettingsClose()).KeepFocus().OnClick(f.Close).Children(func() {
-			ui.Text("×").Style(style.Dynamic(func() style.Attr {
-				a.l.rev.Get()
-				c.Theme()
-				return style.Of(style.FontSize(a.uiFontSize(1)), style.TextColor(a.scheme.chrome().muted))
-			}))
-		})
-	}
+	railAttr := style.Of(style.Width(findRailW), style.Shrink(1), style.MinWidth(findRailMin), style.Gap(4), style.Align(style.Center))
 	row := func(fill func()) ui.Element {
-		return ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Center)).Children(fill)
+		return ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(fill)
 	}
 
 	bar.Children(func() {
 		row(func() {
-			ui.Row().Style(style.Gap(2), style.NoShrink(true)).Children(func() {
-				toggle(f.Regexp(), ".*", locales.FindRegex())
-				toggle(f.CaseSensitive(), "Aa", locales.FindCaseSensitive())
-				toggle(f.WholeWord(), "ab", locales.FindWholeWord())
-				toggle(f.InSelection(), "[ ]", locales.FindInSelection())
+			fieldBox(f.Query(), locales.Find(), f.QueryInput, func() {
+				ui.Row().Style(style.Gap(2), style.NoShrink(true), style.Align(style.Center)).Children(func() {
+					toggle(f.Regexp(), ".*", locales.FindRegex())
+					toggle(f.CaseSensitive(), "Aa", locales.FindCaseSensitive())
+					toggle(f.WholeWord(), "ab", locales.FindWholeWord())
+					toggle(f.InSelection(), "[ ]", locales.FindInSelection())
+				})
 			})
-			field(f.Query(), locales.Find(), f.QueryInput)
-			ui.Text(f.Status()).Style(
-				slotAttr,
-				style.FontFeatures("tnum"), style.SingleLine(true), style.Ellipsis("…"),
-				style.Dynamic(func() style.Attr {
-					a.l.rev.Get()
-					c.Theme()
-					return style.Of(style.FontSize(small()), style.TextColor(a.scheme.chrome().muted))
-				}),
-			).Role(ui.RoleStatus)
-			button(locales.Find(), f.Next)
-			button(locales.FindPrevious(), f.Previous)
-			button(locales.FindAll(), f.SelectAll)
-			closeBtn()
+			ui.Row().Style(railAttr).Children(func() {
+				ui.Text(f.Status()).Style(
+					style.Grow(1), style.MinWidth(0), style.TextAlign(style.End),
+					style.FontFeatures("tnum"), style.SingleLine(true), style.Ellipsis("…"),
+					style.Dynamic(func() style.Attr {
+						a.l.rev.Get()
+						c.Theme()
+						return style.Of(style.FontSize(small()), style.TextColor(a.scheme.chrome().muted))
+					}),
+				).Role(ui.RoleStatus)
+				iconBtn(findPrevIcon, locales.FindPrevious(), f.Previous)
+				iconBtn(findNextIcon, locales.Find(), f.Next)
+				actionBtn(locales.FindAll(), false, true, f.SelectAll)
+				iconBtn(closeIcon, locales.SettingsClose(), f.Close)
+			})
 		})
 		ui.Show(func() bool { return f.Replacing().Get() && f.CanReplace() }, func() {
 			row(func() {
-				ui.Box().Style(style.Width(4*findToggleW+3*2), style.NoShrink(true))
-				field(f.Replacement(), locales.Replace(), f.ReplacementInput)
-				ui.Box().Style(slotAttr)
-				button(locales.Replace(), f.Replace)
-				button(locales.ReplaceAll(), f.ReplaceAll)
-				ui.Box().Style(slotAttr)
-				ui.Box().Style(style.Width(24), style.NoShrink(true))
+				fieldBox(f.Replacement(), locales.Replace(), f.ReplacementInput, nil)
+				ui.Row().Style(railAttr, style.Gap(6)).Children(func() {
+					actionBtn(locales.Replace(), true, false, f.Replace)
+					actionBtn(locales.ReplaceAll(), false, false, f.ReplaceAll)
+				})
 			}).Style(findRowAnim)
 		})
 	})
