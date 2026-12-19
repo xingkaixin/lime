@@ -386,6 +386,44 @@ func TestTabOverflowControls(t *testing.T) {
 	}
 }
 
+func TestTabCloseButtonAlignment(t *testing.T) {
+	a := newApp("")
+	a.add("/tmp/bun.lock", "")
+	a.add("/tmp/.oxlintrc.json", "")
+	a.add("/tmp/very-long-filename-that-exceeds-tab-max-width.json", "")
+	a.add("/tmp/a/dup.go", "")
+	a.add("/tmp/b/dup.go", "")
+
+	tt := ui.NewTester(a.view, 1200, 300)
+	tt.Frame()
+
+	for _, name := range []string{
+		"bun.lock",
+		".oxlintrc.json",
+		"very-long-filename-that-exceeds-tab-max-width.json",
+		"dup.go",
+	} {
+		tabRect, ok := tt.Find(name)
+		if !ok {
+			t.Fatalf("tab %q not found", name)
+		}
+		closeRect, ok := tt.Find(locales.TabClose(name))
+		if !ok {
+			t.Fatalf("close button for %q not found", name)
+		}
+		rightInset := (tabRect.X + tabRect.W) - (closeRect.X + closeRect.W)
+		if rightInset < 7.5 || rightInset > 8.5 {
+			t.Errorf("tab %q: close button right inset = %.2f, want 8 (tab=%+v close=%+v)", name, rightInset, tabRect, closeRect)
+		}
+		if closeRect.W != 18 {
+			t.Errorf("tab %q: close button width = %.2f, want 18", name, closeRect.W)
+		}
+	}
+	if s := tt.StaticEffects(); len(s) > 0 {
+		t.Errorf("static effects: %v", s)
+	}
+}
+
 func TestTabSwitcher(t *testing.T) {
 	a := newApp("")
 	a.add("/tmp/proj/one.go", "one")
