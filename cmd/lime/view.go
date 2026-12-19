@@ -1268,7 +1268,7 @@ func (a *app) tab(g *group, gi int, d *doc, minWidth func() style.Length) {
 		}, fgColor, isActive)
 		btn := ui.Box().Style(
 			style.Width(18), style.Height(18), style.Radius(4), style.NoShrink(true),
-			style.Margin(0, 0, 0, 2),
+			style.MarginLeft(style.AutoMargin),
 			style.Align(style.Center), style.Justify(style.Center),
 			colorFadeAnim,
 			style.Dynamic(func() style.Attr {
