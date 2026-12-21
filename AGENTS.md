@@ -4,7 +4,7 @@ Lime is a plain text editor modeled on Sublime Text (no packages), built on
 MyGo native UI (`ui`, `ui/editor`). Pure Go: everything builds with
 `CGO_ENABLED=0`.
 
-Before changing UI code, read `.agents/skills/mygo-maintenance/SKILL.md`.
+Before changing UI code, read `.agents/skills/mygo-skills/SKILL.md`.
 `go tool mygo install-skills` manages it; don't edit it by hand.
 
 ## Layout

@@ -237,7 +237,7 @@ func (a *app) previewOptions(d *doc, p *mdPreview) *markdown.Options {
 		p.anchorSig = ui.NewSignal("")
 	}
 	p.opts.Theme = &p.theme
-	p.opts.OnLink = func(link string) { a.followLink(c, d, p, link) }
+	p.opts.OnLink = func(link string) bool { a.followLink(c, d, p, link); return true }
 	p.opts.Anchor = p.anchorSig.Get
 	return p.opts
 }
