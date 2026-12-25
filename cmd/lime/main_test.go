@@ -552,21 +552,53 @@ func TestTabSwitcher(t *testing.T) {
 }
 
 func TestTabDirs(t *testing.T) {
-	a := newApp("")
-	want := map[string]string{
-		"/w/a/src/index.ts": "a/src", "/w/b/src/index.ts": "b/src",
-		"/w/cmd/lime/main.go": "lime", "/w/cmd/tool/main.go": "tool",
-		"/src/x.go": "/src", "/q/src/x.go": "q/src",
-		"/w/README.md": "",
+	cases := []struct{ path, want string }{
+		{"/w/a/src/index.ts", "a/src"}, {"/w/b/src/index.ts", "b/src"},
+		{"/w/cmd/lime/main.go", "lime"}, {"/w/cmd/tool/main.go", "tool"},
+		{"/src/x.go", "/src"}, {"/q/src/x.go", "q/src"},
+		{"src/page.ts", "src"}, {"pkg/a/src/page.ts", "a/src"},
+		{"/w/lib/dup.go", "/w/lib"}, {"/w/lib/dup.go", "/w/lib"},
+		{"/root.txt", "/"}, {"/root.txt", "/"},
+		{"/w/README.md", ""}, {"", ""},
 	}
-	for p := range want {
-		a.add(filepath.FromSlash(p), "")
+	docs := make([]*doc, len(cases))
+	for i, c := range cases {
+		docs[i] = &doc{path: filepath.FromSlash(c.path)}
 	}
-	dirs := tabDirs(a.group().docs)
-	for _, d := range a.group().docs {
-		if w := filepath.FromSlash(want[filepath.ToSlash(d.path)]); dirs[d] != w {
+	dirs := tabDirs(docs)
+	for i, d := range docs {
+		if w := filepath.FromSlash(cases[i].want); dirs[d] != w {
 			t.Errorf("%s: %q, want %q", d.path, dirs[d], w)
 		}
+	}
+}
+
+func TestTabDirsRenameAndClose(t *testing.T) {
+	a := newApp("")
+	a.add(filepath.Join("one", "main.go"), "")
+	d := a.add(filepath.Join("two", "main.go"), "")
+	var c *ui.Context
+	tt := ui.NewTester(func() {
+		c = ui.Current()
+		a.view()
+	}, 900, 600)
+	defer tt.Close()
+	if !tt.HasExactText("one") || !tt.HasExactText("two") {
+		t.Fatal("missing directories for tabs with the same name")
+	}
+	a.renamed(d.path, filepath.Join("three", "main.go"))
+	tt.Frame()
+	if !tt.HasExactText("three") || tt.HasExactText("two") {
+		t.Fatal("stale directory after rename")
+	}
+	c.Post(func() {
+		a.closeCurrent()
+		a.closeCurrent()
+	})
+	tt.Frame()
+	g := a.group()
+	if len(g.docs) != 0 || g.dirsCache != nil || len(g.dirsDocs) != 0 || len(g.dirsPaths) != 0 {
+		t.Fatal("closing both tabs in one frame retained their directories")
 	}
 }
 

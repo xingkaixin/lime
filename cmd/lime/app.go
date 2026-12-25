@@ -101,7 +101,8 @@ func tabDirs(docs []*doc) map[*doc]string {
 	byName := make(map[string][]*doc)
 	for _, d := range docs {
 		if d.path != "" {
-			byName[d.name()] = append(byName[d.name()], d)
+			name := d.name()
+			byName[name] = append(byName[name], d)
 		}
 	}
 	dirs := make(map[*doc]string)
@@ -109,27 +110,32 @@ func tabDirs(docs []*doc) map[*doc]string {
 		if len(same) < 2 {
 			continue
 		}
+		counts := make(map[string]int, len(same))
 		for _, d := range same {
-			dirs[d] = shortestDir(d, same)
+			dir := filepath.Dir(d.path)
+			dirs[d] = dir
+			// A whole relative directory like "src" also matches the tail of "a/src".
+			counts[dir]++
+			for i := range len(dir) {
+				if dir[i] == filepath.Separator {
+					counts[dir[i+1:]]++
+				}
+			}
+		}
+		for _, d := range same {
+			dirs[d] = shortestDir(dirs[d], counts)
 		}
 	}
 	return dirs
 }
 
-func shortestDir(d *doc, same []*doc) string {
-	sep := string(filepath.Separator)
-	parts := func(d *doc) []string { return strings.Split(filepath.Dir(d.path), sep) }
-	mine := parts(d)
-	for n := 1; n < len(mine); n++ {
-		tail := mine[len(mine)-n:]
-		if !slices.ContainsFunc(same, func(o *doc) bool {
-			p := parts(o)
-			return o != d && slices.Equal(p[max(len(p)-n, 0):], tail)
-		}) {
-			return strings.Join(tail, sep)
+func shortestDir(dir string, counts map[string]int) string {
+	for i := len(dir) - 1; i >= 0; i-- {
+		if dir[i] == filepath.Separator && counts[dir[i+1:]] == 1 {
+			return dir[i+1:]
 		}
 	}
-	return filepath.Dir(d.path)
+	return dir
 }
 
 func (d *doc) source() *doc {

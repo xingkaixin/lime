@@ -756,13 +756,17 @@ func (a *app) tabBar(g *group, gi int) {
 				return style.Px(min(room, tabMinW))
 			}
 			tabs.Children(func() {
+				dirs := ui.NewMemoFunc(func() map[*doc]string {
+					a.tabsRev.Get()
+					return g.tabDirs()
+				}, nil)
 				ui.For(func() []*doc {
 					a.tabsRev.Get()
 					return slices.Clone(g.docs)
 				}, func(d *doc) any {
 					return key(d)
 				}, func(d *doc) {
-					a.tab(g, gi, d, minWidth)
+					a.tab(g, gi, d, minWidth, func() string { return dirs.Get()[d] })
 				})
 			})
 
@@ -1128,7 +1132,7 @@ var (
 	)
 )
 
-func (a *app) tab(g *group, gi int, d *doc, minWidth func() style.Length) {
+func (a *app) tab(g *group, gi int, d *doc, minWidth func() style.Length, dir func() string) {
 	c := ui.Current()
 	hovered := ui.NewSignal(false)
 	closeHovered := ui.NewSignal(false)
@@ -1262,10 +1266,7 @@ func (a *app) tab(g *group, gi int, d *doc, minWidth func() style.Length) {
 		ui.Show(func() bool { return minWidth() >= 120 }, func() {
 			a.tabIcon(d, fgColor)
 		})
-		a.tabTitleStyled(d, func() string {
-			a.tabsRev.Get()
-			return g.tabDirs()[d]
-		}, fgColor, isActive)
+		a.tabTitleStyled(d, dir, fgColor, isActive)
 		btn := ui.Box().Style(
 			style.Width(18), style.Height(18), style.Radius(4), style.NoShrink(true),
 			style.MarginLeft(style.AutoMargin),
