@@ -314,6 +314,27 @@ func BenchmarkViewLargeSidebarFrame(b *testing.B) {
 	}
 }
 
+func BenchmarkSwitchTabLargeSidebar(b *testing.B) {
+	_, files := setupBenchWorkspace(b, 1, 10_000)
+	a := newApp("")
+	a.setFolderNoIndex(filepath.Dir(files[0]))
+	a.open(files[:2])
+	tt := ui.NewTester(a.view, 1200, 800)
+	defer tt.Close()
+	tt.Frame()
+	if len(a.proj.treeRows) != len(files)+1 || !tt.HasExactText(filepath.Base(files[2])) {
+		b.Fatal("sidebar did not show the expanded folder")
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		prev := a.current()
+		tt.Key(ui.Ctrl, ui.KeyPageDown)
+		if a.current() == prev {
+			b.Fatal("tab did not switch")
+		}
+	}
+}
+
 func BenchmarkGitMarksLookup(b *testing.B) {
 	root := "/repo/workspace/project"
 	gm := gitMarks{

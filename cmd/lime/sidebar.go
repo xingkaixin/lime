@@ -482,7 +482,7 @@ func (a *app) filesTree() {
 			c.DisableAnimations()
 			a.proj.jump = false
 		}
-		return slices.Clone(a.flattenTree())
+		return a.flattenTree()
 	}
 	var list *ui.ListElement[treeRowItem, any]
 	list = ui.List(getRows, func(it treeRowItem) any {
