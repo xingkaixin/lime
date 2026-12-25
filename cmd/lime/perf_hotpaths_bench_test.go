@@ -320,6 +320,26 @@ func BenchmarkOpenBatchWithOpenTabs(b *testing.B) {
 	}
 }
 
+func BenchmarkOpenCLIFirstFrame(b *testing.B) {
+	_, files := setupBenchWorkspace(b, 1, 160)
+	for _, n := range []int{1, 16, len(files)} {
+		b.Run(fmt.Sprint(n), func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				a := newApp("")
+				a.l.openCLILaunch(files[:n], "", false)
+				tt := ui.NewTester(a.view, 1100, 760)
+				b.StopTimer()
+				if len(a.group().docs) != n || a.current().path != files[n-1] || !a.current().editorEl.Focused() {
+					b.Fatal("expected all files open with the last editor focused")
+				}
+				tt.Close()
+				b.StartTimer()
+			}
+		})
+	}
+}
+
 func BenchmarkGuessIndentLargeFile(b *testing.B) {
 	var sb strings.Builder
 	for i := range 10000 {

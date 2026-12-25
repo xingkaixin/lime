@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 )
 
@@ -113,6 +114,53 @@ func TestOpenCLILaunchAndSecondInstance(t *testing.T) {
 	l.openCLISecondInstance(nil, dir)
 	if len(l.wins) != 3 || l.last.docCount() != docsBefore {
 		t.Fatalf("bare invoke changed wins=%d docs=%d", len(l.wins), l.last.docCount())
+	}
+}
+
+func TestOpenCLIMixedFiles(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"a.txt", "b.txt", "c.txt"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("first\nhéllo\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a := newApp("")
+	existing := a.add(filepath.Join(dir, "c.txt"), "saved")
+	existing.st.Buffer.Set("draft")
+	a.l.openCLILaunch([]string{"--cwd", dir, "a.txt", "b.txt", "a.txt", "new.txt", "b.txt:2:3", "c.txt", "a.txt"}, "", true)
+
+	first, second := a.docAt(filepath.Join(dir, "a.txt")), a.docAt(filepath.Join(dir, "b.txt"))
+	missing := a.docAt(filepath.Join(dir, "new.txt"))
+	if !slices.Equal(a.group().docs, []*doc{existing, first, second, missing}) || a.current() != first {
+		t.Fatal("want tabs c, a, b, new with a focused")
+	}
+	if existing.st.Buffer.String() != "draft" || missing.disk != (stamp{}) {
+		t.Fatal("overwrote an open file or lost the new file")
+	}
+	if p := second.st.CursorPos(); p.Line != 1 || p.Col != 3 {
+		t.Fatalf("b.txt cursor = %+v", p)
+	}
+	if !slices.Equal(a.mru, []*doc{first, existing, second, missing}) {
+		t.Fatal("want MRU order a, c, b, new")
+	}
+	if !slices.Equal(a.l.recent.Files, []string{second.path, first.path}) {
+		t.Fatalf("recent files = %v, want b, a", a.l.recent.Files)
+	}
+}
+
+func TestOpenCLIRelativeCWDReopen(t *testing.T) {
+	t.Chdir(t.TempDir())
+	a := newApp("")
+	args := []string{"--cwd", ".", "new.txt"}
+	a.l.openCLILaunch(args, "", false)
+	d := a.current()
+	d.st.Buffer.Set("draft")
+	if err := os.WriteFile("new.txt", []byte("on disk"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a.l.openCLISecondInstance(args, "")
+	if a.docCount() != 1 || a.current() != d || d.st.Buffer.String() != "draft" {
+		t.Fatal("expected to reopen the unsaved tab")
 	}
 }
 
