@@ -1679,6 +1679,14 @@ func formatSelectionStatus(chars, lines int) string {
 	return locales.StatusSelectedChars(chars)
 }
 
+func selectionRunes(snap editor.Snapshot, start, end int) (chars int) {
+	snap.Chunks(start, end, func(chunk string) bool {
+		chars += utf8.RuneCountInString(chunk)
+		return true
+	})
+	return chars
+}
+
 func selectionCounts(st *editor.State, sels []editor.Selection) (chars, lines int) {
 	anyNonEmpty := false
 	for _, s := range sels {
@@ -1697,10 +1705,7 @@ func selectionCounts(st *editor.State, sels []editor.Selection) (chars, lines in
 		if a == z {
 			continue
 		}
-		snap.Chunks(a, z, func(chunk string) bool {
-			chars += utf8.RuneCountInString(chunk)
-			return true
-		})
+		chars += selectionRunes(snap, a, z)
 		from, to := snap.LineOf(a), snap.LineOf(z)
 		if to > from && z == snap.LineStart(to) {
 			to--
@@ -1716,6 +1721,46 @@ func selectionCounts(st *editor.State, sels []editor.Selection) (chars, lines in
 	return chars, lines
 }
 
+func (d *doc) adjustSelectionCounts(st *editor.State, sels []editor.Selection) bool {
+	if len(d.selStatSels) != 1 || len(sels) != 1 {
+		return false
+	}
+	prev, sel := d.selStatSels[0], sels[0]
+	start, end := sel.Start(), sel.End()
+	var a, z, split int
+	switch {
+	case prev.Start() == start:
+		a, z = min(prev.End(), end), max(prev.End(), end)
+		split = a
+	case prev.End() == end:
+		a, z = min(prev.Start(), start), max(prev.Start(), start)
+		split = z
+	default:
+		return false
+	}
+	if z-a >= end-start {
+		return false
+	}
+
+	snap := st.Buffer.Snapshot()
+	// Counts only add up if the shared text and the changed span meet at a rune boundary.
+	aligned := true
+	snap.Chunks(split, split+1, func(chunk string) bool {
+		aligned = utf8.RuneStart(chunk[0])
+		return false
+	})
+	if !aligned {
+		return false
+	}
+	delta := selectionRunes(snap, a, z)
+	if end-start < prev.End()-prev.Start() {
+		delta = -delta
+	}
+	d.selStatChars += delta
+	d.selStatLines = snap.LineOf(end-1) - snap.LineOf(start) + 1
+	return true
+}
+
 func (d *doc) selectionStatus(st *editor.State, sels []editor.Selection) string {
 	if len(sels) == 0 || (len(sels) == 1 && sels[0].Anchor == sels[0].Head) {
 		d.selStatValid = false
@@ -1723,11 +1768,14 @@ func (d *doc) selectionStatus(st *editor.State, sels []editor.Selection) string 
 	}
 	ver := st.Buffer.Version()
 	loc := i18n.Locale()
-	if !d.selStatValid || d.selStatVer != ver || !slices.Equal(d.selStatSels, sels) {
+	sameVersion := d.selStatValid && d.selStatVer == ver
+	if !sameVersion || !slices.Equal(d.selStatSels, sels) {
+		if !sameVersion || !d.adjustSelectionCounts(st, sels) {
+			d.selStatChars, d.selStatLines = selectionCounts(st, sels)
+		}
 		d.selStatVer = ver
 		d.selStatSels = append(d.selStatSels[:0], sels...)
 		d.selStatValid = true
-		d.selStatChars, d.selStatLines = selectionCounts(st, sels)
 		d.selStatLocale = loc
 		d.selStatText = formatSelectionStatus(d.selStatChars, d.selStatLines)
 	} else if d.selStatLocale != loc {

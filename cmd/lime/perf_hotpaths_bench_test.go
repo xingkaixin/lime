@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
@@ -67,6 +68,34 @@ func BenchmarkSelectionStatusMultiCursor(b *testing.B) {
 	b.ResetTimer()
 	for b.Loop() {
 		_ = d.selectionStatus(d.st, sels)
+	}
+}
+
+func BenchmarkSelectionStatusAdjust(b *testing.B) {
+	const row = "2026-10-06 00:11:05.210 INFO 文件索引已完成。目录中共找到 10320 个有效的文档。耗时七秒。 0123456789\n"
+	const lines = 80000
+	a := newApp("")
+	a.set.InlineBlame = false
+	text := strings.Repeat(row, lines)
+	d := a.add("events.txt", text)
+	end := len(text) - 6
+	d.st.Select(0, end)
+	tt := ui.NewTester(a.view, 1200, 800)
+	defer tt.Close()
+	tt.Frame()
+	tt.Frame()
+	chars := utf8.RuneCountInString(text[:end])
+	want := [...]string{formatSelectionStatus(chars, lines), formatSelectionStatus(chars+1, lines)}
+	keys := [...]ui.Key{ui.KeyLeft, ui.KeyRight}
+	tt.Key(ui.Shift, ui.KeyRight)
+	tt.Key(ui.Shift, ui.KeyLeft)
+	b.ReportAllocs()
+	for step := 1; b.Loop(); step = 1 - step {
+		tt.Key(ui.Shift, keys[step])
+		sel := d.st.Selection()
+		if sel.Anchor != 0 || sel.Head != end+step || !tt.HasExactText(want[step]) {
+			b.Fatalf("want 0..%d and %q, got %v and %q", end+step, want[step], sel, tt.Texts())
+		}
 	}
 }
 

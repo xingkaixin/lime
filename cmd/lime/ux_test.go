@@ -252,3 +252,26 @@ func TestSelectionStatusCounts(t *testing.T) {
 		t.Fatalf("multi-line selection status = %q, want 2 lines and 11 chars", got)
 	}
 }
+
+func TestSelectionStatusAdjust(t *testing.T) {
+	const text = "abc中\n🙂\n\n尾"
+	d := newDoc("", text)
+	check := func(anchor, head int) {
+		t.Helper()
+		sels := []editor.Selection{{Anchor: anchor, Head: head}}
+		got := d.selectionStatus(d.st, sels)
+		if want := selectionStatus(d.st, sels); got != want {
+			t.Fatalf("selection %d..%d: got %q, want %q", anchor, head, got, want)
+		}
+	}
+	for _, anchor := range []int{0, len("abc中\n"), len(text)} {
+		for head := range text {
+			check(anchor, head)
+		}
+		check(anchor, len(text))
+	}
+	check(0, len("abc中\n🙂")-1)
+	check(0, len("abc中\n🙂"))
+	d.st.Buffer.Edit(editor.Edit{Start: 0, End: 3, Text: "猫"})
+	check(0, len("abc中\n🙂\n"))
+}
