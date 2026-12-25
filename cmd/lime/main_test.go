@@ -197,6 +197,40 @@ func TestTabs(t *testing.T) {
 	}
 }
 
+func TestCloseUnmodifiedTabs(t *testing.T) {
+	a := newApp("")
+	first := a.add("first.md", "# First")
+	a.add("second.txt", "second")
+	keep := a.add("keep.txt", "saved")
+	keep.st.Buffer.Set("unsaved")
+	a.openPreview(first, false)
+	other := a.l.newWindow()
+	other.moveTab(a.current(), 0, 0)
+	a.show(first)
+
+	tt := ui.NewTester(a.view, 900, 500)
+	defer tt.Close()
+	if err := tt.RightClick(first.name()); err != nil {
+		t.Fatal(err)
+	}
+	before, otherBefore := a.tabsRev.Peek(), other.tabsRev.Peek()
+	if err := tt.ChooseMenuItem(locales.MenuCloseUnmodifiedTabs()); err != nil {
+		t.Fatal(err)
+	}
+	if n := a.tabsRev.Peek() - before; n != 1 {
+		t.Fatalf("tab bar invalidated %d times for one batch", n)
+	}
+	if !slices.Equal(a.closed, []string{"first.md", "second.txt"}) {
+		t.Fatalf("closed tabs in order: %v", a.closed)
+	}
+	if a.docCount() != 1 || a.current() != keep || !keep.st.Focused() || keep.st.Buffer.String() != "unsaved" {
+		t.Fatal("the edited tab should keep its changes and receive focus")
+	}
+	if other.docCount() != 0 || other.tabsRev.Peek() == otherBefore {
+		t.Fatal("the other window did not update after its preview closed")
+	}
+}
+
 func TestTypeWithoutTabs(t *testing.T) {
 	a := newApp("")
 	a.newFile()

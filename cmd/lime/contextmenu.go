@@ -55,10 +55,19 @@ func (a *app) tabMenu(m *ui.Menu, g *group, d *doc) {
 }
 
 func (a *app) closeTabs(docs []*doc, match func(*doc) bool) {
+	// Each revision change visits every tab even within one UI event.
+	// Other windows may lose previews, so only defer this window's redraw.
 	for _, d := range slices.Clone(docs) {
 		if !d.dirty() && match(d) {
+			a.l.closingTabs = a
 			a.remove(d)
 		}
+	}
+	if a.l.closingTabs != nil {
+		a.l.closingTabs = nil
+		a.touchTabs()
+		a.touchStatus()
+		a.l.syncDocWatches()
 	}
 }
 
