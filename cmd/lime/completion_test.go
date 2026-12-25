@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -411,4 +412,30 @@ func TestIncrementalOtherWordsInvalidation(t *testing.T) {
 	if o4 != o3 {
 		t.Fatal("otherWords rebuilt even though active word set did not change")
 	}
+}
+
+func TestBackgroundWordListKeepsPrevious(t *testing.T) {
+	var keys strings.Builder
+	for i := range 300 {
+		fmt.Fprintf(&keys, "key%03d ", i)
+	}
+	b := editor.NewBuffer(keys.String() + strings.Repeat("tail ", syncScanLimit/5+1))
+	original := b.Snapshot()
+	first := scanWords(original, "")
+	b.Edit(editor.Edit{Start: 0, End: len("key000"), Text: "newkey"})
+	edited := b.Snapshot()
+	current := first.backgroundWords(edited, "")
+	if current.dead != 1 || !reflect.DeepEqual(first, scanWords(original, "")) {
+		t.Fatal("expected an incremental update without changing the published list")
+	}
+	assertWordListParity(t, current, scanWords(edited, ""), "replace one")
+
+	// Compaction rejects the incremental update after it has already removed words.
+	b.Edit(editor.Edit{Start: 0, End: keys.Len() - 1, Text: "replacement"})
+	next := current.backgroundWords(b.Snapshot(), "")
+	if next == first || next == current || next.dead != 0 || next.version != b.Version() {
+		t.Fatal("expected a complete rescan after compaction")
+	}
+	assertWordListParity(t, current, scanWords(edited, ""), "published during compaction")
+	assertWordListParity(t, next, scanWords(b.Snapshot(), ""), "after compaction")
 }
