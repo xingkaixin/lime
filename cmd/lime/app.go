@@ -400,6 +400,7 @@ type lime struct {
 	needReclaim    bool
 	quitting       bool
 	ready          bool
+	closingTabs    *app
 	docWatches     docWatchSet
 	rev            *ui.Signal[uint64]
 }
@@ -518,14 +519,24 @@ func bump(sig *ui.Signal[uint64]) {
 }
 
 func (a *app) touchLayout() { bump(a.layoutRev) }
-func (a *app) touchTabs()   { bump(a.tabsRev) }
 func (a *app) touchSide()   { bump(a.sideRev) }
 func (a *app) touchPicker() { bump(a.pickerRev) }
 func (a *app) touchPanel()  { bump(a.panelRev) }
 func (a *app) touchFif()    { bump(a.fifRev) }
 func (a *app) touchTerm()   { bump(a.termRev) }
-func (a *app) touchStatus() { bump(a.statusRev) }
 func (a *app) touchDrag()   { bump(a.dragRev) }
+
+func (a *app) touchTabs() {
+	if a.l.closingTabs != a {
+		bump(a.tabsRev)
+	}
+}
+
+func (a *app) touchStatus() {
+	if a.l.closingTabs != a {
+		bump(a.statusRev)
+	}
+}
 
 func (a *app) setChord(on bool) {
 	a.chord = on
@@ -1749,7 +1760,9 @@ func (a *app) remove(d *doc) {
 	}
 	release(d)
 	a.closeViews(d)
-	a.l.syncDocWatches()
+	if a.l.closingTabs == nil {
+		a.l.syncDocWatches()
+	}
 }
 
 // closeViews closes the tabs of every window that show d, gone: a diff

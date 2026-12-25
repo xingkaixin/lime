@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 )
 
@@ -215,6 +217,36 @@ func TestDocWatchDeduplicatesDirAndReleasesOnClose(t *testing.T) {
 	h.waitClosed(wB)
 	if len(a.l.docWatches.watches) != 0 {
 		t.Fatalf("expected no active watches after window close, got %d", len(a.l.docWatches.watches))
+	}
+}
+
+func BenchmarkCloseTabs(b *testing.B) {
+	orig := docWatchWindowLive
+	docWatchWindowLive = func(*app) bool { return true }
+	defer func() { docWatchWindowLive = orig }()
+
+	const n = 900
+	b.ReportAllocs()
+	b.StopTimer()
+	for range b.N {
+		a := newApp("")
+		stopped := 0
+		a.l.docWatches.watches = make(map[string]context.CancelFunc, n)
+		for i := range n {
+			path := fmt.Sprintf("module%04d/src/file%04d.ts", i, i)
+			d := a.addDocNoWatch(newDocWithStamp(path, "export const value = 10;\n", stamp{}))
+			a.l.docWatches.watches[d.watchTargetDir()] = func() { stopped++ }
+		}
+		tt := ui.NewTester(a.view, 1050, 730)
+		tt.Frame()
+		b.StartTimer()
+		a.ctx.Post(func() { a.closeTabs(a.group().docs, func(*doc) bool { return true }) })
+		tt.Frame()
+		b.StopTimer()
+		tt.Close()
+		if a.docCount() != 0 || len(a.closed) != n || stopped != n {
+			b.Fatalf("closed %d tabs and stopped %d watches, want %d of each", len(a.closed), stopped, n)
+		}
 	}
 }
 
