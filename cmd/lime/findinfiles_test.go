@@ -173,7 +173,7 @@ func TestMatcherLiteralParity(t *testing.T) {
 				for _, text := range texts {
 					for _, limit := range []int{1, 2, 100} {
 						got := lit.find(text, limit)
-						want := re.find(text, limit)
+						want := re.findRegex(text, limit)
 						if !reflect.DeepEqual(got, want) {
 							t.Fatalf("q=%q case=%v word=%v limit=%d text=%q:\n got  %v\n want %v",
 								q, caseSens, wholeWord, limit, text, got, want)
@@ -182,6 +182,36 @@ func TestMatcherLiteralParity(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+func TestMatcherLiteralRegex(t *testing.T) {
+	for _, tc := range []struct {
+		query, text string
+		caseSens    bool
+		want        [][]int
+	}{
+		{`(?i)sk\(`, "ſK( SK(", true, [][]int{{0, 6}, {7, 10}}},
+		{`(?-i)Foo`, "foo Foo", false, [][]int{{4, 7}}},
+		{`a(?-i)b`, "AB Ab ab", false, [][]int{{3, 5}, {6, 8}}},
+		{`\x{FFFD}`, "\xff�", true, [][]int{{0, 1}, {1, 4}}},
+	} {
+		m, err := newMatcher(tc.query, true, tc.caseSens, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := m.find(tc.text, 10); !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%q in %q: got %v, want %v", tc.query, tc.text, got, tc.want)
+		}
+	}
+
+	m, err := newMatcher(`foo\(`, true, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := editor.NewBuffer("Foo( foo(")
+	if n := m.replace(b, "$$$0"); n != 2 || b.String() != "$Foo( $foo(" {
+		t.Fatalf("replaced %d, got %q", n, b.String())
 	}
 }
 
@@ -581,7 +611,7 @@ func TestMatcherFoldEdgeCases(t *testing.T) {
 			for _, text := range texts {
 				for _, limit := range []int{1, 2, 100} {
 					got := lit.find(text, limit)
-					want := re.find(text, limit)
+					want := re.findRegex(text, limit)
 					if !reflect.DeepEqual(got, want) {
 						t.Fatalf("q=%q word=%v limit=%d text=%q:\n got  %v\n want %v",
 							q, wholeWord, limit, text, got, want)
@@ -606,7 +636,7 @@ func TestMatcherFoldEdgeCases(t *testing.T) {
 			for trail := range 10 {
 				text := strings.Repeat(".", lead) + match + strings.Repeat(".", trail)
 				got := lit.find(text, 10)
-				want := re.find(text, 10)
+				want := re.findRegex(text, 10)
 				if !reflect.DeepEqual(got, want) {
 					t.Fatalf("alignment q=%q lead=%d trail=%d: got %v, want %v", q, lead, trail, got, want)
 				}

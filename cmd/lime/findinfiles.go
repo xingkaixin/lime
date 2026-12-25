@@ -148,56 +148,64 @@ type matcher struct {
 }
 
 func newMatcher(query string, regex, caseSens, wholeWord bool) (*matcher, error) {
-	if !regex && !strings.ContainsRune(query, utf8.RuneError) {
-		m := &matcher{
-			lit:       query,
-			caseSens:  caseSens,
-			wholeWord: wholeWord,
+	m := &matcher{wholeWord: wholeWord, regex: regex}
+	if regex || strings.ContainsRune(query, utf8.RuneError) {
+		expr := query
+		if !regex {
+			expr = regexp.QuoteMeta(expr)
 		}
-		if !caseSens && query != "" {
-			m.asciiLit = ascii(query)
-			if m.asciiLit {
-				lb, ub := make([]byte, len(query)), make([]byte, len(query))
-				for i := range len(query) {
-					c := query[i]
-					switch {
-					case c >= 'A' && c <= 'Z':
-						lb[i], ub[i] = c+'a'-'A', c
-					case c >= 'a' && c <= 'z':
-						lb[i], ub[i] = c, c-'a'+'A'
-					default:
-						lb[i], ub[i] = c, c
-					}
-					if lb[i] == 's' {
-						m.hasS = true
-					} else if lb[i] == 'k' {
-						m.hasK = true
-					}
+		if !caseSens {
+			expr = "(?i)" + expr
+		}
+		expr = "(?m)" + expr
+		re, err := regexp.Compile(expr)
+		if err != nil {
+			return nil, err
+		}
+		m.re = re
+		parsed, err := syntax.Parse(expr, syntax.Perl)
+		if err != nil || parsed.Op != syntax.OpLiteral {
+			m.fullContext = err == nil && fifHasStartCtx(parsed)
+			return m, nil
+		}
+		// Keep the regexp for replacement expansion. RuneError also matches
+		// invalid UTF-8 bytes, which a literal byte search would miss.
+		query = string(parsed.Rune)
+		if strings.ContainsRune(query, utf8.RuneError) {
+			return m, nil
+		}
+		caseSens = parsed.Flags&syntax.FoldCase == 0
+	}
+	m.lit, m.caseSens = query, caseSens
+	if !caseSens && query != "" {
+		m.asciiLit = ascii(query)
+		if m.asciiLit {
+			lb, ub := make([]byte, len(query)), make([]byte, len(query))
+			for i := range len(query) {
+				c := query[i]
+				switch {
+				case c >= 'A' && c <= 'Z':
+					lb[i], ub[i] = c+'a'-'A', c
+				case c >= 'a' && c <= 'z':
+					lb[i], ub[i] = c, c-'a'+'A'
+				default:
+					lb[i], ub[i] = c, c
 				}
-				m.lower, m.upper = string(lb), string(ub)
-				if len(query) >= 2 {
-					m.pairOff = fifBestPair(m.lower)
+				if lb[i] == 's' {
+					m.hasS = true
+				} else if lb[i] == 'k' {
+					m.hasK = true
 				}
 			}
-			m.litRunes = []rune(query)
-			m.firstFolds = fifRuneFolds(m.litRunes[0])
+			m.lower, m.upper = string(lb), string(ub)
+			if len(query) >= 2 {
+				m.pairOff = fifBestPair(m.lower)
+			}
 		}
-		return m, nil
+		m.litRunes = []rune(query)
+		m.firstFolds = fifRuneFolds(m.litRunes[0])
 	}
-	expr := query
-	if !regex {
-		expr = regexp.QuoteMeta(expr)
-	}
-	if !caseSens {
-		expr = "(?i)" + expr
-	}
-	expr = "(?m)" + expr
-	re, err := regexp.Compile(expr)
-	if err != nil {
-		return nil, err
-	}
-	parsed, err := syntax.Parse(expr, syntax.Perl)
-	return &matcher{re: re, fullContext: err == nil && fifHasStartCtx(parsed), wholeWord: wholeWord, regex: regex}, nil
+	return m, nil
 }
 
 func fifHasStartCtx(re *syntax.Regexp) bool {
@@ -299,13 +307,13 @@ func (m *matcher) find(text string, limit int) [][]int {
 	if limit <= 0 {
 		return nil
 	}
-	if m.re == nil {
-		if m.caseSens {
-			return m.findLiteral(text, limit)
-		}
-		return m.findLiteralFold(text, limit)
+	if m.re != nil && m.lit == "" {
+		return m.findRegex(text, limit)
 	}
-	return m.findRegex(text, limit)
+	if m.caseSens {
+		return m.findLiteral(text, limit)
+	}
+	return m.findLiteralFold(text, limit)
 }
 
 func (m *matcher) findLiteral(text string, limit int) [][]int {
