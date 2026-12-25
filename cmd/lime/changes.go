@@ -781,12 +781,7 @@ func (a *app) commitBox() {
 	c := ui.Current()
 	w := &a.changes
 	w.ensureSignals()
-	ui.Watch(func() string { return w.messageSig.Get() }, func(v, _ string) {
-		if w.message != v {
-			w.message = v
-			a.touchSide()
-		}
-	})
+	ui.Watch(func() string { return w.messageSig.Get() }, func(v, _ string) { w.message = v })
 	ui.Watch(func() bool { return w.amendSig.Get() }, func(v, _ bool) {
 		if w.amend != v {
 			w.amend = v
@@ -843,7 +838,6 @@ func (a *app) commitBox() {
 	}
 	commitLabel := func() string {
 		a.sideRev.Get()
-		w.messageSig.Get()
 		w.amendSig.Get()
 		_, label, _ := w.commitArgs()
 		return label
