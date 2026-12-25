@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -277,7 +278,34 @@ func TestReadCommitBoundedAndFallbackEncoding(t *testing.T) {
 		}
 	}
 	t.Fatal("oversized file missing from diff")
+}
 
+func TestReadCommitNewlineInPath(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows disallows newlines in file names")
+	}
+	dir, git := newRepo(t)
+	names := []string{"a\nb.txt", "c d.txt"}
+	for i, name := range names {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(strconv.Itoa(i)+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	git("add", ".")
+	for _, name := range names {
+		if err := os.Remove(filepath.Join(dir, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, files := readCommit(dir, unstagedChanges, "GBK")
+	if len(files) != len(names) {
+		t.Fatalf("got %d deleted files, want %d", len(files), len(names))
+	}
+	for i, f := range files {
+		if f.path != names[i] || f.status != 'D' || len(f.new.lines) != 0 || !slices.Equal(f.old.lines, []string{strconv.Itoa(i)}) {
+			t.Fatalf("deleted file %q has status %c, old lines %q", f.path, f.status, f.old.lines)
+		}
+	}
 }
 
 func TestRemoteDefaultNameAndRepoLock(t *testing.T) {

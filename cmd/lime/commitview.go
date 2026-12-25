@@ -662,6 +662,12 @@ func catObjects(dir string, specs []string) []object {
 	}
 	var in strings.Builder
 	for _, s := range specs {
+		// --batch splits paths at LF and strips a trailing CR. Resolve
+		// such names as arguments so each still occupies exactly one line.
+		if strings.ContainsAny(s, "\r\n") {
+			id, _ := runGit(dir, "rev-parse", "--verify", s)
+			s = strings.TrimSpace(id)
+		}
 		in.WriteString(s)
 		in.WriteByte('\n')
 	}
