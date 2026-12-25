@@ -36,10 +36,45 @@ type mdPreview struct {
 }
 
 type mdPart struct {
-	text      string
-	headLevel int
-	headSlug  string
-	key       partKey
+	text, defs string
+	headLevel  int
+	headSlug   string
+	n          int
+}
+
+// Keep definitions in the list item, outside its key, so a changed link
+// rebuilds the row. Only mounted rows need a copy of the combined text.
+func (pt mdPart) source() string {
+	defs := pt.defs
+	if len(defs) > previewPart && len(pt.text) <= previewPart && !strings.Contains(pt.text, "\\") {
+		defs = pt.matchingDefs()
+	}
+	if defs == "" {
+		return pt.text
+	}
+	return defs + "\n" + pt.text
+}
+
+// Parsing a long list of definitions for each short row slows scrolling.
+// For plain [label]: URL lines a matching label must occur in the text.
+// Keep possible matches in order and leave other forms to the parser.
+func (pt mdPart) matchingDefs() string {
+	if !strings.Contains(pt.text, "[") {
+		return ""
+	}
+	text := parser.NormalizeLabel(pt.text)
+	var used strings.Builder
+	for line := range strings.Lines(pt.defs) {
+		label, dest, ok := strings.Cut(strings.TrimSuffix(line, "\n"), "]: ")
+		if !ok || !strings.HasPrefix(label, "[") || strings.ContainsAny(label[1:], "[]\\ \t\r") ||
+			dest == "" || strings.ContainsAny(dest, " \t\r") {
+			return pt.defs
+		}
+		if strings.Contains(text, parser.NormalizeLabel(label[1:])) {
+			used.WriteString(line)
+		}
+	}
+	return used.String()
 }
 
 // partKey is how the list knows a part as the text changes: by its text,
@@ -178,15 +213,10 @@ func (p *mdPreview) show(text string, ver uint64) {
 	p.parts = append(p.parts, mdPart{text: text[start:], headLevel: headLevel, headSlug: headSlug})
 	seen := map[string]int{}
 	for k := range p.parts {
-		t := p.parts[k].text
-		p.parts[k].key = partKey{t, seen[t]}
-		seen[t]++
-	}
-	if defs.Len() > 0 {
-		defs.WriteString("\n")
-		for k := range p.parts {
-			p.parts[k].text = defs.String() + p.parts[k].text
-		}
+		pt := &p.parts[k]
+		pt.defs = defs.String()
+		pt.n = seen[pt.text]
+		seen[pt.text]++
 	}
 }
 
@@ -373,7 +403,7 @@ func (a *app) previewTab(d *doc) {
 							if len(p.parts) == 0 {
 								return ""
 							}
-							return p.parts[0].text
+							return p.parts[0].source()
 						}, opts)
 					})
 				})
@@ -382,7 +412,7 @@ func (a *app) previewTab(d *doc) {
 					d.rev.Get()
 					return slices.Clone(p.parts)
 				}, func(pt mdPart) partKey {
-					return pt.key
+					return partKey{pt.text, pt.n}
 				}, func(pt mdPart, r ui.ListRow) {
 					ui.Column().Style(style.Dynamic(func() style.Attr {
 						k := r.Index()
@@ -399,7 +429,7 @@ func (a *app) previewTab(d *doc) {
 						}
 						return style.Padding(top, 32, bottom, 32)
 					})).Children(func() {
-						markdown.View(pt.text, opts)
+						markdown.View(pt.source(), opts)
 					})
 				})
 				p.listEl = list
