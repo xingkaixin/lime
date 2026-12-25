@@ -53,10 +53,48 @@ func edit(id string, caption func(locales.Messages) string, cmd editor.Command) 
 		case d == nil:
 		case d.cmp != nil:
 			d.cmp.diff.Run(cmd)
+		case d.kind == textDoc && cmd == editor.TrimTrailingWhitespace:
+			trimTrailingWhitespace(d.st)
 		case d.kind == textDoc:
 			d.st.Run(cmd)
 		}
 	}, ed: cmd}
+}
+
+// MyGo fetches every line even when there's nothing to trim.
+func trimTrailingWhitespace(st *editor.State) {
+	if needsTrim(st.Buffer.Snapshot()) {
+		st.Run(editor.TrimTrailingWhitespace)
+	}
+}
+
+func needsTrim(t editor.Snapshot) bool {
+	// An edit at EOF would otherwise make both scans cross the whole file.
+	end := t.Len()
+	tail := strings.TrimSuffix(t.Slice(max(0, end-2), end), "\n")
+	if strings.HasSuffix(tail, " ") || strings.HasSuffix(tail, "\t") {
+		return true
+	}
+	var space bool
+	t.Chunks(0, end, func(s string) bool {
+		if space && s[0] == '\n' {
+			return false
+		}
+		if strings.IndexByte(s, ' ') < 0 && strings.IndexByte(s, '\t') < 0 {
+			space = false
+			return true
+		}
+		for i := 1; i < len(s); i++ {
+			if s[i] == '\n' && (s[i-1] == ' ' || s[i-1] == '\t') {
+				space = true
+				return false
+			}
+		}
+		last := s[len(s)-1]
+		space = last == ' ' || last == '\t'
+		return true
+	})
+	return space
 }
 
 func currentTracked(a *app) bool {

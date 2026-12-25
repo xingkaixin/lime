@@ -1308,6 +1308,34 @@ func TestFormatJSON(t *testing.T) {
 	}
 }
 
+func TestTrimTrailingWhitespace(t *testing.T) {
+	// MyGo splits the tab from its newline at the 4 KiB chunk boundary.
+	prefix := strings.Repeat("x", 4095)
+	for _, c := range []struct{ text, want string }{
+		{prefix + "\t\r\nb", prefix + "\nb"},
+		{"a \nb", "a\nb"},
+		{"a\nb c\t", "a\nb c"},
+	} {
+		a := newApp("")
+		st := a.add("", c.text).st
+		before := st.Buffer.String()
+		st.Select(len(before), 0)
+		a.run("trim_trailing_white_space")
+		if got := st.Buffer.String(); got != c.want || st.Selection() != (editor.Selection{Anchor: len(c.want)}) {
+			t.Fatalf("after trim: %q, selection %v", got, st.Selection())
+		}
+		version := st.Buffer.Version()
+		a.run("trim_trailing_white_space")
+		if st.Buffer.Version() != version {
+			t.Fatal("trimming clean text made another edit")
+		}
+		st.Run(editor.Undo)
+		if st.Buffer.String() != before || st.Selection() != (editor.Selection{Anchor: len(before)}) {
+			t.Fatal("one undo should restore the text and selection before trimming")
+		}
+	}
+}
+
 func TestTidyOnSave(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "a.txt")
 	a := newApp("")

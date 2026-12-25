@@ -94,6 +94,16 @@ func BenchmarkCaretRectsMultiCursor(b *testing.B) {
 	}
 }
 
+func BenchmarkTrimCleanLines(b *testing.B) {
+	a := newApp("")
+	d := a.add("", strings.Repeat("12345678\n", 2_000_000))
+	b.SetBytes(int64(d.st.Buffer.Len()))
+	b.ReportAllocs()
+	for b.Loop() {
+		a.run("trim_trailing_white_space")
+	}
+}
+
 func BenchmarkDirtySameLengthLargeFile(b *testing.B) {
 	a := newApp("")
 	text := strings.Repeat("0123456789abcdef0123456789abcdef\n", 32000) // ~1.05 MB
