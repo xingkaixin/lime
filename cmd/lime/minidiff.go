@@ -1,6 +1,7 @@
 package main
 
 import (
+	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -119,9 +120,36 @@ func catObjectIDs(dir string, specs []string) []string {
 	return ids
 }
 
-// gitTexts reads the files at paths as rev has them, with one git for
-// the files of a folder, which finds the repository of each. It blocks,
-// so call it off the main thread.
+type gitFolder struct{ dir, prefix string }
+
+var gitDirName = filepath.Base
+
+// A .git file also starts a new worktree, with a separate index. Keep
+// the result only for this refresh so a new nested repo is picked up.
+func gitBatchDir(dir string, folders map[string]gitFolder) gitFolder {
+	if f, ok := folders[dir]; ok {
+		return f
+	}
+	var f gitFolder
+	name := gitDirName(dir)
+	// Keep line breaks out of batch input. On macOS only -C lets Git
+	// apply core.precomposeUnicode to decomposed directory names.
+	if strings.ContainsAny(name, "\r\n") || runtime.GOOS == "darwin" && nfcString(name) != name {
+		f.dir = dir
+	} else if _, err := os.Stat(filepath.Join(dir, ".git")); err == nil {
+		f.dir = dir
+	} else if parent := filepath.Dir(dir); os.IsNotExist(err) && parent != dir {
+		f = gitBatchDir(parent, folders)
+		if f.dir != "" {
+			f.prefix += name + "/"
+		}
+	}
+	folders[dir] = f
+	return f
+}
+
+// gitTexts reads the files at paths as rev has them, batching by worktree
+// so git reads each index once. It blocks, so call it off the main thread.
 func gitTexts(paths []string, rev string, knownBases []string) ([]object, []bool) {
 	objs := make([]object, len(paths))
 	unchanged := make([]bool, len(paths))
@@ -130,13 +158,29 @@ func gitTexts(paths []string, rev string, knownBases []string) ([]object, []bool
 		spec string
 	}
 	byDir := map[string][]req{}
+	folders := map[string]gitFolder{}
 	for i, p := range paths {
 		// git keeps a link's target path, not the text the tab shows.
-		if r, err := filepath.EvalSymlinks(p); err == nil {
+		r, err := filepath.EvalSymlinks(p)
+		if err == nil {
 			p = r
 		}
-		dir := filepath.Dir(p)
-		byDir[dir] = append(byDir[dir], req{idx: i, spec: rev + ":./" + filepath.Base(p)})
+		dir, name := filepath.Dir(p), filepath.Base(p)
+		if err == nil && len(paths) > 1 && runtime.GOOS != "js" {
+			if f := gitBatchDir(dir, folders); f.dir != "" {
+				dir, name = f.dir, f.prefix+name
+			}
+		}
+		spec := rev + ":./" + name
+		if runtime.GOOS != "js" && strings.ContainsAny(name, "\r\n") {
+			// A line break would split the batch and shift later tabs' replies.
+			id, err := runGit(dir, "rev-parse", "--verify", spec)
+			if err != nil {
+				continue
+			}
+			spec = strings.TrimSpace(id)
+		}
+		byDir[dir] = append(byDir[dir], req{idx: i, spec: spec})
 	}
 	var wg sync.WaitGroup
 	slots := make(chan struct{}, 8)
@@ -169,7 +213,7 @@ func gitTexts(paths []string, rev string, knownBases []string) ([]object, []bool
 						continue
 					}
 					fetchReqs = append(fetchReqs, r)
-					fetchSpecs = append(fetchSpecs, r.spec)
+					fetchSpecs = append(fetchSpecs, id)
 				}
 				if len(fetchSpecs) > 0 {
 					for k, o := range catObjects(dir, fetchSpecs) {
