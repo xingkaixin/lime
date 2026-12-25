@@ -167,21 +167,45 @@ func (a *app) openCLI(args []string) {
 
 func (a *app) openCLIIn(args []openArg, wd string) {
 	target := a
+	var files []string
+	var size int64
+	flush := func() {
+		if len(files) > 0 {
+			target.open(files)
+			files, size = files[:0], 0
+		}
+	}
 	for _, arg := range args {
 		p := resolveCLIPath(arg.path, wd)
-		if fi, err := os.Stat(p); err == nil && fi.IsDir() {
+		fi, err := os.Stat(p)
+		// open makes paths absolute, but a new file opened with a relative
+		// --cwd can already have a tab under its relative name.
+		canBatch := arg.line == 0 && filepath.IsAbs(p) && err == nil && fi.Mode().IsRegular() && fi.Size() <= largeFile
+		// open starts a goroutine per read and holds the decoded files until all are ready.
+		if !canBatch || len(files) == 256 || size+fi.Size() > largeFile {
+			flush()
+		}
+		if err == nil && fi.IsDir() {
 			if w := target.l.windowWithProject(p); w != nil && w != target {
 				target.focusOpenProject(p)
 				target = w
 				continue
 			}
 		}
-		if d := target.docAt(p); d != nil {
-			target.show(d)
-			goToPos(d, arg.line, arg.col)
+		// Reopening tabs by name avoids indexing every open path until the first miss.
+		if len(files) == 0 {
+			if d := target.docAt(p); d != nil {
+				target.show(d)
+				goToPos(d, arg.line, arg.col)
+				continue
+			}
+		}
+		if canBatch {
+			files = append(files, p)
+			size += fi.Size()
 			continue
 		}
-		if _, err := os.Stat(p); errors.Is(err, os.ErrNotExist) {
+		if errors.Is(err, os.ErrNotExist) {
 			d := target.add(p, "")
 			goToPos(d, arg.line, arg.col)
 			continue
@@ -193,6 +217,7 @@ func (a *app) openCLIIn(args []openArg, wd string) {
 			}
 		}
 	}
+	flush()
 }
 
 func (l *lime) openCLILaunch(args []string, wd string, hadSession bool) {

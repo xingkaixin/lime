@@ -151,15 +151,16 @@ func TestOpenCLIMixedFiles(t *testing.T) {
 func TestOpenCLIRelativeCWDReopen(t *testing.T) {
 	t.Chdir(t.TempDir())
 	a := newApp("")
-	args := []string{"--cwd", ".", "new.txt"}
-	a.l.openCLILaunch(args, "", false)
+	a.l.openCLILaunch([]string{"--cwd", ".", "new.txt"}, "", false)
 	d := a.current()
 	d.st.Buffer.Set("draft")
-	if err := os.WriteFile("new.txt", []byte("on disk"), 0o600); err != nil {
-		t.Fatal(err)
+	for _, name := range []string{"other.txt", "new.txt"} {
+		if err := os.WriteFile(name, []byte("on disk"), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
-	a.l.openCLISecondInstance(args, "")
-	if a.docCount() != 1 || a.current() != d || d.st.Buffer.String() != "draft" {
+	a.l.openCLISecondInstance([]string{"--cwd", ".", "other.txt", "new.txt"}, "")
+	if a.docCount() != 2 || a.current() != d || d.st.Buffer.String() != "draft" {
 		t.Fatal("expected to reopen the unsaved tab")
 	}
 }
