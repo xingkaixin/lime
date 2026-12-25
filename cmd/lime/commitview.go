@@ -304,19 +304,33 @@ func largeWorktreeChanges(root string, changes []change) map[string]bool {
 		tracked = append(tracked, ch)
 	}
 	if len(tracked) > 0 {
-		out, err := gitWith(root, specs.String(), "cat-file", "-Z", "--batch-check=%(objectsize)")
-		sizes := strings.Split(out, "\x00")
+		const check = "--batch-check=%(objectsize)"
+		input, sep := specs.String(), "\n"
+		var out string
+		var err error
+		if runtime.GOOS != "js" && !strings.ContainsAny(input, "\r\n") {
+			out, err = gitWith(root, strings.ReplaceAll(input, "\x00", "\n"), "cat-file", check)
+		} else {
+			// The demo and paths with line breaks need NUL-delimited input.
+			out, err = gitWith(root, input, "cat-file", "-Z", check)
+			if err == nil {
+				sep = "\x00"
+			} else {
+				out, err = gitWith(root, input, "cat-file", "-z", check)
+			}
+		}
+		sizes := strings.Split(out, sep)
 		for i, ch := range tracked {
 			var size string
-			if err != nil {
-				// Git before 2.42 lacks the NUL-delimited batch output.
+			// A missing path echoed by -z can add lines to the output.
+			if err != nil || len(sizes) != len(tracked)+1 {
 				old := ch.oldPath
 				if old == "" {
 					old = ch.path
 				}
 				out, _ := runGit(root, "cat-file", "-s", ":"+old)
 				size = strings.TrimSpace(out)
-			} else if i < len(sizes) {
+			} else {
 				size = sizes[i]
 			}
 			if n, _ := strconv.ParseInt(size, 10, 64); n > largeFile {

@@ -1834,7 +1834,7 @@ func TestHistory(t *testing.T) {
 	}
 }
 
-func newRepo(t *testing.T) (string, func(...string)) {
+func newRepo(t testing.TB) (string, func(...string)) {
 	t.Helper()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("no git")

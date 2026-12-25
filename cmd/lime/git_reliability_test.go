@@ -268,6 +268,14 @@ func TestReadCommitBoundedAndFallbackEncoding(t *testing.T) {
 	if err := os.WriteFile(big, []byte("small"), 0600); err != nil {
 		t.Fatal(err)
 	}
+	large := largeWorktreeChanges(dir, []change{
+		{status: 'A', path: "missing\nfile"},
+		{status: 'R', path: "new name.txt", oldPath: "huge.txt"},
+		{status: 'D', path: "init.txt"},
+	})
+	if len(large) != 1 || !large["new name.txt"] {
+		t.Fatalf("oversized index paths = %v", large)
+	}
 	_, files = readCommit(dir, unstagedChanges, "GBK")
 	for _, f := range files {
 		if f.path == "huge.txt" {
@@ -305,6 +313,36 @@ func TestReadCommitNewlineInPath(t *testing.T) {
 		if f.path != names[i] || f.status != 'D' || len(f.new.lines) != 0 || !slices.Equal(f.old.lines, []string{strconv.Itoa(i)}) {
 			t.Fatalf("deleted file %q has status %c, old lines %q", f.path, f.status, f.old.lines)
 		}
+	}
+}
+
+func BenchmarkReadUnstagedChanges(b *testing.B) {
+	for _, n := range []int{1, 256} {
+		b.Run(strconv.Itoa(n), func(b *testing.B) {
+			dir, git := newRepo(b)
+			write := func(prefix string) {
+				for i := range n {
+					name := fmt.Sprintf("file %03d.txt", i)
+					if err := os.WriteFile(filepath.Join(dir, name), []byte(prefix+name+"\n"), 0o644); err != nil {
+						b.Fatal(err)
+					}
+				}
+			}
+			write("old ")
+			git("add", ".")
+			write("new ")
+			for b.Loop() {
+				_, files := readCommit(dir, unstagedChanges, "")
+				if len(files) != n {
+					b.Fatalf("got %d changes, want %d", len(files), n)
+				}
+				for _, f := range files {
+					if len(f.hunks) != 1 || !slices.Equal(f.old.lines, []string{"old " + f.path}) || !slices.Equal(f.new.lines, []string{"new " + f.path}) {
+						b.Fatalf("wrong diff for %q", f.path)
+					}
+				}
+			}
+		})
 	}
 }
 
