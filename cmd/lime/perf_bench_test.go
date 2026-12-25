@@ -134,6 +134,7 @@ func TestClosedTabClearsGroupCaches(t *testing.T) {
 	d1 := a.add("/tmp/dir1/shared.go", "package a\n")
 	d2 := a.add("/tmp/dir2/shared.go", "package b\n")
 	tt := ui.NewTester(a.view, 900, 600)
+	defer tt.Close()
 	tt.Frame()
 
 	a.remove(d2)
@@ -150,6 +151,14 @@ func TestClosedTabClearsGroupCaches(t *testing.T) {
 	}
 	if a.current() != d1 {
 		t.Fatalf("current tab = %v, want d1", a.current())
+	}
+
+	a.add(d2.path, "package b\n")
+	tt.Frame()
+	a.ctx.Post(func() { a.closeTabs(g.docs, func(*doc) bool { return true }) })
+	tt.Frame()
+	if len(g.dirsDocs) != 0 || len(g.dirsCache) != 0 || a.posDoc != nil {
+		t.Fatal("tab labels or status bar retained closed tabs in an empty group")
 	}
 }
 

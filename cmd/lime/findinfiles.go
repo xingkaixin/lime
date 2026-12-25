@@ -19,6 +19,7 @@ import (
 	"sync"
 	"unicode"
 	"unicode/utf8"
+	"weak"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/style"
@@ -1604,6 +1605,10 @@ func formatResults(header string, res found) (string, []hit, [][2]int) {
 	for _, f := range res.files {
 		head := row
 		line(f.src.name + ":")
+		var untitled weak.Pointer[doc]
+		if f.src.path == "" {
+			untitled = weak.Make(f.src.d)
+		}
 		for _, l := range f.lines {
 			prefix := fmt.Sprintf("%5d: ", l.line+1)
 			text := l.text
@@ -1621,11 +1626,7 @@ func formatResults(header string, res found) (string, []hit, [][2]int) {
 					spans = append(spans, [2]int{at + sp[0], at + min(sp[1], cut)})
 				}
 			}
-			h := hit{row: row, head: head, path: f.src.path, line: l.line, start: l.spans[0][0], end: l.spans[0][1]}
-			if h.path == "" {
-				h.d = f.src.d
-			}
-			hits = append(hits, h)
+			hits = append(hits, hit{row: row, head: head, path: f.src.path, untitled: untitled, line: l.line, start: l.spans[0][0], end: l.spans[0][1]})
 			line(prefix + text)
 		}
 		line("")
@@ -1649,7 +1650,7 @@ type results struct {
 type hit struct {
 	row, head  int
 	path       string
-	d          *doc
+	untitled   weak.Pointer[doc]
 	line       int
 	start, end int
 }
@@ -1750,7 +1751,7 @@ func (a *app) stepResult(step int) {
 }
 
 func (a *app) openHit(h hit) {
-	d := h.d
+	d := h.untitled.Value()
 	if h.path != "" {
 		a.open([]string{h.path})
 		d = a.docAt(h.path)
