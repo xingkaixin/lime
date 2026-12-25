@@ -741,7 +741,7 @@ func (a *app) commitTab(gi int, d *doc) {
 				if cv.dirty {
 					cv.buildRows()
 				}
-				return slices.Clone(cv.rows)
+				return cv.rows
 			}, func(r diffRow) diffRow {
 				return r
 			}, func(r diffRow, _ ui.ListRow) {
