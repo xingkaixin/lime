@@ -43,12 +43,21 @@ func TestWordCompletion(t *testing.T) {
 	tt.Key(ui.Ctrl, ui.KeySpace)
 	enter("// alphabet", "Ctrl+Space")
 
-	a.add("", "getName\n")
+	source := a.add("", "getName\n")
 	st = goTab("get\nset\n")
 	st.SetSelections(editor.Selection{Anchor: 7, Head: 7}, editor.Selection{Anchor: 3, Head: 3})
 	tt.Frame()
 	typeKeys("N")
 	enter("getN\n\nsetN\n\n", "carets after get and set")
+
+	st.Select(st.Buffer.Len(), st.Buffer.Len())
+	typeKeys("getNa")
+	a.remove(source)
+	tt.Frame()
+	if a.others != nil {
+		t.Error("completions retained the closed tab's word list")
+	}
+	enter("getNa\n", "suggestion from a closed tab")
 }
 
 func TestMultilineCommentCompletion(t *testing.T) {

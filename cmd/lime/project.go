@@ -1100,10 +1100,14 @@ func (a *app) resetDocs() {
 	a.mru = nil
 	a.closed = nil
 	a.jumps = jumps{}
-	a.cycle = nil
+	a.cycle, a.cycleFrom = nil, nil
+	a.posDoc = nil
+	a.others = nil
 	a.drag = nil
 	a.panel = nil
 	a.scroll = nil
+	a.fif.finding.stop()
+	a.fif.tab = nil
 	a.fif.open = false
 }
 

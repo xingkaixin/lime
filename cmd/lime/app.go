@@ -1743,6 +1743,7 @@ func (a *app) remove(d *doc) {
 	}
 	if d == a.fif.tab {
 		a.fif.finding.stop()
+		a.fif.tab = nil
 	}
 	if d.path != "" {
 		a.closed = append(a.closed, d.path)
@@ -1849,6 +1850,16 @@ func (a *app) take(d *doc) bool {
 		}
 	}
 	a.jumps.forget(d)
+	if a.posDoc == d {
+		a.posDoc = nil
+	}
+	if a.others != nil && d.kind == textDoc {
+		// The editor filters an open list without asking for new completions.
+		if cur := a.current(); cur != nil && cur != d && cur.kind == textDoc {
+			cur.st.ShowCompletions(-1, nil)
+		}
+		a.others = nil
+	}
 	return a.detach(d)
 }
 
@@ -1859,6 +1870,10 @@ func (a *app) detach(d *doc) bool {
 	}
 	g := a.groups[gi]
 	g.docs = slices.Delete(g.docs, i, i+1)
+	if len(g.docs) == 0 {
+		// No tab label remains to refresh the cached directories.
+		g.tabDirs()
+	}
 	if i < g.active || g.active >= len(g.docs) {
 		g.active--
 	}
@@ -1884,8 +1899,9 @@ func (a *app) setLayout(l layout) {
 	cur := a.current()
 	n := l.cols * l.rows
 	for len(a.groups) > n {
-		last := a.groups[len(a.groups)-1]
-		a.groups = a.groups[:len(a.groups)-1]
+		i := len(a.groups) - 1
+		last := a.groups[i]
+		a.groups = slices.Delete(a.groups, i, i+1)
 		into := a.groups[len(a.groups)-1]
 		into.docs = append(into.docs, last.docs...)
 		if into.active < 0 && len(into.docs) > 0 {

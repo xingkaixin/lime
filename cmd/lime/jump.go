@@ -67,7 +67,7 @@ func (a *app) jump(from, to *[]spot) {
 	here := a.jumps.last
 	for n := len(*from); n > 0; n-- {
 		s := (*from)[n-1]
-		*from = (*from)[:n-1]
+		*from = slices.Delete(*from, n-1, n)
 		if near(s, here) {
 			continue
 		}
