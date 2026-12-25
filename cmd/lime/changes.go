@@ -611,7 +611,7 @@ func (a *app) changesList() {
 		a.sideRev.Get()
 		a.l.rev.Get()
 		w.ensureRows(a.set.GitTreeView)
-		return slices.Clone(w.rows)
+		return w.rows
 	}
 	ui.Show(func() bool { return len(getRows()) == 0 }, func() {
 		ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.Padding(16), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
