@@ -216,6 +216,34 @@ func BenchmarkCompletionWordListKeystroke(b *testing.B) {
 	}
 }
 
+func BenchmarkBackgroundWordList(b *testing.B) {
+	for _, distinct := range []int{1, 160000} {
+		var text strings.Builder
+		for i := range 160000 {
+			fmt.Fprintf(&text, "{\"field%06d\":%d},\n", i%distinct, i%1000)
+		}
+		for _, mode := range []string{"scan", "update"} {
+			b.Run(fmt.Sprintf("%d-keys/%s", distinct, mode), func(b *testing.B) {
+				buf := editor.NewBuffer(text.String())
+				w := scanWords(buf.Snapshot(), "")
+				b.ReportAllocs()
+				for i := 0; b.Loop(); i++ {
+					key := fmt.Sprintf("item%d", i)
+					buf.Edit(editor.Edit{Start: text.Len(), End: buf.Len(), Text: key})
+					if mode == "scan" {
+						w = scanWords(buf.Snapshot(), "")
+					} else {
+						w = w.backgroundWords(buf.Snapshot(), "")
+					}
+					if w.version != buf.Version() || len(w.order) != distinct+1 || !w.has(key, "") {
+						b.Fatal("stale word list")
+					}
+				}
+			})
+		}
+	}
+}
+
 func BenchmarkLexCacheStateAtTopEdit(b *testing.B) {
 	var sb strings.Builder
 	sb.WriteString("package main\n\nvar top = 1\n\n")

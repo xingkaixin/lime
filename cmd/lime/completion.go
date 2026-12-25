@@ -1,11 +1,13 @@
 package main
 
 import (
+	"maps"
 	"slices"
 	"sort"
 	"strings"
 	"unicode"
 	"unicode/utf8"
+	"weak"
 
 	"github.com/egoist/mygo/ui/editor"
 )
@@ -31,6 +33,7 @@ type wordList struct {
 	first   []int
 	order   []int
 	dead    int
+	spare   weak.Pointer[wordList]
 }
 
 func (w *wordList) has(word, exclude string) bool {
@@ -481,6 +484,29 @@ func (w *wordList) update(s editor.Snapshot, chars string) bool {
 	return !(w.dead > len(w.words)/2 && len(w.words) > 256)
 }
 
+func (w *wordList) backgroundWords(s editor.Snapshot, chars string) *wordList {
+	if w == nil || s.Len() > completeSizeLimit || w.chars != chars {
+		return scanWords(s, chars)
+	}
+	// The menu still reads w. Reuse the list it replaced when available,
+	// without keeping a second large index alive between edits.
+	next := w.spare.Value()
+	if next == nil {
+		next = new(wordList)
+		*next = *w
+		next.words = slices.Clone(w.words)
+		next.index = maps.Clone(w.index)
+		next.counts = slices.Clone(w.counts)
+		next.first = slices.Clone(w.first)
+		next.order = slices.Clone(w.order)
+	}
+	if !next.update(s, chars) {
+		next = scanWords(s, chars)
+	}
+	next.spare = weak.Make(w)
+	return next
+}
+
 func (a *app) wordList(d *doc) *wordList {
 	s := d.st.Buffer.Snapshot()
 	chars := wordChars(d.st.Buffer)
@@ -494,7 +520,7 @@ func (a *app) wordList(d *doc) *wordList {
 	default:
 		d.scanning = true
 		go func() {
-			found := scanWords(s, chars)
+			found := w.backgroundWords(s, chars)
 			a.win.Update(func() {
 				d.words, d.scanning = found, false
 				// The completions asked for meanwhile get the words found.
