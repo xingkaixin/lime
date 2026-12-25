@@ -35,7 +35,7 @@ func (a *app) showCompare(src *doc) {
 		base := a.proj.cachedGotoFiles()
 		seen := make(map[string]bool, len(a.mru)+1)
 		seen[src.path] = true
-		entries := make([]gotoFile, 0, len(a.mru)+len(base))
+		tabs := make([]gotoFile, 0, len(a.mru)+min(len(base), maxShown))
 		for _, d := range a.mru {
 			if d == src || d.kind != textDoc {
 				continue
@@ -48,7 +48,7 @@ func (a *app) showCompare(src *doc) {
 			lbl := d.name()
 			lm, la := asciiMaskInfo(lbl)
 			dm, da := asciiMaskInfo(detail)
-			entries = append(entries, gotoFile{
+			tabs = append(tabs, gotoFile{
 				tab:         d,
 				label:       lbl,
 				detail:      detail,
@@ -58,20 +58,28 @@ func (a *app) showCompare(src *doc) {
 				detailASCII: da,
 			})
 		}
-		for _, f := range base {
-			if seen[f.path] {
-				continue
-			}
-			entries = append(entries, f)
-		}
 		var top []gotoFile
 		if q == "" {
-			top = entries[:min(len(entries), maxShown)]
+			top = tabs[:min(len(tabs), maxShown)]
+			for _, f := range base {
+				if len(top) == maxShown {
+					break
+				}
+				if !seen[f.path] {
+					top = append(top, f)
+				}
+			}
 		} else {
 			fq := prepareFuzzyQuery(q)
-			top = rankTopPruned(entries, maxShown, func(f *gotoFile, minScore int) (int, bool) {
-				return scoreGotoFile(&fq, f, minScore)
-			})
+			score := func(f *gotoFile, minScore int) (int, bool) {
+				s, ok := scoreGotoFile(&fq, f, minScore)
+				return s, ok && (f.tab != nil || !seen[f.path])
+			}
+			// Adding tabs can only push files down. Tabs come first to win ties.
+			top = rankTopPruned(base, maxShown, score)
+			if len(tabs) > 0 {
+				top = rankTopPruned(append(tabs, top...), maxShown, score)
+			}
 		}
 		items := make([]item, len(top))
 		for i, f := range top {
