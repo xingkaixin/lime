@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"unicode"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
@@ -94,6 +95,43 @@ func TestFuzzyContiguousAndUnicode(t *testing.T) {
 	}
 	if _, ok := fuzzy("üz", "Über.txt"); ok {
 		t.Fatal("fuzzy should reject non-matching Unicode subsequence")
+	}
+}
+
+func TestGotoMaskCoversUnicodeLowercase(t *testing.T) {
+	for r := unicode.MaxASCII + 1; r <= unicode.MaxRune; r++ {
+		if c := unicode.ToLower(r); c <= unicode.MaxASCII {
+			mask, _ := asciiMaskInfo(string(r))
+			if bit := asciiHintBit(byte(c)); mask&bit != bit {
+				t.Errorf("mask for %q excludes its lowercase %q", r, c)
+			}
+		}
+	}
+}
+
+func TestGotoUnicodeRanking(t *testing.T) {
+	a := newApp("")
+	a.proj.folders = []string{"/repo"}
+	for i := range maxShown + 1 {
+		a.proj.files = append(a.proj.files, "/repo/组件"+strconv.Itoa(i)+"/Kx.go")
+	}
+	a.proj.files = append(a.proj.files, "/repo/组件/K.go", "/repo/组件/k.go", "/repo/组件.go", "/repo/i.go", "/repo/İ.go")
+
+	var cache gotoCache
+	files := cache.list(a)
+	for _, q := range []string{"k", "K", "İ", "组件", "组 件 k", "   "} {
+		want := rankTop(files, maxShown, func(f *gotoFile) (int, bool) {
+			return scoreByName(q, f.label, f.detail)
+		})
+		got := a.gotoList(q, &symbolFile{}, &cache)
+		if len(got) != len(want) {
+			t.Fatalf("%q: got %d results, want %d", q, len(got), len(want))
+		}
+		for i, f := range want {
+			if got[i].path != f.path {
+				t.Fatalf("%q at %d: got %q, want %q", q, i, got[i].path, f.path)
+			}
+		}
 	}
 }
 

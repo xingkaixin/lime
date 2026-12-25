@@ -218,40 +218,44 @@ const (
 // them: more for runs and for the starts of words. Spaces in q match
 // anything.
 type fuzzyQuery struct {
-	raw   string
-	qb    []byte
-	mask  uint64
-	ascii bool
+	raw      string
+	qb       []byte
+	mask     uint64
+	ascii    bool
+	maxScore int
 }
 
 func prepareFuzzyQuery(q string) fuzzyQuery {
-	fq := fuzzyQuery{raw: q, ascii: true}
-	qb := make([]byte, 0, len(q))
-	var mask uint64
-	for i := 0; i < len(q); i++ {
-		c := q[i]
-		if c >= utf8.RuneSelf {
-			fq.ascii = false
-			return fq
-		}
-		if c == ' ' {
+	fq := fuzzyQuery{raw: q, ascii: true, qb: make([]byte, 0, len(q))}
+	m := 0
+	for _, r := range q {
+		if r == ' ' {
 			continue
 		}
-		lc := lower(c)
-		qb = append(qb, lc)
-		mask |= asciiHintBit(lc)
+		m++
+		// Lowercase before testing for ASCII so K can match k.
+		r = unicode.ToLower(r)
+		if r >= utf8.RuneSelf {
+			fq.ascii = false
+			continue
+		}
+		fq.qb = append(fq.qb, byte(r))
+		fq.mask |= asciiHintBit(byte(r))
 	}
-	fq.qb = qb
-	fq.mask = mask
+	if m > 0 {
+		// A word start earns four points, then each consecutive match earns five.
+		fq.maxScore = (5*m - 1) * 100
+	}
 	return fq
 }
 
-func (fq *fuzzyQuery) upperBound(n int) int {
-	m := len(fq.qb)
-	if m == 0 {
-		return -n
+func (fq *fuzzyQuery) canBeat(s string, ascii bool, bonus, minScore int) bool {
+	best := fq.maxScore + bonus
+	if ascii {
+		return fq.ascii && best-len(s) > minScore
 	}
-	return (5*m-1)*100 - n
+	// Only count runes if the length penalty could decide the cutoff.
+	return best > minScore && (best-len(s) > minScore || best-utf8.RuneCountInString(s) > minScore)
 }
 
 func (fq *fuzzyQuery) match(s string) (int, bool) {
@@ -648,6 +652,10 @@ func asciiMaskInfo(s string) (uint64, bool) {
 		}
 		m |= asciiHintBit(c)
 	}
+	if !allASCII {
+		// Only K and İ lowercase to ASCII. Allow both to avoid decoding every path.
+		m |= asciiHintBit('k') | asciiHintBit('i')
+	}
 	return m, allASCII
 }
 
@@ -756,25 +764,13 @@ func scoreGotoFile(fq *fuzzyQuery, f *gotoFile, minScore int) (int, bool) {
 	if fq.raw == "" {
 		return 0, true
 	}
-	if fq.ascii {
-		if f.labelASCII {
-			if (f.labelMask&fq.mask) == fq.mask && fq.upperBound(len(f.label))+nameMatchBonus > minScore {
-				if s, ok := fq.match(f.label); ok {
-					return s + nameMatchBonus, true
-				}
-			}
-		} else if s, ok := fq.match(f.label); ok {
+	if f.labelMask&fq.mask == fq.mask && fq.canBeat(f.label, f.labelASCII, nameMatchBonus, minScore) {
+		if s, ok := fq.match(f.label); ok {
 			return s + nameMatchBonus, true
 		}
-		if f.detailASCII {
-			if (f.detailMask&fq.mask) != fq.mask || fq.upperBound(len(f.detail)) <= minScore {
-				return 0, false
-			}
-		}
-		return fq.match(f.detail)
 	}
-	if s, ok := fq.match(f.label); ok {
-		return s + nameMatchBonus, true
+	if f.detailMask&fq.mask != fq.mask || !fq.canBeat(f.detail, f.detailASCII, 0, minScore) {
+		return 0, false
 	}
 	return fq.match(f.detail)
 }
@@ -976,7 +972,7 @@ func (a *app) symbolList(name, query string, f *symbolFile, cache *gotoCache) []
 	} else {
 		topSyms = rankTopPruned(syms, maxShown, func(s *symbol, minScore int) (int, bool) {
 			pad := max(s.level-1, 0) * 2
-			if fq.ascii && isASCII(s.name) && fq.upperBound(len(s.name)+pad) <= minScore {
+			if fq.ascii && isASCII(s.name) && fq.maxScore-len(s.name)-pad <= minScore {
 				return 0, false
 			}
 			score, ok := fq.match(s.name)

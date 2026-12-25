@@ -252,6 +252,53 @@ func BenchmarkGotoAnythingQuery(b *testing.B) {
 	}
 }
 
+func BenchmarkGotoAnythingKeystroke(b *testing.B) {
+	for _, tc := range []struct{ root, prefix, query, last string }{
+		{"client", "component", "com", "p"},
+		{"客户端", "component", "com", "p"},
+		{"client", "组件", "组", "件"},
+	} {
+		b.Run(tc.root+"/"+tc.prefix, func(b *testing.B) {
+			a := newApp("")
+			a.newFile()
+			// Opening with folders would synchronously reindex the test project.
+			a.run("show_goto")
+			root := "/workspace/" + tc.root
+			a.proj.folders = []string{root}
+			a.proj.files = make([]string, maxIndexed)
+			for i := range a.proj.files {
+				name := "handler"
+				if i%10 == 0 {
+					name = tc.prefix
+				}
+				a.proj.files[i] = fmt.Sprintf("%s/packages/pkg%03d/src/pages/vendors/ui/%s_%05d.tsx", root, i/100, name, i)
+			}
+			tt := ui.NewTester(a.view, 1200, 800)
+			tt.Frame()
+			tt.Type(tc.query)
+			full := tc.query + tc.last
+			b.ReportAllocs()
+			for i := 0; b.Loop(); i++ {
+				want := full
+				if i%2 == 0 {
+					tt.Type(tc.last)
+				} else {
+					tt.Key(0, ui.KeyBackspace)
+					want = tc.query
+				}
+				if a.panel.listed != want || len(a.panel.shown) != maxShown {
+					b.Fatalf("wrong query or results for %q", want)
+				}
+				for j, it := range a.panel.shown {
+					if it.path != a.proj.files[j*10] {
+						b.Fatalf("%q at %d: got %q, want %q", want, j, it.path, a.proj.files[j*10])
+					}
+				}
+			}
+		})
+	}
+}
+
 func BenchmarkFindInFilesCaseInsensitive(b *testing.B) {
 	text := strings.Repeat("func handleRequest(ctx Context, cfg Config) error { return processPayload(ctx, cfg) }\n", 12000) // ~1 MB
 	mS, err := newMatcher("struct", false, false, false)
