@@ -332,6 +332,22 @@ func BenchmarkFindInFilesCaseInsensitive(b *testing.B) {
 			_ = mX.find(allX, 100)
 		}
 	})
+	for _, query := range []string{"closequeueclient", `closequeueclient\(`, `close(queue)client`} {
+		b.Run("Regex/"+query, func(b *testing.B) {
+			m, err := newMatcher(query, true, false, false)
+			if err != nil {
+				b.Fatal(err)
+			}
+			input := text + "CloseQueueClient()\n"
+			b.SetBytes(int64(len(input)))
+			b.ReportAllocs()
+			for b.Loop() {
+				if found := m.find(input, maxResults); len(found) != 1 || found[0][0] != len(text) {
+					b.Fatalf("unexpected matches: %v", found)
+				}
+			}
+		})
+	}
 }
 
 func BenchmarkFindInFilesReplaceMany(b *testing.B) {
