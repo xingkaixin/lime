@@ -1333,6 +1333,35 @@ func TestCompare(t *testing.T) {
 	}
 }
 
+func TestCompareCandidates(t *testing.T) {
+	a := newApp("")
+	tab := a.add(filepath.Join("open", "file.txt"), "edited")
+	src := a.add(filepath.Join("src", "file.txt"), "source")
+	a.showCompare(src)
+	a.proj.files = []string{src.path, tab.path}
+	for i := range maxShown {
+		a.proj.files = append(a.proj.files, filepath.Join(strconv.Itoa(i), "file.txt"))
+	}
+	a.proj.files = append(a.proj.files, "file")
+
+	items := a.panel.list("")
+	if len(items) != maxShown+1 || items[0].label != locales.PanelBrowseFiles() || items[1].detail != tab.path {
+		t.Fatalf("empty query: got %d rows, want Browse and %d files starting with the open tab", len(items), maxShown)
+	}
+	items = a.panel.list("file")
+	if len(items) != maxShown+1 || items[maxShown].label != locales.PanelBrowseFiles() {
+		t.Fatalf("got %d rows, want %d files followed by Browse", len(items), maxShown)
+	}
+	if items[0].label != "file" || items[1].hint != locales.PanelOpenTab() {
+		t.Fatalf("first two matches: %q, %q, want the late exact match then the open tab", items[0].detail, items[1].detail)
+	}
+	for i := 2; i < maxShown; i++ {
+		if got, want := items[i].detail, a.proj.files[i]; got != want {
+			t.Fatalf("row %d: got %q, want %q", i, got, want)
+		}
+	}
+}
+
 func TestGotoDefinition(t *testing.T) {
 	a := newApp("")
 	other := a.add("/p/b.go", "package p\n\nfunc helper() {}\n")
