@@ -22,14 +22,26 @@ func avatarURL(email string) string {
 	return "https://avatars.githubusercontent.com/u/e?email=" + url.QueryEscape(email) + "&s=128"
 }
 
+// Slow downloads must not hold up cached pictures as the history scrolls.
+var (
+	avatarCacheSlots = make(chan struct{}, 4)
+	avatarFetchSlots = make(chan struct{}, 4)
+)
+
 // loadAvatar reads the picture of email from the cache in dir, else
 // fetches it there. An empty file marks an email with none. It blocks,
 // so call it off the main thread.
 func loadAvatar(dir, email string) *ui.Bitmap {
 	sum := sha256.Sum256([]byte(strings.ToLower(email)))
 	path := filepath.Join(dir, "avatars", hex.EncodeToString(sum[:]))
+	avatarCacheSlots <- struct{}{}
 	b, err := os.ReadFile(path)
-	if err != nil {
+	if err == nil {
+		defer func() { <-avatarCacheSlots }()
+	} else {
+		<-avatarCacheSlots
+		avatarFetchSlots <- struct{}{}
+		defer func() { <-avatarFetchSlots }()
 		if b, err = fetchAvatar(email); err != nil {
 			return nil
 		}
@@ -90,8 +102,6 @@ func (a *app) avatar(email string, size float32) {
 	})
 }
 
-var avatarSlots = make(chan struct{}, 4)
-
 // avatar shares a signal across all windows showing the same author.
 // Its value stays nil until the picture loads or if there is none.
 func (l *lime) avatar(a *app, email string) *ui.Signal[*ui.Bitmap] {
@@ -109,8 +119,6 @@ func (l *lime) avatar(a *app, email string) *ui.Signal[*ui.Bitmap] {
 	}
 	dir := l.dir
 	go func() {
-		avatarSlots <- struct{}{}
-		defer func() { <-avatarSlots }()
 		bm := loadAvatar(dir, email)
 		if bm == nil {
 			return
