@@ -22,14 +22,26 @@ func avatarURL(email string) string {
 	return "https://avatars.githubusercontent.com/u/e?email=" + url.QueryEscape(email) + "&s=128"
 }
 
+// Slow downloads must not hold up cached pictures as the history scrolls.
+var (
+	avatarCacheSlots = make(chan struct{}, 4)
+	avatarFetchSlots = make(chan struct{}, 4)
+)
+
 // loadAvatar reads the picture of email from the cache in dir, else
 // fetches it there. An empty file marks an email with none. It blocks,
 // so call it off the main thread.
 func loadAvatar(dir, email string) *ui.Bitmap {
 	sum := sha256.Sum256([]byte(strings.ToLower(email)))
 	path := filepath.Join(dir, "avatars", hex.EncodeToString(sum[:]))
+	avatarCacheSlots <- struct{}{}
 	b, err := os.ReadFile(path)
-	if err != nil {
+	if err == nil {
+		defer func() { <-avatarCacheSlots }()
+	} else {
+		<-avatarCacheSlots
+		avatarFetchSlots <- struct{}{}
+		defer func() { <-avatarFetchSlots }()
 		if b, err = fetchAvatar(email); err != nil {
 			return nil
 		}
@@ -63,7 +75,7 @@ func (a *app) avatar(email string, size float32) {
 		s.Background(func() s.Color {
 			a.l.rev.Get()
 			c.Theme()
-			if a.hist.github && a.l.avatar(a, email) != nil {
+			if a.hist.github && a.l.avatar(a, email).Get() != nil {
 				return s.Transparent
 			}
 			return a.shell().hover
@@ -73,7 +85,7 @@ func (a *app) avatar(email string, size float32) {
 		ui.DynamicOn(func() *ui.Bitmap {
 			a.l.rev.Get()
 			if a.hist.github {
-				return a.l.avatar(a, email)
+				return a.l.avatar(a, email).Get()
 			}
 			return nil
 		}, func(bm *ui.Bitmap) {
@@ -90,35 +102,28 @@ func (a *app) avatar(email string, size float32) {
 	})
 }
 
-var avatarSlots = make(chan struct{}, 4)
-
-// avatar returns the picture of email once loaded, nil until then or
-// where there is none, loading it for the window a. On the main thread,
-// which alone touches the map.
-func (l *lime) avatar(a *app, email string) *ui.Bitmap {
-	if bm, ok := l.avatars[email]; ok {
-		return bm
+// avatar shares a signal across all windows showing the same author.
+// Its value stays nil until the picture loads or if there is none.
+func (l *lime) avatar(a *app, email string) *ui.Signal[*ui.Bitmap] {
+	if picture := l.avatars[email]; picture != nil {
+		return picture
 	}
 	if l.avatars == nil {
-		l.avatars = map[string]*ui.Bitmap{}
+		l.avatars = map[string]*ui.Signal[*ui.Bitmap]{}
 	}
-	l.avatars[email] = nil
+	picture := ui.NewSignal[*ui.Bitmap](nil)
+	l.avatars[email] = picture
 	// Tests open no window, and fetch nothing.
 	if a.win == nil || l.dir == "" {
-		return nil
+		return picture
 	}
 	dir := l.dir
 	go func() {
-		avatarSlots <- struct{}{}
-		defer func() { <-avatarSlots }()
 		bm := loadAvatar(dir, email)
 		if bm == nil {
 			return
 		}
-		a.win.Update(func() {
-			l.avatars[email] = bm
-			l.redraw()
-		})
+		a.win.Update(func() { picture.Set(bm) })
 	}()
-	return nil
+	return picture
 }
