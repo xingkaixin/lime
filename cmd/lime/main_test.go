@@ -539,6 +539,35 @@ func TestTabDirs(t *testing.T) {
 	}
 }
 
+func TestTabDirsRenameAndClose(t *testing.T) {
+	a := newApp("")
+	a.add(filepath.Join("one", "main.go"), "")
+	d := a.add(filepath.Join("two", "main.go"), "")
+	var c *ui.Context
+	tt := ui.NewTester(func() {
+		c = ui.Current()
+		a.view()
+	}, 900, 600)
+	defer tt.Close()
+	if !tt.HasExactText("one") || !tt.HasExactText("two") {
+		t.Fatal("missing directories for tabs with the same name")
+	}
+	a.renamed(d.path, filepath.Join("three", "main.go"))
+	tt.Frame()
+	if !tt.HasExactText("three") || tt.HasExactText("two") {
+		t.Fatal("stale directory after rename")
+	}
+	c.Post(func() {
+		a.closeCurrent()
+		a.closeCurrent()
+	})
+	tt.Frame()
+	g := a.group()
+	if len(g.docs) != 0 || g.dirsCache != nil || len(g.dirsDocs) != 0 || len(g.dirsPaths) != 0 {
+		t.Fatal("closing both tabs in one frame retained their directories")
+	}
+}
+
 func TestGroups(t *testing.T) {
 	if !mac {
 		t.Skip("the test presses macOS keys")
