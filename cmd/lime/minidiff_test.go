@@ -1,9 +1,12 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"testing"
 )
 
@@ -58,5 +61,79 @@ func TestMiniDiff(t *testing.T) {
 	a.reloadChanged()
 	if base(file) != "one\n" {
 		t.Fatalf("head: %q", base(file))
+	}
+}
+
+func TestGitTextsWorktrees(t *testing.T) {
+	root, git := newRepo(t)
+	write := func(dir, name, text string) string {
+		t.Helper()
+		p := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	first := write(root, "src/a.txt", "first")
+	second := write(root, "docs/sub dir/a.txt", "second")
+	specialName := "cafe\u0301/b.txt"
+	if runtime.GOOS != "windows" {
+		specialName = "cafe\u0301/b\nc.txt"
+	}
+	special := write(root, specialName, "special")
+	git("add", ".")
+	git("commit", "-qm", "base")
+	wt := filepath.Join(root, "linked")
+	git("worktree", "add", "-q", "--detach", wt)
+	linked := write(wt, "src/a.txt", "linked")
+	git("-C", wt, "add", "src/a.txt")
+	nested := filepath.Join(root, "inner")
+	inner := write(nested, "src/a.txt", "inner")
+	git("-C", nested, "init", "-q")
+	git("-C", nested, "add", ".")
+	missing := write(root, "docs/not tracked.txt", "disk")
+	if caseInsensitiveDir(root) {
+		second = filepath.Join(root, "DOCS/sub dir/a.txt")
+	}
+
+	paths := []string{first, missing, linked, inner, special, second}
+	want := []string{"first", "", "linked", "inner", "special", "second"}
+	got, same := gitTexts(paths, "", nil)
+	known := make([]string, len(paths))
+	for i, o := range got {
+		if o.text != want[i] || (o.id == "") != (want[i] == "") || same[i] {
+			t.Fatalf("index %q: %+v, unchanged %t", paths[i], o, same[i])
+		}
+		known[i] = o.id
+	}
+	head := []object{{id: known[0]}, {}, got[0], {}, {id: known[4]}, {id: known[5]}}
+	got, same = gitTexts(paths, "HEAD", known)
+	if !slices.Equal(got, head) || !slices.Equal(same, []bool{true, false, false, false, true, true}) {
+		t.Fatalf("HEAD: %+v, unchanged %v", got, same)
+	}
+}
+
+func BenchmarkReloadGitBases(b *testing.B) {
+	root := makeBenchGitRepo(b, 25_088)
+	paths := make([]string, 128)
+	for i := range paths {
+		paths[i] = filepath.Join(root, fmt.Sprintf("pkg%03d/file000.go", i))
+	}
+	a := newApp("")
+	a.open(paths)
+	a.reloadChanged()
+	for b.Loop() {
+		a.reloadChanged()
+	}
+	if a.docCount() != len(paths) {
+		b.Fatalf("opened %d tabs, want %d", a.docCount(), len(paths))
+	}
+	for _, d := range a.allDocs() {
+		if d.baseGen != b.N+1 || d.base == "" || d.st.DiffBase == nil || d.st.DiffBase.String() != "package p\n" {
+			b.Fatalf("wrong base for %s after %d refreshes", d.path, b.N)
+		}
 	}
 }
