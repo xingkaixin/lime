@@ -170,6 +170,17 @@ func TestSelectionStatusUpdatesOnLocaleChange(t *testing.T) {
 	}
 }
 
+func BenchmarkTabDirsSameName(b *testing.B) {
+	docs := make([]*doc, 512)
+	for i := range docs {
+		docs[i] = &doc{path: filepath.FromSlash(fmt.Sprintf("/repo/packages/module%04d/src/index.ts", i))}
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		_ = tabDirs(docs)
+	}
+}
+
 func BenchmarkFileIconFirstInit(b *testing.B) {
 	b.ReportAllocs()
 	for b.Loop() {
