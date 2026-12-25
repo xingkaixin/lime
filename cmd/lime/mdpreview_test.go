@@ -19,9 +19,10 @@ func TestMarkdownPreview(t *testing.T) {
 	readme, guide := filepath.Join(dir, "README.md"), filepath.Join(dir, "docs", "my guide.md")
 	os.MkdirAll(filepath.Dir(guide), 0o755)
 	os.WriteFile(guide, []byte("# Guide\n"), 0o644)
-	text := "# Title\n\nSee [the guide](docs/my%20guide.md), [the site][site] and [the end][end].\n\n" +
+	text := "# Title\n\nSee [the guide](docs/my%20guide.md), [the site][SITE] and [the end][end].\n\n## Body\n\n" +
 		strings.Repeat("Text.\n\n", 3000) + "## The End\n\n[Visit again][site].\n\n" + strings.Repeat("Text.\n\n", 50) +
-		"## References\n\n[site]: https://example.com\n[end]: #the-end\n"
+		"## References\n\n[site]: https://example.com\n[end]: #the-end\n" +
+		strings.Repeat("[unused]: https://example.com/unused\n", 128)
 	os.WriteFile(readme, []byte(text), 0o644)
 	a := newApp("")
 	a.open([]string{readme})
@@ -111,6 +112,7 @@ func TestPreviewParts(t *testing.T) {
 		fmt.Fprintf(&b, "Setext %d\n========\n\n## Closed %d ##\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n- one\n- two\n\n```go\ncode()\n```\n\n> A quote.\n\n", i, i)
 	}
 	b.WriteString(strings.Repeat("A paragraph, long enough to fill a part without a heading.\n\n", 200))
+	b.WriteString(strings.Repeat("[unused]: https://example.com/unused\n", 128))
 	b.WriteString("[end]: https://example.com/end \"The end\"\n")
 	text := b.String()
 	p := &mdPreview{}

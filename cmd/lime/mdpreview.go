@@ -44,7 +44,38 @@ type mdPart struct {
 
 // Keep definitions in the list item, outside its key, so a changed link
 // rebuilds the row. Only mounted rows need a copy of the combined text.
-func (pt mdPart) source() string { return pt.defs + pt.text }
+func (pt mdPart) source() string {
+	defs := pt.defs
+	if len(defs) > previewPart && len(pt.text) <= previewPart && !strings.Contains(pt.text, "\\") {
+		defs = pt.matchingDefs()
+	}
+	if defs == "" {
+		return pt.text
+	}
+	return defs + "\n" + pt.text
+}
+
+// Parsing a long list of definitions for each short row slows scrolling.
+// For plain [label]: URL lines a matching label must occur in the text.
+// Keep possible matches in order and leave other forms to the parser.
+func (pt mdPart) matchingDefs() string {
+	if !strings.Contains(pt.text, "[") {
+		return ""
+	}
+	text := parser.NormalizeLabel(pt.text)
+	var used strings.Builder
+	for line := range strings.Lines(pt.defs) {
+		label, dest, ok := strings.Cut(strings.TrimSuffix(line, "\n"), "]: ")
+		if !ok || !strings.HasPrefix(label, "[") || strings.ContainsAny(label[1:], "[]\\ \t\r") ||
+			dest == "" || strings.ContainsAny(dest, " \t\r") {
+			return pt.defs
+		}
+		if strings.Contains(text, parser.NormalizeLabel(label[1:])) {
+			used.WriteString(line)
+		}
+	}
+	return used.String()
+}
 
 // partKey is how the list knows a part as the text changes: by its text,
 // and which of the parts of that text it is.
@@ -180,9 +211,6 @@ func (p *mdPreview) show(text string, ver uint64) {
 	}
 	addDefs(text[end:])
 	p.parts = append(p.parts, mdPart{text: text[start:], headLevel: headLevel, headSlug: headSlug})
-	if defs.Len() > 0 {
-		defs.WriteString("\n")
-	}
 	seen := map[string]int{}
 	for k := range p.parts {
 		pt := &p.parts[k]
