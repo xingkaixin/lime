@@ -53,10 +53,39 @@ func edit(id string, caption func(locales.Messages) string, cmd editor.Command) 
 		case d == nil:
 		case d.cmp != nil:
 			d.cmp.diff.Run(cmd)
+		case d.kind == textDoc && cmd == editor.TrimTrailingWhitespace:
+			trimTrailingWhitespace(d.st)
 		case d.kind == textDoc:
 			d.st.Run(cmd)
 		}
 	}, ed: cmd}
+}
+
+// MyGo fetches every line even when there's nothing to trim. Carry a
+// final space or tab across chunks in case the next one starts with LF.
+func trimTrailingWhitespace(st *editor.State) {
+	t := st.Buffer.Snapshot()
+	var space bool
+	t.Chunks(0, t.Len(), func(s string) bool {
+		if !space && strings.IndexByte(s, ' ') < 0 && strings.IndexByte(s, '\t') < 0 {
+			return true
+		}
+		for s != "" {
+			line, rest, newline := strings.Cut(s, "\n")
+			if line != "" {
+				last := line[len(line)-1]
+				space = last == ' ' || last == '\t'
+			}
+			if newline && space {
+				return false
+			}
+			s = rest
+		}
+		return true
+	})
+	if space {
+		st.Run(editor.TrimTrailingWhitespace)
+	}
 }
 
 func currentTracked(a *app) bool {

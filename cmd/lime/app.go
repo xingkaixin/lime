@@ -1495,7 +1495,7 @@ func (a *app) tidy(d *doc) {
 	b := d.st.Buffer
 	b.Transact(func() {
 		if trim {
-			d.st.Run(editor.TrimTrailingWhitespace)
+			trimTrailingWhitespace(d.st)
 		}
 		if n := b.Len(); eol && n > 0 && b.Slice(n-1, n) != "\n" {
 			b.Edit(editor.Edit{Start: n, End: n, Text: "\n"})
