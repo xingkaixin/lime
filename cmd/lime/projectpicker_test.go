@@ -136,12 +136,12 @@ func TestOpenProjectInNewWindowAndDedup(t *testing.T) {
 	if a.projectKey() != dirA || a.l.wins[1].docAt(fileB) == nil {
 		t.Fatalf("open(dirB, fileB) did not route to existing window: w0=%q w1doc=%v", a.projectKey(), a.l.wins[1].docAt(fileB))
 	}
-	// CLI arg-by-arg open also routes subsequent files to the existing project window (S12).
+	// Unlike a drop, CLI arguments can switch windows partway through.
 	fileB2 := filepath.Join(dirB, "b2.txt")
 	os.WriteFile(fileB2, []byte("b2\n"), 0o644)
-	a.openCLI([]string{dirB, fileB2})
-	if a.docAt(fileB2) != nil || a.l.wins[1].docAt(fileB2) == nil {
-		t.Fatalf("openCLI(dirB, fileB2) did not route fileB2 to existing window")
+	a.openCLI([]string{fileB, dirB, fileB2})
+	if a.docAt(fileB) == nil || a.docAt(fileB2) != nil || a.l.wins[1].docAt(fileB2) == nil {
+		t.Fatal("CLI opened a file in the wrong project window")
 	}
 	// Save Project As refuses to overwrite another open window's project key (S19).
 	projB := filepath.Join(dirB, "beta.sublime-project")
