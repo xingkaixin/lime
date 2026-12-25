@@ -36,11 +36,15 @@ type mdPreview struct {
 }
 
 type mdPart struct {
-	text      string
-	headLevel int
-	headSlug  string
-	key       partKey
+	text, defs string
+	headLevel  int
+	headSlug   string
+	n          int
 }
+
+// Keep definitions in the list item, outside its key, so a changed link
+// rebuilds the row. Only mounted rows need a copy of the combined text.
+func (pt mdPart) source() string { return pt.defs + pt.text }
 
 // partKey is how the list knows a part as the text changes: by its text,
 // and which of the parts of that text it is.
@@ -176,17 +180,15 @@ func (p *mdPreview) show(text string, ver uint64) {
 	}
 	addDefs(text[end:])
 	p.parts = append(p.parts, mdPart{text: text[start:], headLevel: headLevel, headSlug: headSlug})
-	seen := map[string]int{}
-	for k := range p.parts {
-		t := p.parts[k].text
-		p.parts[k].key = partKey{t, seen[t]}
-		seen[t]++
-	}
 	if defs.Len() > 0 {
 		defs.WriteString("\n")
-		for k := range p.parts {
-			p.parts[k].text = defs.String() + p.parts[k].text
-		}
+	}
+	seen := map[string]int{}
+	for k := range p.parts {
+		pt := &p.parts[k]
+		pt.defs = defs.String()
+		pt.n = seen[pt.text]
+		seen[pt.text]++
 	}
 }
 
@@ -373,7 +375,7 @@ func (a *app) previewTab(d *doc) {
 							if len(p.parts) == 0 {
 								return ""
 							}
-							return p.parts[0].text
+							return p.parts[0].source()
 						}, opts)
 					})
 				})
@@ -382,7 +384,7 @@ func (a *app) previewTab(d *doc) {
 					d.rev.Get()
 					return slices.Clone(p.parts)
 				}, func(pt mdPart) partKey {
-					return pt.key
+					return partKey{pt.text, pt.n}
 				}, func(pt mdPart, r ui.ListRow) {
 					ui.Column().Style(style.Dynamic(func() style.Attr {
 						k := r.Index()
@@ -399,7 +401,7 @@ func (a *app) previewTab(d *doc) {
 						}
 						return style.Padding(top, 32, bottom, 32)
 					})).Children(func() {
-						markdown.View(pt.text, opts)
+						markdown.View(pt.source(), opts)
 					})
 				})
 				p.listEl = list

@@ -19,8 +19,9 @@ func TestMarkdownPreview(t *testing.T) {
 	readme, guide := filepath.Join(dir, "README.md"), filepath.Join(dir, "docs", "my guide.md")
 	os.MkdirAll(filepath.Dir(guide), 0o755)
 	os.WriteFile(guide, []byte("# Guide\n"), 0o644)
-	text := "# Title\n\nSee [the guide](docs/my%20guide.md), [the site](https://example.com) and [the end](#the-end).\n\n" +
-		strings.Repeat("Text.\n\n", 3000) + "## The End\n\n" + strings.Repeat("Text.\n\n", 50)
+	text := "# Title\n\nSee [the guide](docs/my%20guide.md), [the site][site] and [the end][end].\n\n" +
+		strings.Repeat("Text.\n\n", 3000) + "## The End\n\n[Visit again][site].\n\n" + strings.Repeat("Text.\n\n", 50) +
+		"## References\n\n[site]: https://example.com\n[end]: #the-end\n"
 	os.WriteFile(readme, []byte(text), 0o644)
 	a := newApp("")
 	a.open([]string{readme})
@@ -71,9 +72,21 @@ func TestMarkdownPreview(t *testing.T) {
 	if got := tt.OpenedURLs(); !slices.Equal(got, []string{"https://example.com"}) {
 		t.Fatalf("opened %q", got)
 	}
+	if tt.HasText("Visit again.") {
+		t.Fatal("the end is already mounted")
+	}
+	n = strings.Index(src.st.Buffer.String(), "example.com")
+	src.st.Buffer.Edit(editor.Edit{Start: n, End: n + len("example.com"), Text: "example.org"})
+	tt.Frame()
+	tt.Advance(previewPause)
+	clickLink(linksPara, "See the guide, the s")
 	clickLink(linksPara, "See the guide, the site and the e")
 	if r, ok := tt.Find("The End"); !ok || r.Y < 0 || r.Y > 100 {
 		t.Fatalf("the end's link left its heading at %v, shown %v", r.Y, ok)
+	}
+	clickLink("Visit again.", "Vis")
+	if got := tt.OpenedURLs(); !slices.Equal(got, []string{"https://example.com", "https://example.org", "https://example.org"}) {
+		t.Fatalf("opened %q after editing the reference", got)
 	}
 	p.md.listEl.ScrollTo(0, s.Start)
 	tt.Frame()
@@ -107,7 +120,7 @@ func TestPreviewParts(t *testing.T) {
 	}
 	var got strings.Builder
 	for _, pt := range p.parts {
-		got.WriteString(parser.Parse(pt.text).HTML())
+		got.WriteString(parser.Parse(pt.source()).HTML())
 	}
 	if want := parser.Parse(text).HTML(); got.String() != want {
 		t.Fatalf("the parts read\n%s\nthe text\n%s", got.String(), want)
@@ -137,5 +150,36 @@ func TestPreviewAnchorScroll(t *testing.T) {
 	tt.ClickAt(ui.Point{X: r.X + w, Y: r.Y + r.H/2})
 	if r, ok := tt.Find("The End"); !ok || r.H <= 0 || r.Y < 0 || r.Y > 100 {
 		t.Fatalf("the end's link left its heading at %v, shown %v", r, ok)
+	}
+}
+
+func BenchmarkMarkdownPreviewEditReferences(b *testing.B) {
+	var text, defs strings.Builder
+	for i := range 1200 {
+		fmt.Fprintf(&text, "## Section %04d\n\nLearn [more][p%04d] about %04d.\n\n", i, i, i)
+		text.WriteString("Read the **installation** guide before continuing.\n\n")
+		fmt.Fprintf(&defs, "[p%04d]: https://example.com/page/%04d\n", i, i)
+	}
+	a := newApp("")
+	src := a.add("preview.md", text.String()+defs.String())
+	tt := ui.NewTester(a.view, 1180, 720)
+	defer tt.Close()
+	a.openPreview(src, true)
+	tt.Frame()
+	p := a.groups[1].current().md
+	const at = len("## Section ")
+	var first string
+	b.ReportAllocs()
+	for i := 0; b.Loop(); i++ {
+		first = []string{"B", "0"}[i%2]
+		src.st.Buffer.Edit(editor.Edit{Start: at, End: at + 1, Text: first})
+		tt.Frame()
+		tt.Advance(previewPause)
+		if p.ver != src.st.Buffer.Version() {
+			b.Fatal("stale preview")
+		}
+	}
+	if !tt.HasText("Section " + first + "000") {
+		b.Fatal("edited heading not displayed")
 	}
 }
