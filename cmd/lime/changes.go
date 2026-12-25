@@ -28,7 +28,8 @@ const (
 type changes struct {
 	root       string
 	files      [3][]change
-	gen        int // counts the readings, for the last to win
+	treeOrder  [3][]int // indices into files, valid until the next status read
+	gen        int      // counts the readings, for the last to win
 	sel        *ui.Set[changeKey]
 	cur        int
 	rows       []changeRow
@@ -157,6 +158,7 @@ func (a *app) readChanges() {
 		return func() {
 			if w.gen == gen {
 				w.files = files
+				w.treeOrder = [3][]int{}
 				w.dataGen++
 			}
 		}
@@ -195,11 +197,15 @@ func (w *changes) layRows(tree bool) {
 			}
 			continue
 		}
-		order := make([]int, len(files))
-		for i := range order {
-			order[i] = i
+		order := w.treeOrder[sec]
+		if len(order) != len(files) {
+			order = make([]int, len(files))
+			for i := range order {
+				order[i] = i
+			}
+			slices.SortFunc(order, func(i, j int) int { return treeCompare(files[i].path, files[j].path) })
+			w.treeOrder[sec] = order
 		}
-		slices.SortFunc(order, func(i, j int) int { return treeCompare(files[i].path, files[j].path) })
 		lastDir := ""
 		closedPrefix := ""
 		for _, i := range order {
