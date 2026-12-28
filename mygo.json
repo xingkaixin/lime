@@ -1,7 +1,7 @@
 {
   "name": "Lime",
   "identifier": "me.xingkaixin.lime",
-  "version": "0.4.2",
+  "version": "0.4.3",
   "main": "./cmd/lime",
   "out": "build",
   "resources": ["cmd/lime/fileicons/LICENSE-pierre-icons.md"],
