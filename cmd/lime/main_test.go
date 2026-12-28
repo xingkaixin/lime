@@ -235,9 +235,24 @@ func TestTypeWithoutTabs(t *testing.T) {
 	a := newApp("")
 	a.newFile()
 	tt := ui.NewTester(a.view, 800, 500)
+	defer tt.Close()
 	if err := tt.Click("Close untitled"); err != nil {
 		t.Fatal(err)
 	}
+	if _, ok := tt.Find(locales.TabBar()); ok {
+		t.Fatal("tab bar shown with no tabs")
+	}
+	if _, ok := tt.Find(locales.MenuNewFile()); ok {
+		t.Fatal("new tab button shown with no tabs")
+	}
+	emptyEditor := a.groups[0].placeholder().editorEl.LayoutBounds()
+	if emptyEditor.Y != a.titleBarHeight() {
+		t.Fatalf("empty editor top = %v, want %v", emptyEditor.Y, a.titleBarHeight())
+	}
+	if gi, i, ok := a.barAt(emptyEditor.X+10, emptyEditor.Y+10); !ok || gi != 0 || i != 0 {
+		t.Fatalf("barAt on empty group = (%d, %d, %v), want (0, 0, true)", gi, i, ok)
+	}
+
 	tt.Type("hi")
 	tt.Type("!")
 	if n := a.docCount(); n != 1 || a.current().st.Buffer.String() != "hi!" {
@@ -245,6 +260,58 @@ func TestTypeWithoutTabs(t *testing.T) {
 	}
 	if !a.current().dirty() || len(a.mru) != 1 {
 		t.Fatalf("the tab typing opened: dirty %v, %d in the tab order", a.current().dirty(), len(a.mru))
+	}
+	barRect, ok := tt.Find(locales.TabBar())
+	if !ok {
+		t.Fatal("tab bar missing after typing adopted a tab")
+	}
+	activeEditor := a.current().editorEl.LayoutBounds()
+	if barRect.Y >= activeEditor.Y || activeEditor.Y <= emptyEditor.Y {
+		t.Fatalf("tab bar (%v) not above editor (%v, was %v)", barRect.Y, activeEditor.Y, emptyEditor.Y)
+	}
+	if se := tt.StaticEffects(); len(se) > 0 {
+		t.Fatalf("static effects: %v", se)
+	}
+}
+
+func TestSplitEmptyPaneKeepsTabBar(t *testing.T) {
+	a := newApp("")
+	a.add("/tmp/a.go", "package a\n")
+	a.setLayout(layouts[1])
+	tt := ui.NewTester(a.view, 900, 500)
+	defer tt.Close()
+	tt.Frame()
+
+	g0, g1 := a.groups[0], a.groups[1]
+	if g0.bar.H <= 0 || g1.bar.H <= 0 {
+		t.Fatalf("split tab bars: g0=%v, g1=%v", g0.bar, g1.bar)
+	}
+	e0 := g0.current().editorEl.LayoutBounds()
+	e1 := g1.placeholder().editorEl.LayoutBounds()
+	if e0.Y != e1.Y {
+		t.Fatalf("split editors misaligned: g0.Y=%v, g1.Y=%v", e0.Y, e1.Y)
+	}
+
+	a.remove(g0.current())
+	tt.Frame()
+	if _, ok := tt.Find(locales.TabBar()); ok {
+		t.Fatal("tab bar shown when all split panes are empty")
+	}
+	if g0.bar.H != 0 || g1.bar.H != 0 {
+		t.Fatalf("stale tab bar bounds after hiding: g0=%v, g1=%v", g0.bar, g1.bar)
+	}
+	b0, b1 := g0.el.LayoutBounds(), g1.el.LayoutBounds()
+	if gi, i, ok := a.barAt(b0.X+10, b0.Y+10); !ok || gi != 0 || i != 0 {
+		t.Fatalf("barAt empty left pane = (%d, %d, %v), want (0, 0, true)", gi, i, ok)
+	}
+	if gi, i, ok := a.barAt(b1.X+10, b1.Y+10); !ok || gi != 1 || i != 0 {
+		t.Fatalf("barAt empty right pane = (%d, %d, %v), want (1, 0, true)", gi, i, ok)
+	}
+
+	tt.ClickAt(ui.Point{X: b1.X + 20, Y: b1.Y + 20})
+	tt.Type("x")
+	if a.docCount() != 1 || g0.bar.H <= 0 || g1.bar.H <= 0 {
+		t.Fatalf("typing in empty split pane: docs=%d, g0=%v, g1=%v", a.docCount(), g0.bar, g1.bar)
 	}
 }
 

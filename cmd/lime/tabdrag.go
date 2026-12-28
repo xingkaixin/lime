@@ -320,6 +320,17 @@ func (a *app) dropTab(t *tabDrag) {
 }
 
 func (a *app) barAt(x, y float32) (gi, i int, ok bool) {
+	if a.docCount() == 0 {
+		for gi, g := range a.groups {
+			if !g.el.Valid() {
+				continue
+			}
+			if b := g.el.LayoutBounds(); x >= b.X && x < b.X+b.W && y >= b.Y && y < b.Y+b.H {
+				return gi, 0, true
+			}
+		}
+		return 0, 0, false
+	}
 	for gi, g := range a.groups {
 		if b := g.bar; x >= b.X && x < b.X+b.W && y >= b.Y && y < b.Y+b.H {
 			pos := x - b.X + g.scroll

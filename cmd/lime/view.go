@@ -460,14 +460,20 @@ func splits(p []*ui.Signal[float32], vertical, comfortable bool, pane func(i int
 func (a *app) groupView(gi int) {
 	c := ui.Current()
 	g := a.groups[gi]
-	col := ui.Column().Key(key(g)).Style(
+	col := ui.Column().Key(key(g)).Ref(&g.el).Style(
 		style.Width(style.Fill), style.Height(style.Fill), style.MinWidth(0), style.MinHeight(0),
 	).OnFileDrop(func(files []string) {
 		a.focusGroup(gi)
 		a.open(files)
 	})
 	col.Children(func() {
-		a.tabBar(g, gi)
+		ui.Show(func() bool {
+			a.tabsRev.Get()
+			a.layoutRev.Get()
+			return a.docCount() > 0
+		}, func() {
+			a.tabBar(g, gi)
+		})
 		cardAttrs := []style.Attr{
 			style.Grow(1), style.Width(style.Fill), style.MinHeight(0), style.Overflow(style.Clip),
 			style.Dynamic(func() style.Attr {
@@ -661,6 +667,11 @@ func tabSpace(width float32, count int) (avail, room, over float32, overflow boo
 
 func (a *app) tabBar(g *group, gi int) {
 	c := ui.Current()
+	ui.OnCleanup(func() {
+		a.stopDragScroll(g)
+		g.bar = ui.Rect{}
+		g.shown = nil
+	})
 	row := ui.Row().Style(
 		style.Width(style.Fill), style.NoShrink(true), style.Align(style.Stretch),
 		style.Dynamic(func() style.Attr {

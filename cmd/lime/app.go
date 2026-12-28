@@ -224,6 +224,7 @@ type group struct {
 	keyAny any
 	docs   []*doc
 	active int
+	el             ui.Element
 	bar            ui.Rect
 	barEl          ui.Element
 	scroll         float32
@@ -659,7 +660,13 @@ func (l *lime) owner(d *doc) *app {
 
 func (a *app) group() *group { return a.groups[a.focus] }
 func (a *app) current() *doc { return a.group().current() }
-func (a *app) docCount() int { return len(a.allDocs()) }
+func (a *app) docCount() int {
+	n := 0
+	for _, g := range a.groups {
+		n += len(g.docs)
+	}
+	return n
+}
 func (a *app) allDocs() []*doc {
 	var docs []*doc
 	for _, g := range a.groups {
