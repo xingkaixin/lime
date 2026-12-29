@@ -496,6 +496,7 @@ func (a *app) configureEditor(d *doc, g *group) {
 	d.st.Font, d.st.LineHeight = a.set.font(), a.set.lineHeight()
 	d.st.RenderFindBar = func(bar ui.Element, f *editor.FindBar) { a.findBar(bar, f, d) }
 	if d.kind == textDoc && d.cmp == nil && d.commit == nil && d.results == nil && d.md == nil {
+		d.st.Theme = s.plainEditorTheme()
 		a.set.display(d.st)
 		if d == g.blank {
 			d.st.LineNumbers = editor.LineNumbersOff
@@ -623,6 +624,36 @@ func (a *app) groupContent(g *group, gi int) {
 			a.syncBlame(d)
 		})
 		a.syncBlame(d)
+		type occKey struct {
+			sel         editor.Selection
+			nsel        int
+			ver         uint64
+			first, last int
+			color       style.Color
+		}
+		readOcc := func() occKey {
+			a.l.rev.Get()
+			c.Theme()
+			sels := d.st.Selections()
+			var sel editor.Selection
+			if len(sels) > 0 {
+				sel = sels[0]
+			}
+			first, last := d.st.VisibleLines()
+			return occKey{
+				sel:   sel,
+				nsel:  len(sels),
+				ver:   d.st.Version(),
+				first: first,
+				last:  last,
+				color: a.scheme.occurrenceColor(),
+			}
+		}
+		ui.Watch(readOcc, func(occ, _ occKey) {
+			a.syncSelectionHighlights(d, occ.sel, occ.nsel, occ.first, occ.last, occ.color)
+		})
+		occ := ui.Untrack(readOcc)
+		a.syncSelectionHighlights(d, occ.sel, occ.nsel, occ.first, occ.last, occ.color)
 	})
 }
 

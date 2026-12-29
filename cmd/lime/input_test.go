@@ -4,7 +4,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/editor"
 )
 
 func TestZedDoubleClickWordSelection(t *testing.T) {
@@ -133,6 +135,135 @@ func TestZedDoubleClickWordSelection(t *testing.T) {
 	tt.ReleaseButton(cp, 0)
 	if got := cssDoc.st.SelectedText(); got != "background-color" {
 		t.Fatalf("CSS double-click: got %q, want %q", got, "background-color")
+	}
+
+	for _, loc := range tt.Untracked() {
+		if strings.Contains(loc, "input.go") {
+			t.Fatalf("untracked signal read in input.go: %s", loc)
+		}
+	}
+	if s := tt.StaticEffects(); len(s) > 0 {
+		t.Fatalf("static effects: %v", s)
+	}
+}
+
+func TestSelectionOccurrenceHighlight(t *testing.T) {
+	const line = `uv run firmlens compare "上海最闻" "上海最闻科技有限公司"`
+	a := newApp("")
+	a.set.WordWrap = false
+	a.add("", line+"\nCOMPARE aaaaa\n")
+	tt := ui.NewTester(a.view, 900, 400)
+	d := a.current()
+	st := d.st
+
+	if st.Theme.Occurrence != style.Transparent {
+		t.Fatalf("plain editor Theme.Occurrence = %v, want Transparent", st.Theme.Occurrence)
+	}
+	if a.scheme.editorTheme().Occurrence.A == 0 {
+		t.Fatal("default editorTheme().Occurrence should remain visible for non-plain views")
+	}
+
+	highlights := func() []string {
+		var out []string
+		for _, bg := range st.TextBackgrounds {
+			out = append(out, st.Buffer.Slice(bg.Start, bg.End))
+		}
+		return out
+	}
+
+	// Manual substring selection of "最闻" highlights "最闻" inside "上海最闻科技有限公司",
+	// excluding the active selection itself.
+	firstZW := strings.Index(line, "最闻")
+	secondZW := strings.LastIndex(line, "最闻")
+	st.Select(firstZW, firstZW+len("最闻"))
+	tt.Frame()
+	if len(st.TextBackgrounds) != 1 || st.TextBackgrounds[0].Start != secondZW || st.TextBackgrounds[0].End != secondZW+len("最闻") {
+		t.Fatalf("highlights for 最闻 = %+v (%v), want single match at [%d,%d]", st.TextBackgrounds, highlights(), secondZW, secondZW+len("最闻"))
+	}
+
+	// Double-clicking "上海最闻" selects the full Chinese run and highlights "上海最闻"
+	// inside "上海最闻科技有限公司".
+	box := d.editorEl.Bounds()
+	firstSH := strings.Index(line, "上海最闻")
+	secondSH := strings.Index(line, "上海最闻科技有限公司")
+	r, _ := st.Rect(firstSH + len("上"))
+	p := ui.Point{X: box.X + r.X + 2, Y: box.Y + r.Y + r.H/2}
+	tt.PressButton(p, 0, 1)
+	tt.ReleaseButton(p, 0)
+	tt.PressButton(p, 0, 2)
+	tt.ReleaseButton(p, 0)
+	tt.Frame()
+	if got := st.SelectedText(); got != "上海最闻" {
+		t.Fatalf("double-click selected %q, want %q", got, "上海最闻")
+	}
+	if len(st.TextBackgrounds) != 1 || st.TextBackgrounds[0].Start != secondSH || st.TextBackgrounds[0].End != secondSH+len("上海最闻") {
+		t.Fatalf("highlights after double-click 上海最闻 = %+v (%v), want [%d,%d]", st.TextBackgrounds, highlights(), secondSH, secondSH+len("上海最闻"))
+	}
+
+	// Case-insensitive match like Zed: selecting "compare" highlights "COMPARE".
+	cmpOff := strings.Index(line, "compare")
+	st.Select(cmpOff, cmpOff+len("compare"))
+	tt.Frame()
+	if got := highlights(); len(got) != 1 || got[0] != "COMPARE" {
+		t.Fatalf("case-insensitive highlights = %v, want [COMPARE]", got)
+	}
+
+	// Same-line adjacent matches after selection: "aaaaa" selecting [1,3] highlights [3,5].
+	aaBase := len(line) + 1 + len("COMPARE ")
+	st.Select(aaBase+1, aaBase+3)
+	tt.Frame()
+	if len(st.TextBackgrounds) != 1 || st.TextBackgrounds[0].Start != aaBase+3 || st.TextBackgrounds[0].End != aaBase+5 {
+		t.Fatalf("same-line suffix highlights = %+v, want [%d,%d]", st.TextBackgrounds, aaBase+3, aaBase+5)
+	}
+
+	// Cleared on empty selection, whitespace-only selection, multi-line selection, and multi-cursor.
+	st.Select(0, 0)
+	tt.Frame()
+	if len(st.TextBackgrounds) != 0 {
+		t.Fatalf("empty selection kept highlights: %+v", st.TextBackgrounds)
+	}
+	st.Select(2, 3) // space
+	tt.Frame()
+	if len(st.TextBackgrounds) != 0 {
+		t.Fatalf("whitespace selection kept highlights: %+v", st.TextBackgrounds)
+	}
+	st.Select(0, len(line)+5) // multi-line
+	tt.Frame()
+	if len(st.TextBackgrounds) != 0 {
+		t.Fatalf("multi-line selection kept highlights: %+v", st.TextBackgrounds)
+	}
+	st.SetSelections(
+		editor.Selection{Anchor: firstSH, Head: firstSH + len("上海最闻")},
+		editor.Selection{Anchor: secondSH, Head: secondSH + len("上海最闻")},
+	)
+	tt.Frame()
+	if len(st.TextBackgrounds) != 0 {
+		t.Fatalf("multi-cursor kept highlights: %+v", st.TextBackgrounds)
+	}
+
+	// Scrolling updates highlights for newly visible lines in a long file.
+	var sb strings.Builder
+	sb.WriteString("上海最闻\n")
+	for range 249 {
+		sb.WriteString("filler line\n")
+	}
+	sb.WriteString("前缀上海最闻后缀\n")
+	a.add("", sb.String())
+	tt.Frame()
+	longDoc := a.current()
+	longDoc.st.Select(0, len("上海最闻"))
+	tt.Frame()
+	if len(longDoc.st.TextBackgrounds) != 0 {
+		t.Fatalf("offscreen line 250 should not be scanned yet: %+v", longDoc.st.TextBackgrounds)
+	}
+	longDoc.st.ScrollTo(240)
+	tt.Frame()
+	tt.Frame()
+	if len(longDoc.st.TextBackgrounds) != 1 {
+		t.Fatalf("scrolled to line 240: got %d highlights (%+v), want 1 on line 250", len(longDoc.st.TextBackgrounds), longDoc.st.TextBackgrounds)
+	}
+	if got := longDoc.st.Buffer.Slice(longDoc.st.TextBackgrounds[0].Start, longDoc.st.TextBackgrounds[0].End); got != "上海最闻" {
+		t.Fatalf("scrolled highlight text = %q, want %q", got, "上海最闻")
 	}
 
 	for _, loc := range tt.Untracked() {

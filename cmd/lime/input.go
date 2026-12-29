@@ -466,3 +466,75 @@ func pointOffset(st *editor.State, p ui.Point) int {
 	}
 	return i
 }
+
+const (
+	maxSelectionHighlightBytes = 200
+	maxSelectionHighlightLine  = 256 << 10
+	maxSelectionHighlights     = 512
+	selectionHighlightPadLines = 16
+)
+
+// selectionHighlights returns non-overlapping case-insensitive substring
+// occurrences of a single-line selection within the visible line window,
+// excluding the selected range itself (matching Zed's selection_highlight).
+func selectionHighlights(text editor.Snapshot, sel editor.Selection, nsel, first, last int, color style.Color) []editor.TextBackground {
+	if nsel != 1 || color.A == 0 || text.Len() == 0 {
+		return nil
+	}
+	a, z := min(sel.Anchor, sel.Head), max(sel.Anchor, sel.Head)
+	if a >= z || z-a > maxSelectionHighlightBytes {
+		return nil
+	}
+	selLine := text.LineOf(a)
+	if text.LineOf(z) != selLine {
+		return nil
+	}
+	query := text.Slice(a, z)
+	if strings.TrimSpace(query) == "" {
+		return nil
+	}
+	m, err := newMatcher(query, false, false, false)
+	if err != nil {
+		return nil
+	}
+	n := text.LineCount()
+	lo := max(0, first-selectionHighlightPadLines)
+	hi := min(n-1, last+selectionHighlightPadLines)
+	var marks []editor.TextBackground
+	appendMatches := func(base int, s string) {
+		rem := maxSelectionHighlights - len(marks)
+		if rem <= 0 || len(s) == 0 {
+			return
+		}
+		for _, sub := range m.find(s, rem) {
+			marks = append(marks, editor.TextBackground{Start: base + sub[0], End: base + sub[1], Color: color})
+		}
+	}
+	for line := lo; line <= hi && len(marks) < maxSelectionHighlights; line++ {
+		lineStart, lineEnd := text.LineStart(line), text.LineEnd(line)
+		if lineEnd <= lineStart || lineEnd-lineStart > maxSelectionHighlightLine {
+			continue
+		}
+		s := text.Slice(lineStart, lineEnd)
+		if line == selLine {
+			relA, relZ := a-lineStart, z-lineStart
+			appendMatches(lineStart, s[:relA])
+			appendMatches(z, s[relZ:])
+		} else {
+			appendMatches(lineStart, s)
+		}
+	}
+	return marks
+}
+
+func (a *app) syncSelectionHighlights(d *doc, sel editor.Selection, nsel, first, last int, color style.Color) {
+	if !d.plain() || d.results != nil || d.md != nil {
+		return
+	}
+	marks := selectionHighlights(d.st.Buffer.Snapshot(), sel, nsel, first, last, color)
+	if slices.Equal(d.st.TextBackgrounds, marks) {
+		return
+	}
+	d.st.TextBackgrounds = marks
+	d.st.Refresh()
+}

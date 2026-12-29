@@ -20,9 +20,10 @@ type scheme struct {
 	bracket     style.Color
 	tokens      map[editor.TokenKind]editor.TokenStyle
 
-	code  *editor.Theme
-	chSet bool
-	ch    chrome
+	code      *editor.Theme
+	plainCode *editor.Theme
+	chSet     bool
+	ch        chrome
 }
 
 var schemes = []*scheme{
@@ -338,6 +339,17 @@ func (s *scheme) uiTheme(base *ui.Theme) *ui.Theme {
 	return &t
 }
 
+func (s *scheme) occurrenceColor() style.Color {
+	a := float32(0.12)
+	if s.dark {
+		a = 0.16
+	}
+	if s.sel.A > 0 && s.sel.A < 255 && s.sel.R == s.accent.R && s.sel.G == s.accent.G && s.sel.B == s.accent.B {
+		a = min(a, float32(s.sel.A)/255*0.6)
+	}
+	return s.accent.Alpha(a)
+}
+
 func (s *scheme) editorTheme() *editor.Theme {
 	if s.code != nil {
 		return s.code
@@ -358,6 +370,7 @@ func (s *scheme) editorTheme() *editor.Theme {
 	th.Selection, th.InactiveSelection = s.sel, s.sel
 	th.Cursor, th.MatchingBracket = s.caret, s.bracket
 	th.Match, th.CurrentMatch = s.find.Alpha(0.3), s.find.Alpha(0.55)
+	th.Occurrence = s.occurrenceColor()
 	th.IndentGuide, th.ActiveIndentGuide = s.fg.Alpha(0.12), s.activeGuide.Alpha(0.7)
 	th.Whitespace = s.fg.Alpha(0.3)
 	red, orange, green := s.tokens[editor.TokenDeleted].Color, s.tokens[editor.TokenNumber].Color, s.tokens[editor.TokenInserted].Color
@@ -365,4 +378,17 @@ func (s *scheme) editorTheme() *editor.Theme {
 	th.Added, th.Deleted, th.Modified = green, red, orange
 	s.code = th
 	return th
+}
+
+// plainEditorTheme suppresses MyGo's whole-word-only occurrence paint so
+// Lime's TextBackgrounds can own substring occurrence highlights without
+// double-blending whole-word matches.
+func (s *scheme) plainEditorTheme() *editor.Theme {
+	if s.plainCode != nil {
+		return s.plainCode
+	}
+	th := *s.editorTheme()
+	th.Occurrence = style.Transparent
+	s.plainCode = &th
+	return s.plainCode
 }
