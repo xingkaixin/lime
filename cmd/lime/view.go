@@ -326,31 +326,12 @@ func (a *app) syncThemeSource() {
 	}
 }
 
-func (a *app) ensureSplitSigs() {
-	l := a.layout
-	if len(a.cols) != l.cols-1 {
-		a.cols = even(l.cols)
+func splitSigs(vals []float32) []*ui.Signal[float32] {
+	sigs := make([]*ui.Signal[float32], len(vals))
+	for i, v := range vals {
+		sigs[i] = ui.NewSignal(v)
 	}
-	if len(a.rows) != l.rows-1 {
-		a.rows = even(l.rows)
-	}
-	syncSlice := func(vals []float32, sigs *[]*ui.Signal[float32]) {
-		if len(*sigs) != len(vals) {
-			next := make([]*ui.Signal[float32], len(vals))
-			for i, v := range vals {
-				next[i] = ui.NewSignal(v)
-			}
-			*sigs = next
-		} else {
-			for i, v := range vals {
-				if (*sigs)[i].Peek() != v {
-					(*sigs)[i].Set(v)
-				}
-			}
-		}
-	}
-	syncSlice(a.cols, &a.colSigs)
-	syncSlice(a.rows, &a.rowSigs)
+	return sigs
 }
 
 // groupsView lays out the groups in rows and columns, with dividers that
@@ -391,8 +372,15 @@ func (a *app) groupsView() {
 			comfortable: a.comfortable(),
 		}
 	}, func(k layoutKey) {
-		a.ensureSplitSigs()
-		for i, sig := range a.colSigs {
+		if len(a.cols) != k.cols-1 {
+			a.cols = even(k.cols)
+		}
+		if len(a.rows) != k.rows-1 {
+			a.rows = even(k.rows)
+		}
+		colSigs := splitSigs(a.cols)
+		rowSigs := splitSigs(a.rows)
+		for i, sig := range colSigs {
 			idx := i
 			ui.Watch(func() float32 { return sig.Get() }, func(v, _ float32) {
 				if idx < len(a.cols) {
@@ -400,7 +388,7 @@ func (a *app) groupsView() {
 				}
 			})
 		}
-		for i, sig := range a.rowSigs {
+		for i, sig := range rowSigs {
 			idx := i
 			ui.Watch(func() float32 { return sig.Get() }, func(v, _ float32) {
 				if idx < len(a.rows) {
@@ -413,8 +401,8 @@ func (a *app) groupsView() {
 			attrs = append(attrs, style.Padding(0, 0, cardGap/2, 0))
 		}
 		ui.Column().Style(attrs...).Children(func() {
-			splits(a.rowSigs, true, k.comfortable, func(r int) {
-				splits(a.colSigs, false, k.comfortable, func(col int) {
+			splits(rowSigs, true, k.comfortable, func(r int) {
+				splits(colSigs, false, k.comfortable, func(col int) {
 					gi := r*k.cols + col
 					if gi < len(a.groups) {
 						a.groupView(gi)

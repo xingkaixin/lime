@@ -570,12 +570,6 @@ func (a *app) workspaceView() {
 				a.terminalPanel()
 				return
 			}
-			if a.set.TerminalSplit < 20 || a.set.TerminalSplit > 85 {
-				a.set.TerminalSplit = defaultTerminalSplit
-			}
-			if a.termSplitSig.Peek() != a.set.TerminalSplit {
-				a.termSplitSig.Set(a.set.TerminalSplit)
-			}
 			sp := ui.SplitVerticalPercent(a.termSplitSig, func() {
 				a.groupsView()
 			}, func() {

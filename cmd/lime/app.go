@@ -499,8 +499,6 @@ type app struct {
 	sideBarW     *ui.Signal[float32]
 	gitTabSig    *ui.Signal[int]
 	termSplitSig *ui.Signal[float32]
-	colSigs      []*ui.Signal[float32]
-	rowSigs      []*ui.Signal[float32]
 	ctx          *ui.Context
 }
 
@@ -588,6 +586,16 @@ func (a *app) touchAll() {
 	if a.sideBarW != nil && a.set != nil && a.set.SideBarWidth > 0 && a.sideBarW.Peek() != a.set.SideBarWidth {
 		a.sideBarW.Set(a.set.SideBarWidth)
 	}
+	if a.termSplitSig != nil && a.set != nil {
+		pct := a.set.TerminalSplit
+		if pct < 20 || pct > 85 {
+			pct = defaultTerminalSplit
+			a.set.TerminalSplit = pct
+		}
+		if a.termSplitSig.Peek() != pct {
+			a.termSplitSig.Set(pct)
+		}
+	}
 }
 
 func newLime(dir string) *lime {
@@ -605,7 +613,7 @@ func (l *lime) newWindow() *app {
 		sbW = 220
 	}
 	termPct := l.set.TerminalSplit
-	if termPct <= 0 {
+	if termPct < 20 || termPct > 85 {
 		termPct = defaultTerminalSplit
 	}
 	a := &app{

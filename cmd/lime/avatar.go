@@ -68,6 +68,10 @@ var personIcon = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg"
 // none, as Zed does.
 func (a *app) avatar(email string, size float32) {
 	c := ui.Current()
+	var picture *ui.Signal[*ui.Bitmap]
+	if a.hist.github {
+		picture = a.l.avatar(a, email)
+	}
 	box := ui.Box().Style(
 		s.Width(size), s.Height(size), s.NoShrink(true),
 		s.Radius(size/2), s.Overflow(s.Clip),
@@ -75,30 +79,29 @@ func (a *app) avatar(email string, size float32) {
 		s.Background(func() s.Color {
 			a.l.rev.Get()
 			c.Theme()
-			if a.hist.github && a.l.avatar(a, email).Get() != nil {
+			if picture != nil && picture.Get() != nil {
 				return s.Transparent
 			}
 			return a.shell().hover
 		}),
 	)
-	box.Children(func() {
-		ui.DynamicOn(func() *ui.Bitmap {
+	render := func(bm *ui.Bitmap) {
+		if bm != nil {
+			ui.Image(bm).Style(s.Width(size), s.Height(size))
+			return
+		}
+		ui.Icon(personIcon).Style(s.Width(size*0.7), s.Height(size*0.7), s.TextColor(func() s.Color {
 			a.l.rev.Get()
-			if a.hist.github {
-				return a.l.avatar(a, email).Get()
-			}
-			return nil
-		}, func(bm *ui.Bitmap) {
-			if bm != nil {
-				ui.Image(bm).Style(s.Width(size), s.Height(size))
-				return
-			}
-			ui.Icon(personIcon).Style(s.Width(size*0.7), s.Height(size*0.7), s.TextColor(func() s.Color {
-				a.l.rev.Get()
-				c.Theme()
-				return a.shell().muted
-			}))
-		})
+			c.Theme()
+			return a.shell().muted
+		}))
+	}
+	box.Children(func() {
+		if picture == nil {
+			render(nil)
+			return
+		}
+		ui.DynamicOn(picture.Get, render)
 	})
 }
 
