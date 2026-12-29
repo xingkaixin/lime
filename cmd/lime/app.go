@@ -34,6 +34,7 @@ type doc struct {
 	watchDir     string
 	st           *editor.State
 	columns      *columnDrag
+	wordDrag     *wordDrag
 	peak         int
 	saved        editor.Snapshot
 	disk         stamp

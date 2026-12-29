@@ -5,6 +5,8 @@ import (
 	"runtime"
 	"slices"
 	"sort"
+	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/egoist/mygo/style"
@@ -94,6 +96,7 @@ func (a *app) bindInput(d *doc) {
 		case editor.InputPointerDown:
 			a.setChord(false)
 			d.columns = nil
+			d.wordDrag = nil
 			gesture := mouseGesture(ev.Button, ev.Mods)
 			if gesture == pressAsIs {
 				// Only a plain Cmd/Ctrl click adds a caret. Keep Shift variants
@@ -105,6 +108,9 @@ func (a *app) bindInput(d *doc) {
 				if st.MultiCursorModifier != mod {
 					st.MultiCursorModifier = mod
 					st.Refresh()
+				}
+				if ev.Button == 0 && ev.Clicks == 2 && d.startWordDrag(ev) {
+					return true
 				}
 				return false
 			}
@@ -125,8 +131,14 @@ func (a *app) bindInput(d *doc) {
 				drag.selectColumns(st)
 				return true
 			}
+			if drag := d.wordDrag; drag != nil && ev.Button == 0 {
+				drag.to = ui.Point{X: ev.X, Y: ev.Y}
+				drag.update(st)
+				return true
+			}
 		case editor.InputPointerUp:
 			d.columns = nil
+			d.wordDrag = nil
 		}
 		return false
 	}
@@ -163,6 +175,38 @@ func (d *doc) textRight() float32 {
 	return x
 }
 
+func (d *doc) trackDragScroll(active func() bool, stop func(), to func() ui.Point, update func()) {
+	st := d.st
+	el := d.editorEl
+	sx, sy := st.ScrollX(), st.ScrollY()
+	ui.OnFrame(func(f ui.Frame) bool {
+		if !active() {
+			return false
+		}
+		if !el.Valid() {
+			stop()
+			return false
+		}
+		// Match MyGo's drag speed of a quarter of the overshoot per 60 Hz frame.
+		step := func(v, lo, hi float32) float32 {
+			over := v - min(hi, max(lo, v))
+			return min(300, max(-300, over)) * 15 * float32(f.Delta.Seconds())
+		}
+		p := to()
+		if dx := step(p.X, st.TextX(), d.textRight()); dx != 0 && !st.SoftWrap {
+			st.SetScrollX(st.ScrollX() + dx)
+		}
+		if dy := step(p.Y, 0, float32(st.ViewportHeight())); dy != 0 {
+			st.SetScrollY(st.ScrollY() + float64(dy))
+		}
+		if sx != st.ScrollX() || sy != st.ScrollY() {
+			sx, sy = st.ScrollX(), st.ScrollY()
+			update()
+		}
+		return true
+	})
+}
+
 func (d *doc) startColumns(p ui.Point) {
 	st := d.st
 	drag := &columnDrag{line: lineAt(st, float64(p.Y)), x: p.X + st.ScrollX(), to: p}
@@ -171,33 +215,12 @@ func (d *doc) startColumns(p ui.Point) {
 	drag.halfCell = ui.ShapeText("0", font, 0).Width / 2
 	d.columns = drag
 	drag.selectColumns(st)
-	el := d.editorEl
-	sx, sy := st.ScrollX(), st.ScrollY()
-	ui.OnFrame(func(f ui.Frame) bool {
-		if d.columns != drag {
-			return false
-		}
-		if !el.Valid() {
-			d.columns = nil
-			return false
-		}
-		// Match MyGo's drag speed of a quarter of the overshoot per 60 Hz frame.
-		step := func(v, lo, hi float32) float32 {
-			over := v - min(hi, max(lo, v))
-			return min(300, max(-300, over)) * 15 * float32(f.Delta.Seconds())
-		}
-		if dx := step(drag.to.X, st.TextX(), d.textRight()); dx != 0 && !st.SoftWrap {
-			st.SetScrollX(st.ScrollX() + dx)
-		}
-		if dy := step(drag.to.Y, 0, float32(st.ViewportHeight())); dy != 0 {
-			st.SetScrollY(st.ScrollY() + float64(dy))
-		}
-		if sx != st.ScrollX() || sy != st.ScrollY() {
-			sx, sy = st.ScrollX(), st.ScrollY()
-			drag.selectColumns(st)
-		}
-		return true
-	})
+	d.trackDragScroll(
+		func() bool { return d.columns == drag },
+		func() { d.columns = nil },
+		func() ui.Point { return drag.to },
+		func() { drag.selectColumns(st) },
+	)
 }
 
 func (drag *columnDrag) selectColumns(st *editor.State) {
@@ -255,4 +278,191 @@ func (drag *columnDrag) columnOffset(st *editor.State, text editor.Snapshot, sta
 		return i - n, true
 	}
 	return i, true
+}
+
+type wordDrag struct {
+	origin editor.Selection // Anchor <= Head
+	others []editor.Selection
+	add    bool
+	to     ui.Point
+}
+
+type charClass uint8
+
+const (
+	classSpace charClass = iota
+	classPunct
+	classWord
+)
+
+func zedCharClass(r rune, extra string) charClass {
+	switch {
+	case unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_' || (extra != "" && strings.ContainsRune(extra, r)):
+		return classWord
+	case unicode.IsSpace(r):
+		return classSpace
+	default:
+		return classPunct
+	}
+}
+
+// zedWordRange returns the contiguous character-class run around off on its
+// line, matching Zed's surrounding_word: Han ideographs and kana stay grouped
+// with adjacent word characters instead of splitting one rune at a time.
+func zedWordRange(text editor.Snapshot, off int, extra string) (int, int) {
+	if text.Len() == 0 {
+		return 0, 0
+	}
+	off = max(0, min(off, text.Len()))
+	line := text.LineOf(off)
+	a, z := text.LineStart(line), text.LineEnd(line)
+	s := text.Slice(a, z)
+	if len(s) == 0 {
+		return a, a
+	}
+	i := max(0, min(off-a, len(s)))
+	for i > 0 && i < len(s) && !utf8.RuneStart(s[i]) {
+		i--
+	}
+	var cls charClass
+	hasCls := false
+	if i > 0 {
+		r, _ := utf8.DecodeLastRuneInString(s[:i])
+		cls, hasCls = zedCharClass(r, extra), true
+	}
+	if i < len(s) {
+		r, _ := utf8.DecodeRuneInString(s[i:])
+		if c := zedCharClass(r, extra); !hasCls || c > cls {
+			cls, hasCls = c, true
+		}
+	}
+	start, end := i, i
+	for start > 0 {
+		r, n := utf8.DecodeLastRuneInString(s[:start])
+		if zedCharClass(r, extra) != cls {
+			break
+		}
+		start -= n
+	}
+	for end < len(s) {
+		r, n := utf8.DecodeRuneInString(s[end:])
+		if zedCharClass(r, extra) != cls {
+			break
+		}
+		end += n
+	}
+	return a + start, a + end
+}
+
+func (d *doc) startWordDrag(ev editor.InputEvent) bool {
+	if ev.Mods != 0 && ev.Mods != ui.Shift && ev.Mods != ui.Cmd {
+		return false
+	}
+	st := d.st
+	if ev.X < st.TextX() || ev.X >= d.textRight() || ev.Y < 0 || ev.Y >= float32(st.ViewportHeight()) {
+		return false
+	}
+	p := ui.Point{X: ev.X, Y: ev.Y}
+	off, ok := st.OffsetAt(p)
+	if !ok {
+		line := lineAt(st, float64(ev.Y))
+		// Leave clicks after a folded line to MyGo so its fold placeholder unfolds.
+		if slices.Contains(st.Folded(), line) {
+			return false
+		}
+		off = pointOffset(st, p)
+	}
+	if !d.editorEl.Focused() {
+		d.editorEl.Focus()
+	}
+	text := st.Buffer.Snapshot()
+	a, z := zedWordRange(text, off, wordChars(st.Buffer))
+	drag := &wordDrag{to: p}
+	switch ev.Mods {
+	case ui.Shift:
+		cur := st.Selection()
+		drag.origin = editor.Selection{Anchor: min(cur.Anchor, cur.Head), Head: max(cur.Anchor, cur.Head)}
+	case ui.Cmd:
+		drag.origin = editor.Selection{Anchor: a, Head: z}
+		drag.others = st.Selections()
+		drag.add = true
+	default:
+		drag.origin = editor.Selection{Anchor: a, Head: z}
+	}
+	d.wordDrag = drag
+	drag.applyRange(st, a, z)
+	d.trackDragScroll(
+		func() bool { return d.wordDrag == drag },
+		func() { d.wordDrag = nil },
+		func() ui.Point { return drag.to },
+		func() { drag.update(st) },
+	)
+	return true
+}
+
+func (drag *wordDrag) update(st *editor.State) {
+	text := st.Buffer.Snapshot()
+	off := pointOffset(st, drag.to)
+	a, z := zedWordRange(text, off, wordChars(st.Buffer))
+	drag.applyRange(st, a, z)
+}
+
+func (drag *wordDrag) applyRange(st *editor.State, a, z int) {
+	lo, hi := min(a, drag.origin.Anchor), max(z, drag.origin.Head)
+	cur := editor.Selection{Anchor: lo, Head: hi}
+	if a < drag.origin.Anchor {
+		cur = editor.Selection{Anchor: hi, Head: lo}
+	}
+	if drag.add {
+		st.SetSelections(append(slices.Clone(drag.others), cur)...)
+	} else {
+		st.Select(cur.Anchor, cur.Head)
+	}
+	st.SetScrollY(st.ScrollY())
+}
+
+func pointOffset(st *editor.State, p ui.Point) int {
+	if at, ok := st.OffsetAt(p); ok {
+		return at
+	}
+	text := st.Buffer.Snapshot()
+	if text.Len() == 0 {
+		return 0
+	}
+	y := min(max(p.Y, 0), max(0, float32(st.ViewportHeight())-1))
+	line := max(0, min(lineAt(st, float64(y)), text.LineCount()-1))
+	start, end := text.LineStart(line), text.LineEnd(line)
+	first, ok := st.Rect(start)
+	if !ok {
+		return start
+	}
+	if p.Y < first.Y || (p.Y < first.Y+first.H && p.X <= first.X) {
+		return start
+	}
+	if last, lok := st.Rect(end); lok {
+		if p.Y >= last.Y+last.H || (p.Y >= last.Y && p.X >= last.X) {
+			return end
+		}
+	}
+	i := start + sort.Search(end-start, func(i int) bool {
+		off := start + i
+		for off > start && !utf8.RuneStart(text.Slice(off, off+1)[0]) {
+			off--
+		}
+		r, _ := st.Rect(off)
+		return r.Y+r.H > p.Y && (r.Y > p.Y || r.X >= p.X)
+	})
+	if i <= start {
+		return start
+	}
+	if i >= end {
+		return end
+	}
+	_, n := utf8.DecodeLastRuneInString(text.Slice(max(start, i-utf8.UTFMax), i))
+	left, _ := st.Rect(i - n)
+	right, _ := st.Rect(i)
+	if right.Y > left.Y || p.X-left.X < right.X-p.X {
+		return i - n
+	}
+	return i
 }
