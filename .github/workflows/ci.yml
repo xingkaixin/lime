@@ -5,58 +5,213 @@ on:
     branches: [main]
   pull_request:
 
+# Cancel superseded PR runs so macOS/Windows runners do not queue behind stale commits;
+# keep every main push in its own group so no merged commit is skipped.
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+  pull-requests: read
+
+env:
+  # Keep vet, tests, and cross-compiles on one GOCACHE variant instead of building stdlib twice.
+  CGO_ENABLED: "0"
+
 jobs:
+  changes:
+    name: Detect changed paths
+    runs-on: ubuntu-latest
+    outputs:
+      lint: ${{ steps.filter.outputs.lint }}
+      test: ${{ steps.filter.outputs.test }}
+      macos: ${{ steps.filter.outputs.macos }}
+    steps:
+      - id: filter
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PUSH_SHA: ${{ github.sha }}
+        run: |
+          lint=true
+          test=true
+          macos=true
+          NON_LINT='^(website/|docs/|assets/|\.agents/|(README|AGENTS|CLAUDE)\.md$|LICENSE$|cloudflare\.config\.ts$|mise\.toml$|\.gitignore$|\.github/workflows/(release|sync-r2)\.yml$)'
+          NON_TEST="(${NON_LINT})|^mygo\.json$|^resources/"
+          # Narrow macOS runner runs on PRs to avoid 5-10m queue times on unrelated edits;
+          # Linux cross-compiles darwin/arm64 on every Go PR, and main pushes always run macOS tests.
+          MACOS_PR='^(go\.mod$|go\.sum$|cmd/lime/.*_darwin.*\.go$|cmd/lime/(keys|input|menu)\.go$|scripts/repack-dmg/|\.github/workflows/ci\.yml$)'
+          files=""
+          if [ -n "$PR_NUMBER" ]; then
+            files=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/files" \
+              --jq '.[] | .filename, .previous_filename // empty' 2>/dev/null) || files=""
+          elif [ "$EVENT_NAME" = "push" ] && [ -n "$PUSH_BEFORE" ] && [ "$PUSH_BEFORE" != "0000000000000000000000000000000000000000" ]; then
+            files=$(gh api "repos/$GITHUB_REPOSITORY/compare/$PUSH_BEFORE...$PUSH_SHA" \
+              --jq 'if (.files | length) < 300 then (.files[] | .filename, .previous_filename // empty) else error("truncated") end' 2>/dev/null) || files=""
+          fi
+          if [ -n "$files" ]; then
+            grep -qvE "$NON_LINT" <<<"$files" || lint=false
+            grep -qvE "$NON_TEST" <<<"$files" || test=false
+            if [ "$test" = "false" ]; then
+              macos=false
+            elif [ -n "$PR_NUMBER" ]; then
+              grep -qE "$MACOS_PR" <<<"$files" || macos=false
+            fi
+          fi
+          echo "lint=$lint" >> "$GITHUB_OUTPUT"
+          echo "test=$test" >> "$GITHUB_OUTPUT"
+          echo "macos=$macos" >> "$GITHUB_OUTPUT"
+
   lint:
-    name: Lint & Build Check
+    name: Lint & Test (Linux)
+    needs: changes
+    if: needs.changes.outputs.lint == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - id: go
+        uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+          cache: false
+      - name: Cache Go modules
+        uses: actions/cache@v6
+        with:
+          path: ~/go/pkg/mod
+          key: go-mod-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.sum') }}
+          restore-keys: |
+            go-mod-${{ runner.os }}-${{ runner.arch }}-
+      - name: Cache Go build
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/go-build
+          key: go-build-linux-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-${{ hashFiles('go.mod', 'go.sum') }}-${{ hashFiles('cmd/**', 'locales/**', 'scripts/**') }}
+          restore-keys: |
+            go-build-linux-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-${{ hashFiles('go.mod', 'go.sum') }}-
+            go-build-linux-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-
       - name: Vet
         run: go tool mygo vet .
       - name: Check i18n
         run: go tool mygo i18n check .
       - name: Test
-        env:
-          CGO_ENABLED: "0"
+        if: needs.changes.outputs.test == 'true'
         run: go test ./...
-      - name: Check WASM build
+
+  cross-compile:
+    name: Build (${{ matrix.goos }}/${{ matrix.goarch }})
+    needs: changes
+    if: needs.changes.outputs.test == 'true'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - goos: js
+            goarch: wasm
+          - goos: windows
+            goarch: amd64
+          - goos: darwin
+            goarch: arm64
+    steps:
+      - uses: actions/checkout@v7
+      - id: go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Cache Go modules
+        uses: actions/cache@v6
+        with:
+          path: ~/go/pkg/mod
+          key: go-mod-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.sum') }}
+          restore-keys: |
+            go-mod-${{ runner.os }}-${{ runner.arch }}-
+      - name: Cache Go build
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/go-build
+          key: go-build-${{ matrix.goos }}-${{ matrix.goarch }}-${{ steps.go.outputs.go-version }}-${{ hashFiles('go.mod', 'go.sum') }}-${{ hashFiles('cmd/**', 'locales/**') }}
+          restore-keys: |
+            go-build-${{ matrix.goos }}-${{ matrix.goarch }}-${{ steps.go.outputs.go-version }}-${{ hashFiles('go.mod', 'go.sum') }}-
+            go-build-${{ matrix.goos }}-${{ matrix.goarch }}-${{ steps.go.outputs.go-version }}-
+      - name: Build ./cmd/lime
         env:
-          GOOS: js
-          GOARCH: wasm
-          CGO_ENABLED: "0"
-        run: go build -o /dev/null ./cmd/lime
-      - name: Check Windows cross-compile
-        env:
-          GOOS: windows
-          GOARCH: amd64
-          CGO_ENABLED: "0"
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
         run: go build -o /dev/null ./cmd/lime
 
   test-macos:
     name: Test (macOS)
+    needs: changes
+    if: needs.changes.outputs.macos == 'true'
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - id: go
+        uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+          cache: false
+      - name: Cache Go modules
+        uses: actions/cache@v6
+        with:
+          path: ~/go/pkg/mod
+          key: go-mod-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.sum') }}
+          restore-keys: |
+            go-mod-${{ runner.os }}-${{ runner.arch }}-
+      - name: Cache Go build
+        uses: actions/cache@v6
+        with:
+          path: ~/Library/Caches/go-build
+          key: go-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-${{ hashFiles('go.mod', 'go.sum') }}-${{ hashFiles('cmd/**', 'locales/**', 'scripts/**') }}
+          restore-keys: |
+            go-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-${{ hashFiles('go.mod', 'go.sum') }}-
+            go-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-
       - name: Test
-        env:
-          CGO_ENABLED: "0"
         run: go test ./...
 
   test-windows:
     name: Test (Windows)
+    needs: changes
+    if: needs.changes.outputs.test == 'true'
     runs-on: windows-latest
     steps:
+      # Put temp dirs and Go caches on the runner's local D: disk instead of the slower C: OS drive.
+      - name: Use Windows work disk
+        shell: pwsh
+        run: |
+          $tmp = Join-Path $env:RUNNER_TEMP "tmp"
+          $gocache = Join-Path $env:RUNNER_TEMP "go-build"
+          $gomodcache = Join-Path $env:RUNNER_TEMP "go-mod"
+          New-Item -ItemType Directory -Force -Path $tmp, $gocache, $gomodcache | Out-Null
+          "TEMP=$tmp" >> $env:GITHUB_ENV
+          "TMP=$tmp" >> $env:GITHUB_ENV
+          "GOTMPDIR=$tmp" >> $env:GITHUB_ENV
+          "GOCACHE=$gocache" >> $env:GITHUB_ENV
+          "GOMODCACHE=$gomodcache" >> $env:GITHUB_ENV
       - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - id: go
+        uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+          cache: false
+      - name: Cache Go modules
+        uses: actions/cache@v6
+        with:
+          path: ${{ env.GOMODCACHE }}
+          key: go-mod-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.sum') }}
+          restore-keys: |
+            go-mod-${{ runner.os }}-${{ runner.arch }}-
+      - name: Cache Go build
+        uses: actions/cache@v6
+        with:
+          path: ${{ env.GOCACHE }}
+          key: go-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-${{ hashFiles('go.mod', 'go.sum') }}-${{ hashFiles('cmd/**', 'locales/**', 'scripts/**') }}
+          restore-keys: |
+            go-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-${{ hashFiles('go.mod', 'go.sum') }}-
+            go-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-
       - name: Test
-        env:
-          CGO_ENABLED: "0"
         run: go test ./...
