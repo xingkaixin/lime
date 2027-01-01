@@ -21,6 +21,18 @@ import (
 	"lime/locales"
 )
 
+func TestMain(m *testing.M) {
+	// Keep git tests off user config and skip disk fsyncs/auto-gc on throwaway repos.
+	os.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	os.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	os.Setenv("GIT_CONFIG_COUNT", "2")
+	os.Setenv("GIT_CONFIG_KEY_0", "core.fsync")
+	os.Setenv("GIT_CONFIG_VALUE_0", "none")
+	os.Setenv("GIT_CONFIG_KEY_1", "gc.auto")
+	os.Setenv("GIT_CONFIG_VALUE_1", "0")
+	os.Exit(m.Run())
+}
+
 func TestSublimeInput(t *testing.T) {
 	if !mac {
 		t.Skip("the test presses macOS keys")
@@ -2037,8 +2049,17 @@ func newRepo(t testing.TB) (string, func(...string)) {
 		}
 	}
 	git("init", "-q", "-b", "main")
-	git("config", "user.name", "t")
-	git("config", "user.email", "t@t")
+	// Write test identity directly instead of spawning two git-config processes per repo.
+	f, err := os.OpenFile(filepath.Join(dir, ".git", "config"), os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, werr := f.WriteString("\n[user]\n\tname = t\n\temail = t@t\n")
+	if cerr := f.Close(); werr != nil {
+		t.Fatal(werr)
+	} else if cerr != nil {
+		t.Fatal(cerr)
+	}
 	return dir, git
 }
 
