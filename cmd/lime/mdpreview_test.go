@@ -44,6 +44,15 @@ func TestMarkdownPreview(t *testing.T) {
 	if p == nil || p.md == nil || p.md.src != src || !tt.HasText("Preview: README.md") {
 		t.Fatalf("Cmd+K V: no preview beside the tab in %q", tt.Texts())
 	}
+	image := filepath.Join(dir, "docs", "my image.svg")
+	if err := os.WriteFile(image, []byte(`<svg width="8" height="8"><circle cx="4" cy="4" r="3"/></svg>`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, src := range []string{"docs/my%20image.svg", image, "file:" + image} {
+		if img, err := p.md.opts.LoadImage(t.Context(), src); err != nil || img == nil {
+			t.Fatalf("load preview image %q: %v", src, err)
+		}
+	}
 	if got := src.st.Buffer.String(); got[:1] != "#" {
 		t.Fatalf("Cmd+K V typed into the tab: %q", got)
 	}

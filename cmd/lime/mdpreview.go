@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -239,13 +240,14 @@ func (a *app) previewOptions(d *doc, p *mdPreview) *markdown.Options {
 	if p.src.path != "" {
 		dir = filepath.Dir(p.src.path)
 	}
-	// Images load once for the Options: a file moved elsewhere loads them
-	// from its new folder.
+	// Moving the document changes the base directory for cached images.
 	if p.opts == nil || dir != p.dir {
 		p.dir = dir
 		p.opts = &markdown.Options{}
-		load := markdown.FileImages(dir)
-		p.opts.LoadImage = func(u string) (ui.ImageSource, error) {
+		p.opts.LoadImage = func(ctx context.Context, u string) (ui.ImageSource, error) {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
 			if s, err := url.PathUnescape(u); err == nil {
 				u = s
 			}
@@ -253,7 +255,19 @@ func (a *app) previewOptions(d *doc, p *mdPreview) *markdown.Options {
 			if !ok {
 				return nil, os.ErrNotExist
 			}
-			return load(path)
+			// FileImages only accepts paths inside dir. Previews also show
+			// absolute paths and images in sibling folders.
+			data, err := os.ReadFile(path)
+			if err != nil {
+				return nil, err
+			}
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			if strings.EqualFold(filepath.Ext(path), ".svg") {
+				return ui.ParseSVG(data)
+			}
+			return ui.DecodeBitmap(data)
 		}
 	}
 	// The default theme's spacing spaces the parts.
