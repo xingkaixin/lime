@@ -21,6 +21,50 @@ const completeSizeLimit = 4 << 20
 // background, and its words as last found serve meanwhile.
 const syncScanLimit = 128 << 10
 
+const (
+	maskOtherASCII uint64 = 1 << 37
+	maskNonASCII   uint64 = 1 << 38
+)
+
+func asciiCharBit(c byte) uint64 {
+	switch {
+	case c >= 'a' && c <= 'z':
+		return 1 << (c - 'a')
+	case c >= 'A' && c <= 'Z':
+		return 1 << (c - 'A')
+	case c >= '0' && c <= '9':
+		return 1 << (26 + c - '0')
+	case c == '_':
+		return 1 << 36
+	default:
+		return maskOtherASCII
+	}
+}
+
+func wordCharMask(s string) uint64 {
+	var m uint64
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= utf8.RuneSelf {
+			return m | maskNonASCII
+		}
+		m |= asciiCharBit(c)
+	}
+	return m
+}
+
+func prefixCharMask(s string) uint64 {
+	var m uint64
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= utf8.RuneSelf {
+			return 0
+		}
+		m |= asciiCharBit(c)
+	}
+	return m
+}
+
 type wordList struct {
 	version uint64
 	rev     uint64
@@ -28,10 +72,12 @@ type wordList struct {
 	snap    editor.Snapshot
 	tbl     [256]bool
 	words   []string
+	masks   []uint64
 	index   map[string]int
 	counts  []int
 	first   []int
 	order   []int
+	maxLen  int
 	dead    int
 	spare   weak.Pointer[wordList]
 }
@@ -62,7 +108,7 @@ func makeASCIIWordTable(chars string) (tbl [256]bool) {
 	}
 	tbl['_'] = true
 	for i := 0; i < len(chars); i++ {
-		if chars[i] < utf8.RuneSelf {
+		if chars[i] < utf8.RuneSelf && chars[i] != '\n' {
 			tbl[chars[i]] = true
 		}
 	}
@@ -78,9 +124,13 @@ func (w *wordList) addWordAt(word string, pos int) {
 	idx := len(w.words)
 	w.index[cloned] = idx
 	w.words = append(w.words, cloned)
+	w.masks = append(w.masks, wordCharMask(cloned))
 	w.counts = append(w.counts, 1)
 	w.first = append(w.first, pos)
 	w.order = append(w.order, idx)
+	if len(cloned) > w.maxLen {
+		w.maxLen = len(cloned)
+	}
 	w.rev++
 }
 
@@ -348,6 +398,124 @@ func expandWordRight(s editor.Snapshot, off int, chars string, tbl *[256]bool, m
 	return pos, true
 }
 
+func snapshotWordLeft(s editor.Snapshot, off int, chars string, tbl *[256]bool) int {
+	pos := min(max(0, off), s.Len())
+	var buf [256]byte
+	step := 64
+	for pos > 0 {
+		start := max(0, pos-step)
+		step = len(buf)
+		data := snapshotCopy(buf[:], s, start, pos)
+		i := len(data)
+		for i > 0 {
+			c := data[i-1]
+			if c < utf8.RuneSelf {
+				if !tbl[c] {
+					return start + i
+				}
+				i--
+				continue
+			}
+			if i < utf8.UTFMax && start > 0 {
+				break
+			}
+			r, rw := utf8.DecodeLastRune(data[:i])
+			if !isWordRune(r, chars) {
+				return start + i
+			}
+			i -= rw
+		}
+		pos = start + i
+	}
+	return pos
+}
+
+func snapshotWordRight(s editor.Snapshot, off int, chars string, tbl *[256]bool) int {
+	n := s.Len()
+	pos := min(max(0, off), n)
+	var buf [256]byte
+	step := 64
+	for pos < n {
+		end := min(n, pos+step)
+		step = len(buf)
+		data := snapshotCopy(buf[:], s, pos, end)
+		i := 0
+		for i < len(data) {
+			c := data[i]
+			if c < utf8.RuneSelf {
+				if !tbl[c] {
+					return pos + i
+				}
+				i++
+				continue
+			}
+			if len(data)-i < utf8.UTFMax && end < n {
+				break
+			}
+			r, rw := utf8.DecodeRune(data[i:])
+			if !isWordRune(r, chars) {
+				return pos + i
+			}
+			i += rw
+		}
+		pos += i
+	}
+	return pos
+}
+
+func snapshotMatchesAt(s editor.Snapshot, start int, want string) bool {
+	if start < 0 || start+len(want) > s.Len() {
+		return false
+	}
+	if len(want) == 0 {
+		return true
+	}
+	ok := true
+	pos := 0
+	s.Chunks(start, start+len(want), func(chunk string) bool {
+		if want[pos:pos+len(chunk)] != chunk {
+			ok = false
+			return false
+		}
+		pos += len(chunk)
+		return true
+	})
+	return ok
+}
+
+func snapshotWordBefore(s editor.Snapshot, off int, chars string, tbl *[256]bool) bool {
+	if off <= 0 {
+		return false
+	}
+	var buf [utf8.UTFMax]byte
+	data := snapshotCopy(buf[:], s, max(0, off-utf8.UTFMax), off)
+	if len(data) == 0 {
+		return false
+	}
+	if c := data[len(data)-1]; c < utf8.RuneSelf {
+		return tbl[c]
+	}
+	r, _ := utf8.DecodeLastRune(data)
+	return isWordRune(r, chars)
+}
+
+func snapshotWordAfter(s editor.Snapshot, off int, chars string, tbl *[256]bool) bool {
+	n := s.Len()
+	if off >= n {
+		return false
+	}
+	var buf [utf8.UTFMax]byte
+	data := snapshotCopy(buf[:], s, off, min(n, off+utf8.UTFMax))
+	if len(data) == 0 {
+		return false
+	}
+	if c := data[0]; c < utf8.RuneSelf {
+		return tbl[c]
+	}
+	r, _ := utf8.DecodeRune(data)
+	return isWordRune(r, chars)
+}
+
 func (w *wordList) update(s editor.Snapshot, chars string) bool {
 	old := w.snap
 	oldLen, newLen := old.Len(), s.Len()
@@ -416,8 +584,12 @@ func (w *wordList) update(s editor.Snapshot, chars string) bool {
 			idx = len(w.words)
 			w.index[cloned] = idx
 			w.words = append(w.words, cloned)
+			w.masks = append(w.masks, wordCharMask(cloned))
 			w.counts = append(w.counts, 1)
 			w.first = append(w.first, pos)
+			if len(cloned) > w.maxLen {
+				w.maxLen = len(cloned)
+			}
 			w.rev++
 			newMid = append(newMid, idx)
 			return
@@ -495,6 +667,7 @@ func (w *wordList) backgroundWords(s editor.Snapshot, chars string) *wordList {
 		next = new(wordList)
 		*next = *w
 		next.words = slices.Clone(w.words)
+		next.masks = slices.Clone(w.masks)
 		next.index = maps.Clone(w.index)
 		next.counts = slices.Clone(w.counts)
 		next.first = slices.Clone(w.first)
@@ -537,13 +710,68 @@ func (a *app) wordList(d *doc) *wordList {
 }
 
 type tabWords struct {
-	lists []*wordList
-	revs  []uint64
-	words []string
-	has   map[string]bool
+	lists     []*wordList
+	revs      []uint64
+	words     []string
+	has       map[string]bool
+	truncated bool
 }
 
-func (a *app) otherWords(d *doc) *tabWords {
+func (t *tabWords) contains(word string) bool {
+	if t == nil {
+		return false
+	}
+	for _, w := range t.lists {
+		if w.has(word, "") {
+			return true
+		}
+	}
+	return false
+}
+
+func (t *tabWords) containsBytes(word []byte) bool {
+	if t == nil {
+		return false
+	}
+	for _, w := range t.lists {
+		if i, ok := w.index[string(word)]; ok && w.counts[i] > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func (t *tabWords) maxLen() int {
+	if t == nil {
+		return 0
+	}
+	n := 0
+	for _, w := range t.lists {
+		if w.maxLen > n {
+			n = w.maxLen
+		}
+	}
+	return n
+}
+
+func (a *app) otherWordLists(d *doc) *tabWords {
+	if t := a.others; t != nil {
+		k := 0
+		same := true
+		for _, o := range a.allDocs() {
+			if o != d && o.kind == textDoc {
+				w := a.wordList(o)
+				if k >= len(t.lists) || t.lists[k] != w || t.revs[k] != w.rev {
+					same = false
+					break
+				}
+				k++
+			}
+		}
+		if same && k == len(t.lists) {
+			return t
+		}
+	}
 	var lists []*wordList
 	var revs []uint64
 	for _, o := range a.allDocs() {
@@ -553,9 +781,16 @@ func (a *app) otherWords(d *doc) *tabWords {
 			revs = append(revs, w.rev)
 		}
 	}
-	if a.others == nil || !slices.Equal(lists, a.others.lists) || !slices.Equal(revs, a.others.revs) {
-		t := &tabWords{lists: lists, revs: revs, has: make(map[string]bool)}
-		for _, w := range lists {
+	t := &tabWords{lists: lists, revs: revs}
+	a.others = t
+	return t
+}
+
+func (a *app) otherWords(d *doc) *tabWords {
+	t := a.otherWordLists(d)
+	if t.has == nil {
+		t.has = make(map[string]bool)
+		for _, w := range t.lists {
 			for _, i := range w.order {
 				word := w.words[i]
 				if !t.has[word] {
@@ -564,9 +799,8 @@ func (a *app) otherWords(d *doc) *tabWords {
 				}
 			}
 		}
-		a.others = t
 	}
-	return a.others
+	return t
 }
 
 func wordChars(b *editor.Buffer) string {
@@ -574,17 +808,6 @@ func wordChars(b *editor.Buffer) string {
 		return l.WordChars
 	}
 	return ""
-}
-
-func wordStart(s string, i int, chars string) int {
-	for i > 0 {
-		r, n := utf8.DecodeLastRuneInString(s[:i])
-		if !isWordRune(r, chars) {
-			break
-		}
-		i -= n
-	}
-	return i
 }
 
 // matchesPrefix reports whether s contains all characters of prefix in order,
@@ -630,54 +853,348 @@ func matchesPrefixUnicode(prefix, s string) bool {
 	return false
 }
 
+// maxCompletionItems bounds the list handed to MyGo's ShowCompletions so
+// huge multi-tab word pools do not copy and sort 100k+ items on every trigger.
+const maxCompletionItems = 256
+
+func isASCIIWordByte(c byte) bool {
+	return c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+}
+
+// completionScoreASCII mirrors MyGo's editor.fuzzyScore when both text and
+// query are known to be pure ASCII.
+func completionScoreASCII(text, query string) (int, bool) {
+	if len(query) == 0 {
+		return 0, true
+	}
+	if len(text) < len(query) {
+		return 0, false
+	}
+	score := 0
+	ti := 0
+	prevMatch := -2
+	n := len(text)
+	for qi := 0; qi < len(query); qi++ {
+		q := query[qi]
+		ql := lower(q)
+		found := false
+		for ti < n {
+			c := text[ti]
+			if lower(c) == ql {
+				pts := 1
+				switch {
+				case ti == 0:
+					pts += 8
+				case ti == prevMatch+1:
+					pts += 5
+				case !isASCIIWordByte(text[ti-1]) || (c >= 'A' && c <= 'Z') && (text[ti-1] >= 'a' && text[ti-1] <= 'z'):
+					pts += 4
+				}
+				if c == q {
+					pts++
+				}
+				score += pts*16 - ti
+				prevMatch = ti
+				ti++
+				found = true
+				break
+			}
+			ti++
+		}
+		if !found {
+			return 0, false
+		}
+	}
+	score -= n - len(query)
+	return score, true
+}
+
+// completionScore mirrors MyGo's editor.fuzzyScore with an allocation-free
+// ASCII fast path so top-K selection matches MyGo's ranking exactly.
+func completionScore(text, query string) (int, bool) {
+	if query == "" {
+		return 0, true
+	}
+	for i := 0; i < len(query); i++ {
+		if query[i] >= utf8.RuneSelf {
+			return completionScoreUnicode(text, query)
+		}
+	}
+	for i := 0; i < len(text); i++ {
+		if text[i] >= utf8.RuneSelf {
+			return completionScoreUnicode(text, query)
+		}
+	}
+	return completionScoreASCII(text, query)
+}
+
+func completionScoreUnicode(text, query string) (int, bool) {
+	score := 0
+	ti := 0
+	prevMatch := -2
+	tr := []rune(text)
+	for _, q := range query {
+		ql := unicode.ToLower(q)
+		found := false
+		for ti < len(tr) {
+			c := tr[ti]
+			if unicode.ToLower(c) == ql {
+				pts := 1
+				switch {
+				case ti == 0:
+					pts += 8
+				case ti == prevMatch+1:
+					pts += 5
+				case !(tr[ti-1] == '_' || unicode.IsLetter(tr[ti-1]) || unicode.IsDigit(tr[ti-1])) || unicode.IsUpper(c) && unicode.IsLower(tr[ti-1]):
+					pts += 4
+				}
+				if c == q {
+					pts++
+				}
+				score += pts*16 - ti
+				prevMatch = ti
+				ti++
+				found = true
+				break
+			}
+			ti++
+		}
+		if !found {
+			return 0, false
+		}
+	}
+	score -= len(tr) - utf8.RuneCountInString(query)
+	return score, true
+}
+
+type scoredCompletion struct {
+	word  string
+	score int
+	rank  int
+}
+
+func completionWorse(a, b scoredCompletion) bool {
+	return a.score < b.score || (a.score == b.score && a.rank > b.rank)
+}
+
+func siftDownCompletion(h []scoredCompletion, i int) {
+	n := len(h)
+	for {
+		l := 2*i + 1
+		if l >= n {
+			break
+		}
+		w := l
+		if r := l + 1; r < n && completionWorse(h[r], h[l]) {
+			w = r
+		}
+		if !completionWorse(h[w], h[i]) {
+			break
+		}
+		h[i], h[w] = h[w], h[i]
+		i = w
+	}
+}
+
 // complete answers d's request for completions with the words of the
 // window's tabs, d's first, as Sublime Text's auto_complete does.
 func (a *app) complete(d *doc, r editor.CompletionRequest) {
 	b := d.st.Buffer
-	p := b.Pos(r.Offset)
-	if !r.Explicit && (!a.set.AutoComplete || r.Prefix == "" || !completesTyping(b) || inCommentAt(b, p, &d.lex) || !sameWords(d.st, r.Prefix)) {
-		return
+	if !r.Explicit {
+		if !a.set.AutoComplete || r.Prefix == "" || !completesTyping(b) || !sameWords(d.st, r.Prefix) || inCommentAt(b, b.Pos(r.Offset), &d.lex) {
+			return
+		}
 	}
 	d.asked = r
-	own, others := a.wordList(d), a.otherWords(d)
+	own, others := a.wordList(d), a.otherWordLists(d)
 	if !d.scanning {
 		d.asked = editor.CompletionRequest{}
 	}
+	snap := b.Snapshot()
 	exclude := ""
-	if own.version == b.Version() {
+	if own.version == snap.Version() && len(own.order) > 0 {
 		chars := wordChars(b)
-		line := b.Line(p.Line)
-		exclude = line[wordStart(line, p.Col, chars):wordEnd(line, p.Col, chars)]
+		tbl := own.tbl
+		if own.chars != chars {
+			tbl = makeASCIIWordTable(chars)
+		}
+		start := snapshotWordLeft(snap, r.Offset, chars, &tbl)
+		end := snapshotWordRight(snap, r.Offset, chars, &tbl)
+		if end > start {
+			exclude = snap.Slice(start, end)
+		}
 	}
 	// The word typed, a word itself, would be chosen first, and Enter
 	// would complete it rather than break the line.
-	if !r.Explicit && (own.has(r.Prefix, exclude) || others.has[r.Prefix]) {
+	if !r.Explicit && (own.has(r.Prefix, exclude) || others.contains(r.Prefix)) {
+		others.truncated = false
 		d.st.ShowCompletions(-1, nil)
 		return
 	}
-	var items []editor.Completion
 	if r.Prefix == "" {
-		items = make([]editor.Completion, 0, len(own.words)+len(others.words))
-	}
-	for _, i := range own.order {
-		w := own.words[i]
-		c := own.counts[i]
-		if exclude != "" && w == exclude && c <= 1 {
-			continue
-		}
-		if r.Prefix == "" || matchesPrefix(r.Prefix, w) {
+		items := make([]editor.Completion, 0, min(maxCompletionItems, len(own.order)))
+		truncated := false
+		for _, i := range own.order {
+			w := own.words[i]
+			if exclude != "" && w == exclude && own.counts[i] <= 1 {
+				continue
+			}
+			if len(items) == maxCompletionItems {
+				truncated = true
+				break
+			}
 			items = append(items, editor.Completion{Label: w})
 		}
+		if !truncated && len(others.lists) > 0 {
+			var seen map[string]struct{}
+			if len(others.lists) > 1 {
+				seen = make(map[string]struct{}, maxCompletionItems)
+			}
+		outerEmpty:
+			for _, ow := range others.lists {
+				for _, i := range ow.order {
+					w := ow.words[i]
+					if own.has(w, exclude) {
+						continue
+					}
+					if seen != nil {
+						if _, dup := seen[w]; dup {
+							continue
+						}
+					}
+					if len(items) == maxCompletionItems {
+						truncated = true
+						break outerEmpty
+					}
+					if seen != nil {
+						seen[w] = struct{}{}
+					}
+					items = append(items, editor.Completion{Label: w})
+				}
+			}
+		}
+		others.truncated = truncated
+		d.st.ShowCompletions(r.Offset, items)
+		return
 	}
-	for _, w := range others.words {
-		if r.Prefix != "" && !matchesPrefix(r.Prefix, w) {
+	pmask := prefixCharMask(r.Prefix)
+	var top []scoredCompletion
+	rank := 0
+	truncated := false
+	for _, i := range own.order {
+		m := own.masks[i]
+		ascii := pmask != 0 && m&maskNonASCII == 0
+		if ascii && m&pmask != pmask {
 			continue
 		}
-		if own.has(w, exclude) {
+		w := own.words[i]
+		if exclude != "" && w == exclude && own.counts[i] <= 1 {
 			continue
 		}
-		items = append(items, editor.Completion{Label: w})
+		var score int
+		var ok bool
+		if ascii {
+			score, ok = completionScoreASCII(w, r.Prefix)
+		} else {
+			score, ok = completionScore(w, r.Prefix)
+		}
+		if !ok {
+			continue
+		}
+		if len(top) < maxCompletionItems {
+			top = append(top, scoredCompletion{word: w, score: score, rank: rank})
+			if len(top) == maxCompletionItems {
+				for k := len(top)/2 - 1; k >= 0; k-- {
+					siftDownCompletion(top, k)
+				}
+			}
+		} else {
+			truncated = true
+			if score > top[0].score {
+				top[0] = scoredCompletion{word: w, score: score, rank: rank}
+				siftDownCompletion(top, 0)
+			}
+		}
+		rank++
 	}
+	if len(others.lists) > 0 {
+		// Words evicted from the top-K heap have score <= current top[0].score,
+		// so any later duplicate with score > top[0].score is still in inHeap.
+		var inHeap map[string]struct{}
+		if len(others.lists) > 1 {
+			inHeap = make(map[string]struct{})
+		}
+		for li, ow := range others.lists {
+			for _, i := range ow.order {
+				m := ow.masks[i]
+				ascii := pmask != 0 && m&maskNonASCII == 0
+				if ascii && m&pmask != pmask {
+					continue
+				}
+				w := ow.words[i]
+				var score int
+				var ok bool
+				if ascii {
+					score, ok = completionScoreASCII(w, r.Prefix)
+				} else {
+					score, ok = completionScore(w, r.Prefix)
+				}
+				if !ok {
+					continue
+				}
+				if len(top) == maxCompletionItems && score <= top[0].score {
+					if !truncated && !own.has(w, exclude) {
+						dup := false
+						for prev := range li {
+							if others.lists[prev].has(w, "") {
+								dup = true
+								break
+							}
+						}
+						if !dup {
+							truncated = true
+						}
+					}
+					continue
+				}
+				if own.has(w, exclude) {
+					continue
+				}
+				if inHeap != nil {
+					if _, dup := inHeap[w]; dup {
+						continue
+					}
+				}
+				if len(top) < maxCompletionItems {
+					top = append(top, scoredCompletion{word: w, score: score, rank: rank})
+					if inHeap != nil {
+						inHeap[w] = struct{}{}
+					}
+					if len(top) == maxCompletionItems {
+						for k := len(top)/2 - 1; k >= 0; k-- {
+							siftDownCompletion(top, k)
+						}
+					}
+				} else {
+					truncated = true
+					if inHeap != nil {
+						delete(inHeap, top[0].word)
+						inHeap[w] = struct{}{}
+					}
+					top[0] = scoredCompletion{word: w, score: score, rank: rank}
+					siftDownCompletion(top, 0)
+				}
+				rank++
+			}
+		}
+	}
+	// Restore source order so ShowCompletions's stable sort breaks ties identically.
+	slices.SortFunc(top, func(a, b scoredCompletion) int { return a.rank - b.rank })
+	items := make([]editor.Completion, len(top))
+	for i, sc := range top {
+		items[i] = editor.Completion{Label: sc.word}
+	}
+	others.truncated = truncated
 	d.st.ShowCompletions(r.Offset-len(r.Prefix), items)
 }
 
@@ -693,16 +1210,59 @@ func (a *app) typing(d *doc, ev editor.InputEvent) {
 	if strings.ContainsFunc(ev.Text, func(r rune) bool { return !isWordRune(r, chars) }) {
 		return
 	}
-	p := b.Pos(d.st.Cursor())
-	line := b.Line(p.Line)
-	start := wordStart(line, p.Col, chars)
-	exclude := ""
-	if d.words.version == b.Version() {
-		exclude = line[start:wordEnd(line, p.Col, chars)]
-	}
-	if word := line[start:p.Col] + ev.Text; d.words.has(word, exclude) || a.others.has[word] {
+	if a.others.truncated && a.set.AutoComplete && completesTyping(b) && !inCommentAt(b, b.Pos(d.st.Cursor()), &d.lex) {
+		a.others.truncated = false
 		d.st.ShowCompletions(-1, nil)
+		return
 	}
+	maxWord := max(d.words.maxLen, a.others.maxLen())
+	if maxWord == 0 {
+		return
+	}
+	snap := b.Snapshot()
+	off := d.st.Cursor()
+	tbl := d.words.tbl
+	if d.words.chars != chars || len(d.words.order) == 0 {
+		tbl = makeASCIIWordTable(chars)
+	}
+	start, ok := expandWordLeft(snap, off, chars, &tbl, maxWord)
+	if !ok {
+		return
+	}
+	prefixLen := off - start
+	totalLen := prefixLen + len(ev.Text)
+	if totalLen > maxWord {
+		return
+	}
+	var stack [256]byte
+	var word []byte
+	if totalLen <= len(stack) {
+		word = stack[:totalLen]
+	} else {
+		word = make([]byte, totalLen)
+	}
+	if prefixLen > 0 {
+		snapshotCopy(word[:prefixLen], snap, start, off)
+	}
+	copy(word[prefixLen:], ev.Text)
+	if a.others.containsBytes(word) {
+		d.st.ShowCompletions(-1, nil)
+		return
+	}
+	idx, found := d.words.index[string(word)]
+	if !found || d.words.counts[idx] <= 0 {
+		return
+	}
+	if d.words.counts[idx] > 1 || d.words.version != snap.Version() {
+		d.st.ShowCompletions(-1, nil)
+		return
+	}
+	// Count is 1 and wordList matches this version: exclude only if the caret's
+	// full current word equals the typed word.
+	if snapshotMatchesAt(snap, off, ev.Text) && !snapshotWordAfter(snap, off+len(ev.Text), chars, &tbl) {
+		return
+	}
+	d.st.ShowCompletions(-1, nil)
 }
 
 // completesTyping reports whether typing in b shows completions, as
@@ -770,27 +1330,47 @@ func (c *lexCache) stateAt(snap editor.Snapshot, l *editor.Language, line int) u
 							step = min(256, max(suffixLine-i+2, 2))
 						}
 						end := min(i+step, line)
-						text := snap.Slice(snap.LineStart(i), snap.LineStart(end))
-						for ; i < end; i++ {
-							nl := strings.IndexByte(text, '\n')
-							var ln string
-							if nl >= 0 {
-								ln, text = text[:nl], text[nl+1:]
-							} else {
-								ln, text = text, ""
+						startOff, endOff := snap.LineStart(i), snap.LineStart(end)
+						if endOff-startOff > 64<<10 {
+							for ; i < end; i++ {
+								ls, le := snap.LineStart(i), snap.LineEnd(i)
+								if le-ls <= maxTokenizeLine {
+									toks, state = l.Tokenizer.Tokenize(snap.Slice(ls, le), state, toks[:0])
+								}
+								nextLine := i + 1
+								if nextLine >= suffixLine && nextLine < len(c.states) && c.states[nextLine] == state {
+									converged = true
+									break
+								}
+								if nextLine < len(c.states) {
+									c.states[nextLine] = state
+								} else {
+									c.states = append(c.states, state)
+								}
 							}
-							if len(ln) <= maxTokenizeLine {
-								toks, state = l.Tokenizer.Tokenize(ln, state, toks[:0])
-							}
-							nextLine := i + 1
-							if nextLine >= suffixLine && nextLine < len(c.states) && c.states[nextLine] == state {
-								converged = true
-								break
-							}
-							if nextLine < len(c.states) {
-								c.states[nextLine] = state
-							} else {
-								c.states = append(c.states, state)
+						} else {
+							text := snap.Slice(startOff, endOff)
+							for ; i < end; i++ {
+								nl := strings.IndexByte(text, '\n')
+								var ln string
+								if nl >= 0 {
+									ln, text = text[:nl], text[nl+1:]
+								} else {
+									ln, text = text, ""
+								}
+								if len(ln) <= maxTokenizeLine {
+									toks, state = l.Tokenizer.Tokenize(ln, state, toks[:0])
+								}
+								nextLine := i + 1
+								if nextLine >= suffixLine && nextLine < len(c.states) && c.states[nextLine] == state {
+									converged = true
+									break
+								}
+								if nextLine < len(c.states) {
+									c.states[nextLine] = state
+								} else {
+									c.states = append(c.states, state)
+								}
 							}
 						}
 						if converged {
@@ -904,7 +1484,20 @@ func propagateLineStates(states []uint64, snap editor.Snapshot, t editor.Tokeniz
 	var toks []editor.Token
 	for i := from; i < to; {
 		end := min(i+256, to)
-		text := snap.Slice(snap.LineStart(i), snap.LineStart(end))
+		startOff, endOff := snap.LineStart(i), snap.LineStart(end)
+		if endOff-startOff > 64<<10 {
+			for ; i < end; i++ {
+				ls, le := snap.LineStart(i), snap.LineEnd(i)
+				if le-ls <= maxTokenizeLine {
+					toks, state = t.Tokenize(snap.Slice(ls, le), state, toks[:0])
+				}
+				if keep {
+					states = append(states, state)
+				}
+			}
+			continue
+		}
+		text := snap.Slice(startOff, endOff)
 		for ; i < end; i++ {
 			nl := strings.IndexByte(text, '\n')
 			var ln string
@@ -937,19 +1530,18 @@ func inCommentAt(b *editor.Buffer, p editor.Pos, cache *lexCache) bool {
 	if p.Line < 0 || p.Line >= snap.LineCount() {
 		return false
 	}
-	state := cache.stateAt(snap, l, p.Line)
-	col := max(0, p.Col)
-	if col == 0 && state == 0 {
+	lineStart, lineEnd := snap.LineStart(p.Line), snap.LineEnd(p.Line)
+	col := min(max(0, p.Col), lineEnd-lineStart)
+	if col > maxTokenizeLine {
 		return false
 	}
-	line := snap.Line(p.Line)
-	col = min(col, len(line))
-	if col > maxTokenizeLine {
+	state := cache.stateAt(snap, l, p.Line)
+	if col == 0 && state == 0 {
 		return false
 	}
 	// Append a space so a caret right after a closing delimiter (e.g. */) is
 	// classified outside the comment while col == 0 inside one stays a comment.
-	toks, _ := l.Tokenizer.Tokenize(line[:col]+" ", state, nil)
+	toks, _ := l.Tokenizer.Tokenize(snap.Slice(lineStart, lineStart+col)+" ", state, nil)
 	return len(toks) > 0 && toks[len(toks)-1].End >= col+1 && toks[len(toks)-1].Kind == editor.TokenComment
 }
 
@@ -959,10 +1551,25 @@ func inCommentAt(b *editor.Buffer, p editor.Pos, cache *lexCache) bool {
 func sameWords(st *editor.State, prefix string) bool {
 	b := st.Buffer
 	chars := wordChars(b)
+	tbl := makeASCIIWordTable(chars)
+	for i := 0; i < len(prefix); {
+		if c := prefix[i]; c < utf8.RuneSelf {
+			if !tbl[c] {
+				return false
+			}
+			i++
+			continue
+		}
+		r, rw := utf8.DecodeRuneInString(prefix[i:])
+		if !isWordRune(r, chars) {
+			return false
+		}
+		i += rw
+	}
+	snap := b.Snapshot()
 	for _, s := range st.Selections() {
-		p := b.Pos(s.Head)
-		line := b.Line(p.Line)
-		if line[wordStart(line, p.Col, chars):p.Col] != prefix {
+		start := s.Head - len(prefix)
+		if start < 0 || !snapshotMatchesAt(snap, start, prefix) || snapshotWordBefore(snap, start, chars, &tbl) {
 			return false
 		}
 	}
