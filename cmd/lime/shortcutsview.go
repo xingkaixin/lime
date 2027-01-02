@@ -307,6 +307,78 @@ func (a *app) shortcutsBar() {
 	})
 }
 
+type cachedShortcut struct {
+	id      string
+	name    string
+	nameLow string
+	enLow   string
+}
+
+type cachedShortcutGroup struct {
+	enTitle string
+	title   string
+	items   []cachedShortcut
+}
+
+var (
+	shortcutCacheLocale string
+	shortcutCacheGroups []cachedShortcutGroup
+)
+
+func cachedShortcuts(loc string) []cachedShortcutGroup {
+	if shortcutCacheGroups != nil && shortcutCacheLocale == loc {
+		return shortcutCacheGroups
+	}
+	tx, en := locales.In(loc), locales.In("en")
+	groups := make([]cachedShortcutGroup, len(shortcutGroups))
+	for i, g := range shortcutGroups {
+		items := make([]cachedShortcut, len(g.items))
+		for j, s := range g.items {
+			name := s.name(tx)
+			items[j] = cachedShortcut{
+				id:      s.id,
+				name:    name,
+				nameLow: strings.ToLower(name),
+				enLow:   strings.ToLower(s.name(en)),
+			}
+		}
+		groups[i] = cachedShortcutGroup{
+			enTitle: g.title(en),
+			title:   g.title(tx),
+			items:   items,
+		}
+	}
+	shortcutCacheLocale = loc
+	shortcutCacheGroups = groups
+	return groups
+}
+
+type shortcutItemKind uint8
+
+const (
+	scItemHeading shortcutItemKind = iota
+	scItemRow
+	scItemEmpty
+	scItemConflictHead
+	scItemConflictFoot
+)
+
+type shortcutItemKey struct {
+	kind shortcutItemKind
+	id   string
+}
+
+type shortcutListItem struct {
+	kind          shortcutItemKind
+	keyID         string
+	id            string
+	name          string
+	group         string
+	allowRecord   bool
+	conflictKey   appKey
+	conflictCount int
+}
+
 func (a *app) shortcutsPage() {
 	p := &a.prefs
 	p.ensure()
@@ -317,14 +389,80 @@ func (a *app) shortcutsPage() {
 			a.stopRecording()
 		}
 	})
-	ui.Dynamic(func() {
-		a.l.rev.Get()
-		if p.conflictsSig.Get() {
-			a.conflictList()
-		} else {
-			a.shortcutList(p.querySig.Get())
-		}
+	recID := ui.NewMemo(func() string {
+		p.recRev.Get()
+		return p.rec.id
 	})
+	recSel := ui.NewSelector(recID)
+
+	var cachedItems []shortcutListItem
+	itemsMemo := ui.NewMemoFunc(func() []shortcutListItem {
+		var next []shortcutListItem
+		if p.conflictsSig.Get() {
+			a.l.rev.Get()
+			next = a.buildConflictItems()
+		} else {
+			next = a.buildShortcutItems(p.querySig.Get())
+		}
+		if slices.Equal(cachedItems, next) {
+			return cachedItems
+		}
+		cachedItems = next
+		return cachedItems
+	}, slices.Equal)
+
+	ui.List(itemsMemo, func(it shortcutListItem) shortcutItemKey {
+		return shortcutItemKey{kind: it.kind, id: it.keyID}
+	}, func(it shortcutListItem, lr ui.ListRow) {
+		switch it.kind {
+		case scItemHeading:
+			ui.Column().Style(
+				style.Width(style.Fill),
+				style.Dynamic(func() style.Attr {
+					top := float32(20)
+					if lr.Index() == 0 {
+						top = 0
+					}
+					return style.Padding(top, 0, 10, 0)
+				}),
+			).Children(func() {
+				a.heading(it.name, nil)
+			})
+		case scItemConflictHead:
+			ui.Row().Style(
+				style.Width(style.Fill), style.Gap(8), style.Align(style.Center),
+				style.Dynamic(func() style.Attr {
+					top := float32(20)
+					if lr.Index() == 0 {
+						top = 0
+					}
+					return style.Padding(top, 0, 10, 0)
+				}),
+			).Children(func() {
+				a.keyChip("", it.conflictKey, nil)
+				ui.Text(locales.SettingsShortcutsCommands(it.conflictCount)).Style(style.Dynamic(func() style.Attr {
+					a.l.rev.Get()
+					return style.Of(style.FontSize(a.uiFontSize(-1)), style.TextColor(a.scheme.chrome().muted))
+				}))
+			})
+		case scItemRow:
+			a.shortcutRow(it, lr, itemsMemo, recSel)
+		case scItemEmpty:
+			ui.Text(locales.SettingsShortcutsNone()).Style(style.TextColor(func() style.Color {
+				a.l.rev.Get()
+				return a.scheme.chrome().muted
+			}))
+		case scItemConflictFoot:
+			ui.Column().Style(style.Width(style.Fill), style.Padding(20, 0, 0, 0)).Children(func() {
+				ui.Text(locales.SettingsShortcutsResolve()).Style(style.Dynamic(func() style.Attr {
+					a.l.rev.Get()
+					return style.Of(style.FontSize(a.uiFontSize(-1)), style.TextColor(a.scheme.chrome().muted))
+				}))
+			})
+		}
+	}).EstimatedRowHeight(36).MadeWhileShown(func(shortcutListItem) bool { return true }).
+		RowStyle(style.Of(style.Padding(0), style.Radius(0))).
+		Style(style.Width(style.Fill))
 }
 
 func (a *app) shortcutVisible(id string) bool {
@@ -337,73 +475,81 @@ func (a *app) shortcutVisible(id string) bool {
 		}
 		return false
 	}
-	tx, en := locales.In(i18n.Locale()), locales.In("en")
 	q := strings.ToLower(strings.TrimSpace(a.prefs.querySig.Peek()))
-	for _, g := range shortcutGroups {
+	for _, g := range cachedShortcuts(i18n.Locale()) {
 		for _, s := range g.items {
 			if s.id == id {
-				return q == "" || strings.Contains(strings.ToLower(s.name(tx)), q) || strings.Contains(strings.ToLower(s.name(en)), q)
+				return q == "" || strings.Contains(s.nameLow, q) || strings.Contains(s.enLow, q)
 			}
 		}
 	}
 	return false
 }
 
-func (a *app) shortcutList(query string) {
-	tx, en := locales.In(i18n.Locale()), locales.In("en")
+func (a *app) buildShortcutItems(query string) []shortcutListItem {
+	groups := cachedShortcuts(i18n.Locale())
 	q := strings.ToLower(strings.TrimSpace(query))
-	found := false
-	for _, g := range shortcutGroups {
-		var items []shortcut
+	out := make([]shortcutListItem, 0, 64)
+	for _, g := range groups {
+		addedHead := false
 		for _, s := range g.items {
-			if q == "" || strings.Contains(strings.ToLower(s.name(tx)), q) || strings.Contains(strings.ToLower(s.name(en)), q) {
-				items = append(items, s)
+			if q == "" || strings.Contains(s.nameLow, q) || strings.Contains(s.enLow, q) {
+				if !addedHead {
+					out = append(out, shortcutListItem{
+						kind:  scItemHeading,
+						keyID: g.enTitle,
+						name:  g.title,
+					})
+					addedHead = true
+				}
+				out = append(out, shortcutListItem{
+					kind:        scItemRow,
+					keyID:       s.id,
+					id:          s.id,
+					name:        s.name,
+					allowRecord: true,
+				})
 			}
 		}
-		if len(items) == 0 {
-			continue
-		}
-		found = true
-		ui.Column().Key(g.title(en)).Style(style.Width(style.Fill), style.Gap(10)).Children(func() {
-			a.heading(g.title(tx), nil)
-			a.settingsGroup(func() {
-				for _, s := range items {
-					a.shortcutRow(s.id, s.name(tx), "", true)
-				}
-			})
-		})
 	}
-	if !found {
-		ui.Text(locales.SettingsShortcutsNone()).Style(style.TextColor(func() style.Color {
-			a.l.rev.Get()
-			return a.scheme.chrome().muted
-		}))
+	if len(out) == 0 {
+		out = append(out, shortcutListItem{kind: scItemEmpty, keyID: "empty"})
 	}
+	return out
 }
 
-func (a *app) conflictList() {
-	ch := a.scheme.chrome()
+func (a *app) buildConflictItems() []shortcutListItem {
 	km := a.l.keys
 	tx := locales.In(i18n.Locale())
 	seen := map[string]bool{}
-	for _, k := range a.conflictKeys() {
-		ui.Column().Key(k.spec()).Style(style.Width(style.Fill), style.Gap(10)).Children(func() {
-			ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-				a.keyChip("", k, nil)
-				ui.Text(locales.SettingsShortcutsCommands(len(km.users[k]))).Style(style.FontSize(a.uiFontSize(-1)), style.TextColor(ch.muted))
-			})
-			a.settingsGroup(func() {
-				for _, id := range km.users[k] {
-					s, g := shortcutNamed(id)
-					// A command in two conflicts records in its first row.
-					allow := !seen[id]
-					seen[id] = true
-					a.shortcutRow(id, s.name(tx), g.title(tx), allow)
-				}
-			})
+	keys := a.conflictKeys()
+	out := make([]shortcutListItem, 0, len(keys)*3+1)
+	for _, k := range keys {
+		spec := k.spec()
+		users := km.users[k]
+		out = append(out, shortcutListItem{
+			kind:          scItemConflictHead,
+			keyID:         spec,
+			conflictKey:   k,
+			conflictCount: len(users),
 		})
+		for _, id := range users {
+			s, g := shortcutNamed(id)
+			// A command in two conflicts records in its first row.
+			allow := !seen[id]
+			seen[id] = true
+			out = append(out, shortcutListItem{
+				kind:        scItemRow,
+				keyID:       spec + "\x00" + id,
+				id:          id,
+				name:        s.name(tx),
+				group:       g.title(tx),
+				allowRecord: allow,
+			})
+		}
 	}
-	ui.Text(locales.SettingsShortcutsResolve()).Style(style.FontSize(a.uiFontSize(-1)), style.TextColor(ch.muted))
+	out = append(out, shortcutListItem{kind: scItemConflictFoot, keyID: "resolve"})
+	return out
 }
 
 func (a *app) conflictKeys() []appKey {
@@ -421,36 +567,63 @@ func (a *app) conflictKeys() []appKey {
 	return keys
 }
 
-func (a *app) shortcutRow(id, name, group string, allowRecord bool) {
-	ch := a.scheme.chrome()
-	km := a.l.keys
+func (a *app) shortcutRow(it shortcutListItem, lr ui.ListRow, itemsMemo *ui.Memo[[]shortcutListItem], recSel *ui.Selector[string]) {
+	id, name, group, allowRecord := it.id, it.name, it.group, it.allowRecord
 	hovered := ui.NewSignal(false)
 	isRecording := func() bool {
 		if !allowRecord {
 			return false
 		}
-		a.prefs.recRev.Get()
-		return a.prefs.rec.id == id
+		return recSel.Is(id)
 	}
 	isHovered := func() bool {
 		return hovered.Get() && !isRecording()
 	}
-	row := ui.Column().Key(id).OnHover(func(in bool) { hovered.Set(in) }).Style(
+	isModified := func() bool {
+		a.l.rev.Get()
+		return a.l.keys.changed[id]
+	}
+	hasKeys := func() bool {
+		a.l.rev.Get()
+		return len(a.l.keys.keys[id]) > 0
+	}
+
+	row := ui.Column().OnHover(func(in bool) { hovered.Set(in) }).Style(
 		style.Width(style.Fill),
 		style.MinHeight(36),
 		style.Padding(7, 10, 7, 14),
 		style.Gap(8),
+		style.Overflow(style.Clip),
 		colorFadeAnim,
 		style.Dynamic(func() style.Attr {
 			a.l.rev.Get()
-			c := a.scheme.chrome()
+			items := itemsMemo.Get()
+			idx := lr.Index()
+			first := idx <= 0 || idx >= len(items) || items[idx-1].kind != scItemRow
+			last := idx < 0 || idx+1 >= len(items) || items[idx+1].kind != scItemRow
+			ch := a.scheme.chrome()
+			bg := ch.panel.Mix(ch.text, 0.035)
 			switch {
 			case isRecording():
-				return style.Background(a.scheme.accent.Alpha(0.06))
+				bg = bg.Mix(a.scheme.accent, 0.06)
 			case hovered.Get():
-				return style.Background(c.panel.Mix(c.text, 0.04))
+				bg = ch.panel.Mix(ch.text, 0.075)
 			}
-			return style.Of()
+			var rad style.Attr
+			switch {
+			case first && last:
+				rad = style.Radius(8)
+			case first:
+				rad = style.Radius(8, 8, 0, 0)
+			case last:
+				rad = style.Radius(0, 0, 8, 8)
+			default:
+				rad = style.Radius(0)
+			}
+			if first {
+				return style.Of(style.Background(bg), rad, style.BorderWidth(0))
+			}
+			return style.Of(style.Background(bg), rad, style.BorderWidth(1, 0, 0, 0), style.BorderColor(style.Palette.Text.Alpha(0.09)))
 		}),
 	)
 	row.Children(func() {
@@ -458,28 +631,54 @@ func (a *app) shortcutRow(id, name, group string, allowRecord bool) {
 			ui.Row().Style(style.Grow(1), style.MinWidth(0), style.Gap(8), style.Align(style.Center)).Children(func() {
 				ui.Text(name).Style(style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1), style.MinWidth(0))
 				if group != "" {
-					ui.Text(group).Style(style.FontSize(a.uiFontSize(-1)), style.TextColor(ch.muted), style.SingleLine(true), style.NoShrink(true))
+					ui.Text(group).Style(
+						style.SingleLine(true), style.NoShrink(true),
+						style.Dynamic(func() style.Attr {
+							a.l.rev.Get()
+							return style.Of(style.FontSize(a.uiFontSize(-1)), style.TextColor(a.scheme.chrome().muted))
+						}),
+					)
 				}
 			})
 			ui.Row().Style(style.NoShrink(true), style.Gap(8), style.Align(style.Center)).Children(func() {
-				if km.changed[id] {
+				ui.Show(isModified, func() {
 					ui.Row().Style(style.Gap(4), style.Align(style.Center), style.NoShrink(true)).Children(func() {
-						ui.Box().Style(style.Width(5), style.Height(5), style.Radius(3), style.Background(a.scheme.accent))
-						ui.Text(locales.SettingsShortcutModified()).Style(style.FontSize(a.uiFontSize(-2)), style.TextColor(a.scheme.accent), style.SingleLine(true))
+						ui.Box().Style(style.Width(5), style.Height(5), style.Radius(3), style.Background(func() style.Color {
+							a.l.rev.Get()
+							return a.scheme.accent
+						}))
+						ui.Text(locales.SettingsShortcutModified()).Style(
+							style.SingleLine(true),
+							style.Dynamic(func() style.Attr {
+								a.l.rev.Get()
+								return style.Of(style.FontSize(a.uiFontSize(-2)), style.TextColor(a.scheme.accent))
+							}),
+						)
 					})
-				}
+				})
 				ui.Row().Style(style.NoShrink(true), style.Gap(6), style.Align(style.Center)).Children(func() {
-					for _, k := range km.keys[id] {
-						a.keyChip(id, k, isHovered)
-					}
+					ui.Show(hasKeys, func() {
+						var prevKeys []appKey
+						rowKeys := ui.NewMemoFunc(func() []appKey {
+							a.l.rev.Get()
+							ks := a.l.keys.keys[id]
+							if !slices.Equal(prevKeys, ks) {
+								prevKeys = slices.Clone(ks)
+							}
+							return prevKeys
+						}, slices.Equal)
+						ui.For(rowKeys, func(k appKey) string { return k.spec() }, func(k appKey) {
+							a.keyChip(id, k, isHovered)
+						})
+					})
 					ui.Show(isRecording, func() {
 						a.recorder(id, name)
 					})
 					ui.Show(isHovered, func() {
 						a.iconButton(plusIcon, locales.SettingsShortcutAdd(), func() { a.startRecording(id) })
-						if km.changed[id] {
+						ui.Show(isModified, func() {
 							a.iconButton(resetIcon, locales.SettingsShortcutReset(), func() { a.l.setKeys(id, nil) })
-						}
+						})
 					})
 				})
 			})
@@ -491,36 +690,58 @@ func (a *app) shortcutRow(id, name, group string, allowRecord bool) {
 }
 
 func (a *app) keyChip(id string, k appKey, removable func() bool) {
-	ch := a.scheme.chrome()
-	fg, bg := ch.sub, ch.text.Alpha(0.075)
-	conflict := a.l.keys.conflicted(k)
-	var borderAttr style.Attr
-	if conflict {
-		d := a.scheme.danger()
-		fg, bg = d, d.Alpha(0.10)
-		borderAttr = style.Of(style.BorderWidth(1), style.BorderColor(d.Alpha(0.45)))
+	isConflict := ui.NewMemo(func() bool {
+		a.l.rev.Get()
+		return a.l.keys.conflicted(k)
+	})
+	colors := func() (fg, bg style.Color, conflict bool) {
+		a.l.rev.Get()
+		ch := a.scheme.chrome()
+		fg, bg = ch.sub, ch.text.Alpha(0.075)
+		conflict = isConflict.Get()
+		if conflict {
+			d := a.scheme.danger()
+			fg, bg = d, d.Alpha(0.10)
+		}
+		return
 	}
-	small := a.uiFontSize(-1)
 	ui.Row().Key(k.spec()).Style(
-		style.Height(max(22, small+10)),
 		style.Gap(4),
 		style.Radius(5),
-		borderAttr,
-		style.Background(bg),
 		style.Align(style.Center),
 		style.NoShrink(true),
 		style.Dynamic(func() style.Attr {
+			fg, bg, conflict := colors()
+			small := a.uiFontSize(-1)
 			end := float32(7)
 			if removable != nil && removable() {
 				end = 3
 			}
-			return style.Padding(0, end, 0, 7)
+			borderAttr := style.Of(style.BorderWidth(0), style.BorderColor(style.Transparent))
+			if conflict {
+				borderAttr = style.Of(style.BorderWidth(1), style.BorderColor(fg.Alpha(0.45)))
+			}
+			return style.Of(
+				style.Height(max(22, small+10)),
+				style.Background(bg),
+				style.Padding(0, end, 0, 7),
+				borderAttr,
+			)
 		}),
 	).Children(func() {
-		if conflict {
-			ui.Icon(warningIcon).Style(style.Width(11), style.Height(11), style.TextColor(fg))
-		}
-		ui.Text(k.String()).Style(style.FontSize(small), style.TextColor(fg), style.SingleLine(true))
+		ui.Show(isConflict, func() {
+			ui.Icon(warningIcon).Style(style.Width(11), style.Height(11), style.TextColor(func() style.Color {
+				fg, _, _ := colors()
+				return fg
+			}))
+		})
+		ui.Text(k.String()).Style(
+			style.SingleLine(true),
+			style.Dynamic(func() style.Attr {
+				fg, _, _ := colors()
+				return style.Of(style.FontSize(a.uiFontSize(-1)), style.TextColor(fg))
+			}),
+		)
 		if removable == nil {
 			return
 		}
@@ -532,11 +753,17 @@ func (a *app) keyChip(id string, k appKey, removable func() bool) {
 				style.Align(style.Center),
 				style.Justify(style.Center),
 				colorFadeAnim,
-				style.Hover(style.Background(fg.Alpha(0.12))),
+				style.Dynamic(func() style.Attr {
+					fg, _, _ := colors()
+					return style.Hover(style.Background(fg.Alpha(0.12)))
+				}),
 			).Label(locales.SettingsShortcutRemove(k.String())).OnClick(func() {
 				a.l.setKeys(id, a.l.keys.without(id, k))
 			}).Children(func() {
-				ui.Icon(closeIcon).Style(style.Width(10), style.Height(10), style.TextColor(fg.Mix(bg, 0.3)))
+				ui.Icon(closeIcon).Style(style.Width(10), style.Height(10), style.TextColor(func() style.Color {
+					fg, bg, _ := colors()
+					return fg.Mix(bg, 0.3)
+				}))
 			})
 		})
 	})
