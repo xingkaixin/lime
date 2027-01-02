@@ -29,13 +29,23 @@ type item struct {
 	path                       string
 }
 
+type panelRow struct {
+	idx    int
+	label  string
+	detail string
+	hint   string
+}
+
 type panel struct {
 	query       string
 	querySig    *ui.Signal[string]
+	selSig      *ui.Signal[int]
+	listRev     *ui.Signal[uint64]
 	placeholder string
 	list        func(query string) []item
 	cancel      func()
 	shown       []item
+	rows        []panelRow
 	listed      string
 	loading     bool
 	stale       bool
@@ -97,6 +107,28 @@ func (p *panel) preview() {
 	}
 }
 
+func (p *panel) syncRows() bool {
+	if len(p.rows) == len(p.shown) {
+		same := true
+		for i, it := range p.shown {
+			r := p.rows[i]
+			if r.idx != i || r.label != it.label || r.detail != it.detail || r.hint != it.hint {
+				same = false
+				break
+			}
+		}
+		if same {
+			return false
+		}
+	}
+	rows := make([]panelRow, len(p.shown))
+	for i, it := range p.shown {
+		rows[i] = panelRow{idx: i, label: it.label, detail: it.detail, hint: it.hint}
+	}
+	p.rows = rows
+	return true
+}
+
 func (a *app) movePanel(step int) {
 	p := a.panel
 	if p == nil {
@@ -105,8 +137,10 @@ func (a *app) movePanel(step int) {
 	if n := len(p.shown); n > 0 {
 		p.sel = ((p.sel+step)%n + n) % n
 		p.reveal = true
+		if p.selSig != nil {
+			p.selSig.Set(p.sel)
+		}
 		p.preview()
-		a.touchPanel()
 	}
 }
 
@@ -218,15 +252,45 @@ const (
 // them: more for runs and for the starts of words. Spaces in q match
 // anything.
 type fuzzyQuery struct {
-	raw      string
-	qb       []byte
-	mask     uint64
-	ascii    bool
-	maxScore int
+	raw       string
+	qb        []byte
+	qr        []rune
+	firstUTF8 []string
+	mask      uint64
+	ascii     bool
+	maxScore  int
+}
+
+// lowerEquivUTF8 returns the UTF-8 encodings of every Unicode rune x whose
+// unicode.ToLower(x) equals lowerR (or nil for RuneError, which matches invalid bytes).
+func lowerEquivUTF8(lowerR rune) []string {
+	if lowerR == utf8.RuneError {
+		return nil
+	}
+	var out []string
+	for f := lowerR; ; {
+		if unicode.ToLower(f) == lowerR {
+			out = append(out, string(f))
+		}
+		f = unicode.SimpleFold(f)
+		if f == lowerR {
+			break
+		}
+	}
+	if lowerR == 'i' {
+		// U+0130 ('İ') is the only Unicode rune with ToLower(r)==r0 outside SimpleFold(r0).
+		out = append(out, "\u0130")
+	}
+	return out
 }
 
 func prepareFuzzyQuery(q string) fuzzyQuery {
-	fq := fuzzyQuery{raw: q, ascii: true, qb: make([]byte, 0, len(q))}
+	fq := fuzzyQuery{
+		raw:   q,
+		ascii: true,
+		qb:    make([]byte, 0, len(q)),
+		qr:    make([]rune, 0, len(q)),
+	}
 	m := 0
 	for _, r := range q {
 		if r == ' ' {
@@ -235,6 +299,7 @@ func prepareFuzzyQuery(q string) fuzzyQuery {
 		m++
 		// Lowercase before testing for ASCII so K can match k.
 		r = unicode.ToLower(r)
+		fq.qr = append(fq.qr, r)
 		if r >= utf8.RuneSelf {
 			fq.ascii = false
 			continue
@@ -245,6 +310,7 @@ func prepareFuzzyQuery(q string) fuzzyQuery {
 	if m > 0 {
 		// A word start earns four points, then each consecutive match earns five.
 		fq.maxScore = (5*m - 1) * 100
+		fq.firstUTF8 = lowerEquivUTF8(fq.qr[0])
 	}
 	return fq
 }
@@ -260,9 +326,22 @@ func (fq *fuzzyQuery) canBeat(s string, ascii bool, bonus, minScore int) bool {
 
 func (fq *fuzzyQuery) match(s string) (int, bool) {
 	if !fq.ascii {
-		return fuzzyRunes(fq.raw, s)
+		return fuzzyRunesPrepared(fq.qr, fq.firstUTF8, s)
 	}
-	return fuzzyBytes(fq.raw, fq.qb, s)
+	return fuzzyBytesPrepared(fq.qr, fq.firstUTF8, fq.qb, s)
+}
+
+func (fq *fuzzyQuery) matchKnownASCII(s string, sASCII bool) (int, bool) {
+	if !fq.ascii {
+		if sASCII {
+			return 0, false
+		}
+		return fuzzyRunesPrepared(fq.qr, fq.firstUTF8, s)
+	}
+	if sASCII {
+		return fuzzyBytes(fq.raw, fq.qb, s)
+	}
+	return fuzzyRunesPrepared(fq.qr, fq.firstUTF8, s)
 }
 
 func fuzzy(q, s string) (int, bool) {
@@ -279,6 +358,19 @@ func fuzzy(q, s string) (int, bool) {
 		qb = append(qb, lower(c))
 	}
 	return fuzzyBytes(q, qb, s)
+}
+
+func fuzzyBytesPrepared(qr []rune, firstUTF8 []string, qb []byte, s string) (int, bool) {
+	if len(qb) == 0 {
+		if !isASCII(s) {
+			return -utf8.RuneCountInString(s), true
+		}
+		return -len(s), true
+	}
+	if !isASCII(s) {
+		return fuzzyRunesPrepared(qr, firstUTF8, s)
+	}
+	return fuzzyBytes("", qb, s)
 }
 
 func fuzzyBytes(q string, qb []byte, s string) (int, bool) {
@@ -419,23 +511,122 @@ func fuzzyGreedyBytes(qb []byte, s string) int {
 }
 
 func fuzzyRunes(q, s string) (int, bool) {
-	var qr []rune
+	var qrStack [64]rune
+	qr := qrStack[:0]
 	for _, r := range q {
 		if r == ' ' {
 			continue
 		}
 		qr = append(qr, unicode.ToLower(r))
 	}
-	sr := []rune(s)
-	m, n := len(qr), len(sr)
-	if m == 0 {
-		return -n, true
+	var firstUTF8 []string
+	if len(qr) > 0 {
+		firstUTF8 = lowerEquivUTF8(qr[0])
 	}
-	sl := make([]rune, n)
+	return fuzzyRunesPrepared(qr, firstUTF8, s)
+}
+
+func fuzzyRunesPrepared(qr []rune, firstUTF8 []string, s string) (int, bool) {
+	m := len(qr)
+	if m == 0 {
+		return -utf8.RuneCountInString(s), true
+	}
+	// Zero-allocation UTF-8 subsequence pre-check before decoding sr/sl.
+	startByte, firstW := -1, 0
+	if len(firstUTF8) == 1 {
+		f0 := firstUTF8[0]
+		if len(f0) == 1 {
+			startByte = strings.IndexByte(s, f0[0])
+		} else {
+			startByte = strings.Index(s, f0)
+		}
+		if startByte < 0 {
+			return 0, false
+		}
+		firstW = len(f0)
+	} else if len(firstUTF8) > 1 {
+		for _, f := range firstUTF8 {
+			var idx int
+			if len(f) == 1 {
+				idx = strings.IndexByte(s, f[0])
+			} else {
+				idx = strings.Index(s, f)
+			}
+			if idx >= 0 && (startByte < 0 || idx < startByte) {
+				startByte = idx
+				firstW = len(f)
+			}
+		}
+		if startByte < 0 {
+			return 0, false
+		}
+	} else {
+		q0 := qr[0]
+		for pos := 0; pos < len(s); {
+			r, w := utf8.DecodeRuneInString(s[pos:])
+			if unicode.ToLower(r) == q0 {
+				startByte, firstW = pos, w
+				break
+			}
+			pos += w
+		}
+		if startByte < 0 {
+			return 0, false
+		}
+	}
+	if m > 1 {
+		pos := startByte + firstW
+		qi := 1
+		for qi < m && pos < len(s) {
+			want := qr[qi]
+			c := s[pos]
+			if c < utf8.RuneSelf {
+				if rune(lower(c)) == want {
+					qi++
+				}
+				pos++
+				continue
+			}
+			r, w := utf8.DecodeRuneInString(s[pos:])
+			if unicode.ToLower(r) == want {
+				qi++
+			}
+			pos += w
+		}
+		if qi < m {
+			return 0, false
+		}
+	}
+
+	var srStack, slStack [256]rune
+	var sr, sl []rune
+	if len(s) <= len(srStack) {
+		sr, sl = srStack[:0], slStack[:0]
+	} else {
+		nRunes := utf8.RuneCountInString(s)
+		if nRunes <= len(srStack) {
+			sr, sl = srStack[:0], slStack[:0]
+		} else {
+			sr = make([]rune, 0, nRunes)
+			sl = make([]rune, 0, nRunes)
+		}
+	}
 	lo, qi := -1, 0
-	for i, r := range sr {
-		lr := unicode.ToLower(r)
-		sl[i] = lr
+	for pos := 0; pos < len(s); {
+		var r, lr rune
+		if c := s[pos]; c < utf8.RuneSelf {
+			r = rune(c)
+			lr = rune(lower(c))
+			pos++
+		} else {
+			var w int
+			r, w = utf8.DecodeRuneInString(s[pos:])
+			lr = unicode.ToLower(r)
+			pos += w
+		}
+		i := len(sr)
+		sr = append(sr, r)
+		sl = append(sl, lr)
 		if qi < m && lr == qr[qi] {
 			if qi == 0 {
 				lo = i
@@ -443,6 +634,7 @@ func fuzzyRunes(q, s string) (int, bool) {
 			qi++
 		}
 	}
+	n := len(sr)
 	if qi < m {
 		return 0, false
 	}
@@ -463,11 +655,20 @@ func fuzzyRunes(q, s string) (int, bool) {
 	if m*w > fuzzyDPLimit {
 		return fuzzyGreedyRunes(qr, sr, sl), true
 	}
-	d, best := make([]int, w), make([]int, w)
-	bonus := make([]int8, w)
+	var dStack, mStack [256]int
+	var bStack [256]int8
+	var d, best []int
+	var bonus []int8
+	if w <= len(dStack) {
+		d, best, bonus = dStack[:w], mStack[:w], bStack[:w]
+	} else {
+		d, best, bonus = make([]int, w), make([]int, w), make([]int8, w)
+	}
 	for k := 0; k < w; k++ {
 		if isBoundaryRune(sr, lo+k) {
 			bonus[k] = 3
+		} else {
+			bonus[k] = 0
 		}
 	}
 	curM := fuzzyNegInf
@@ -764,15 +965,15 @@ func scoreGotoFile(fq *fuzzyQuery, f *gotoFile, minScore int) (int, bool) {
 	if fq.raw == "" {
 		return 0, true
 	}
-	if f.labelMask&fq.mask == fq.mask && fq.canBeat(f.label, f.labelASCII, nameMatchBonus, minScore) {
-		if s, ok := fq.match(f.label); ok {
+	if (fq.ascii || !f.labelASCII) && f.labelMask&fq.mask == fq.mask && fq.canBeat(f.label, f.labelASCII, nameMatchBonus, minScore) {
+		if s, ok := fq.matchKnownASCII(f.label, f.labelASCII); ok {
 			return s + nameMatchBonus, true
 		}
 	}
-	if f.detailMask&fq.mask != fq.mask || !fq.canBeat(f.detail, f.detailASCII, 0, minScore) {
+	if (!fq.ascii && f.detailASCII) || f.detailMask&fq.mask != fq.mask || !fq.canBeat(f.detail, f.detailASCII, 0, minScore) {
 		return 0, false
 	}
-	return fq.match(f.detail)
+	return fq.matchKnownASCII(f.detail, f.detailASCII)
 }
 
 func parseGotoInt(s string) (int, bool) {
@@ -816,18 +1017,38 @@ func parseGotoLoc(query string) (name string, line, col int, hasColon bool) {
 	return head, n, 0, true
 }
 
+func gotoNeedsProjectFiles(q string) bool {
+	if at := strings.LastIndexByte(q, '@'); at >= 0 {
+		return at > 0
+	}
+	if name, _, _, hasColon := parseGotoLoc(q); hasColon && name == "" {
+		return false
+	}
+	return true
+}
+
 // showGoto opens Goto Anything with query, as ":" for Goto Line or "@"
 // for Goto Symbol: the open files and the project's, with ":line[:col]"
 // or "@symbol" after a name or alone.
 func (a *app) showGoto(query string) {
-	if len(a.proj.folders) > 0 {
-		a.indexFolders()
+	indexed := len(a.proj.folders) == 0
+	ensureIndexed := func() {
+		if !indexed && len(a.proj.folders) > 0 {
+			indexed = true
+			a.indexFolders()
+		}
+	}
+	if gotoNeedsProjectFiles(query) {
+		ensureIndexed()
 	}
 	var syms symbolFile
 	var files gotoCache
 	p := &panel{query: query}
 	p.list = func(q string) []item {
 		p.loading = false
+		if gotoNeedsProjectFiles(q) {
+			ensureIndexed()
+		}
 		return a.gotoList(q, &syms, &files)
 	}
 	a.openPanel(p)
@@ -884,11 +1105,16 @@ func (a *app) gotoItem(f gotoFile, line, col int) item {
 	}}
 }
 
+type diskSymbol struct {
+	sym symbol
+	pos editor.Pos
+}
+
 type symbolFile struct {
 	d            *doc
 	path         string
-	buf          *editor.Buffer
-	syms         []symbol
+	diskSyms     []diskSymbol
+	diskOK       bool
 	gen          int
 	loading      bool
 	resolvedName string
@@ -923,54 +1149,83 @@ func (a *app) symbolList(name, query string, f *symbolFile, cache *gotoCache) []
 	if d != nil && !d.plain() {
 		return nil
 	}
-	var buf *editor.Buffer
-	var syms []symbol
 	if d != nil {
 		if f.d != d || f.path != "" || f.loading {
 			f.gen++
-			f.d, f.path, f.buf, f.syms, f.loading = d, "", nil, nil, false
+			f.d, f.path, f.diskSyms, f.diskOK, f.loading = d, "", nil, false, false
 		}
-		buf = d.st.Buffer
-		syms = cachedSymbols(d)
-	} else if path != "" {
-		if f.d != nil || f.path != path {
-			f.gen++
-			gen, p := f.gen, a.panel
-			f.d, f.path, f.buf, f.syms, f.loading = nil, path, nil, nil, true
-			a.background(func() func() {
-				loaded := readSymbols(path)
-				var found []symbol
-				if loaded != nil {
-					found = symbols(loaded.Language(), loaded.String())
+		buf := d.st.Buffer
+		syms := cachedSymbols(d)
+		var topSyms []symbol
+		fq := prepareFuzzyQuery(query)
+		if query == "" || (fq.ascii && len(fq.qb) == 0) {
+			topSyms = syms[:min(len(syms), maxShown)]
+		} else {
+			topSyms = rankTopPruned(syms, maxShown, func(s *symbol, minScore int) (int, bool) {
+				pad := max(s.level-1, 0) * 2
+				if fq.ascii && isASCII(s.name) && fq.maxScore-len(s.name)-pad <= minScore {
+					return 0, false
 				}
-				return func() {
-					if f.gen != gen || f.path != path {
-						return
-					}
-					f.buf, f.syms, f.loading = loaded, found, false
-					if a.panel == p && p != nil {
-						p.stale = true
-					}
+				score, ok := fq.match(s.name)
+				if !ok {
+					return 0, false
 				}
+				return score - pad, true
 			})
 		}
-		if f.loading && a.panel != nil {
-			a.panel.loading = true
+		items := make([]item, len(topSyms))
+		for i, s := range topSyms {
+			pos, n := buf.Pos(s.at), len(s.name)
+			it := item{label: strings.Repeat("  ", max(s.level-1, 0)) + s.name, pick: func() {
+				a.show(d)
+				selectSymbol(d, pos, n)
+			}}
+			if d == cur {
+				it.preview = func() {
+					if p := a.panel; p.peek == nil {
+						p.peek = &peek{d, d.st.Selections(), d.st.ScrollY()}
+					}
+					selectSymbol(d, pos, n)
+				}
+			}
+			items[i] = it
 		}
-		if f.loading || f.buf == nil {
-			return nil
-		}
-		buf, syms = f.buf, f.syms
+		return items
 	}
-	if buf == nil {
+	if path == "" {
 		return nil
 	}
-	var topSyms []symbol
+	if f.d != nil || f.path != path {
+		f.gen++
+		gen, p := f.gen, a.panel
+		f.d, f.path, f.diskSyms, f.diskOK, f.loading = nil, path, nil, false, true
+		a.background(func() func() {
+			found, ok := readSymbols(path)
+			return func() {
+				if f.gen != gen || f.path != path {
+					return
+				}
+				f.diskSyms, f.diskOK, f.loading = found, ok, false
+				if a.panel == p && p != nil {
+					p.stale = true
+				}
+			}
+		})
+	}
+	if f.loading && a.panel != nil {
+		a.panel.loading = true
+	}
+	if f.loading || !f.diskOK {
+		return nil
+	}
+	syms := f.diskSyms
+	var topSyms []diskSymbol
 	fq := prepareFuzzyQuery(query)
 	if query == "" || (fq.ascii && len(fq.qb) == 0) {
 		topSyms = syms[:min(len(syms), maxShown)]
 	} else {
-		topSyms = rankTopPruned(syms, maxShown, func(s *symbol, minScore int) (int, bool) {
+		topSyms = rankTopPruned(syms, maxShown, func(ds *diskSymbol, minScore int) (int, bool) {
+			s := &ds.sym
 			pad := max(s.level-1, 0) * 2
 			if fq.ascii && isASCII(s.name) && fq.maxScore-len(s.name)-pad <= minScore {
 				return 0, false
@@ -983,44 +1238,53 @@ func (a *app) symbolList(name, query string, f *symbolFile, cache *gotoCache) []
 		})
 	}
 	items := make([]item, len(topSyms))
-	for i, s := range topSyms {
-		pos, n := buf.Pos(s.at), len(s.name)
-		it := item{label: strings.Repeat("  ", max(s.level-1, 0)) + s.name, pick: func() {
-			o := d
-			if o == nil {
-				a.open([]string{path})
-				o = a.docAt(path)
-			}
-			if o != nil {
+	for i, ds := range topSyms {
+		pos, n := ds.pos, len(ds.sym.name)
+		items[i] = item{label: strings.Repeat("  ", max(ds.sym.level-1, 0)) + ds.sym.name, pick: func() {
+			a.open([]string{path})
+			if o := a.docAt(path); o != nil {
 				a.show(o)
 				selectSymbol(o, pos, n)
 			}
 		}}
-		if d != nil && d == cur {
-			it.preview = func() {
-				if p := a.panel; p.peek == nil {
-					p.peek = &peek{d, d.st.Selections(), d.st.ScrollY()}
-				}
-				selectSymbol(d, pos, n)
-			}
-		}
-		items[i] = it
 	}
 	return items
 }
 
-func readSymbols(path string) *editor.Buffer {
+func readSymbols(path string) ([]diskSymbol, bool) {
 	l := editor.LanguageFor(path)
 	if fi, err := os.Stat(path); err != nil || fi.Size() > largeFile || l == nil || fileKind(path) != textDoc {
-		return nil
+		return nil, false
 	}
 	text, err := readText(path)
 	if err != nil {
-		return nil
+		return nil, false
 	}
-	buf := editor.NewBuffer(text)
-	buf.SetLanguage(l)
-	return buf
+	if strings.IndexByte(text, '\r') >= 0 {
+		text = strings.ReplaceAll(text, "\r\n", "\n")
+		text = strings.ReplaceAll(text, "\r", "\n")
+	}
+	found := symbols(l, text)
+	out := make([]diskSymbol, len(found))
+	line, lineStart, at := 0, 0, 0
+	for i, s := range found {
+		target := min(max(s.at, 0), len(text))
+		if target < at {
+			line, lineStart, at = 0, 0, 0
+		}
+		for at < target {
+			j := strings.IndexByte(text[at:target], '\n')
+			if j < 0 {
+				at = target
+				break
+			}
+			line++
+			at += j + 1
+			lineStart = at
+		}
+		out[i] = diskSymbol{sym: s, pos: editor.Pos{Line: line, Col: target - lineStart}}
+	}
+	return out, true
 }
 
 func selectSymbol(d *doc, p editor.Pos, n int) {
@@ -1051,13 +1315,63 @@ func goToLine(d *doc, line, col int) {
 	if line <= 0 {
 		return
 	}
-	ln := min(line, d.st.Buffer.LineCount()) - 1
+	snap := d.st.Buffer.Snapshot()
+	ln := min(line, snap.LineCount()) - 1
 	byteCol := 0
 	if col > 1 {
-		s := d.st.Buffer.Line(ln)
-		for rem := col - 1; rem > 0 && byteCol < len(s); rem-- {
-			_, n := utf8.DecodeRuneInString(s[byteCol:])
-			byteCol += n
+		from, to := snap.LineStart(ln), snap.LineEnd(ln)
+		rem := col - 1
+		if to-from <= rem {
+			byteCol = to - from
+		} else {
+			var carry [utf8.UTFMax]byte
+			carryLen := 0
+			snap.Chunks(from, to, func(chunk string) bool {
+				i := 0
+				if carryLen > 0 {
+					for i < len(chunk) && carryLen < len(carry) && !utf8.RuneStart(chunk[i]) {
+						carry[carryLen] = chunk[i]
+						carryLen++
+						i++
+					}
+					for off := 0; off < carryLen && rem > 0; {
+						_, w := utf8.DecodeRune(carry[off:carryLen])
+						byteCol += w
+						off += w
+						rem--
+					}
+					carryLen = 0
+					if rem == 0 {
+						return false
+					}
+				}
+				for i < len(chunk) && rem > 0 {
+					c := chunk[i]
+					if c < utf8.RuneSelf {
+						byteCol++
+						i++
+						rem--
+						continue
+					}
+					if len(chunk)-i < utf8.UTFMax && !utf8.FullRuneInString(chunk[i:]) {
+						carryLen = copy(carry[:], chunk[i:])
+						return true
+					}
+					_, w := utf8.DecodeRuneInString(chunk[i:])
+					byteCol += w
+					i += w
+					rem--
+				}
+				return rem > 0
+			})
+			if carryLen > 0 && rem > 0 {
+				for off := 0; off < carryLen && rem > 0; {
+					_, w := utf8.DecodeRune(carry[off:carryLen])
+					byteCol += w
+					off += w
+					rem--
+				}
+			}
 		}
 	}
 	d.st.GoTo(editor.Pos{Line: ln, Col: byteCol})
@@ -1163,18 +1477,43 @@ func (a *app) panelView() {
 		if p.querySig == nil {
 			p.querySig = ui.NewSignal(p.query)
 		}
-		ui.Watch(func() string { return p.querySig.Get() }, func(q, _ string) {
-			if p.query != q {
-				p.query = q
-				if p.submit == nil {
-					p.refresh()
-					a.touchPanel()
+		if p.submit == nil {
+			p.refresh()
+			p.syncRows()
+		}
+		if p.selSig == nil {
+			p.selSig = ui.NewSignal(p.sel)
+		}
+		if p.listRev == nil {
+			p.listRev = ui.NewSignal(uint64(0))
+		}
+		type panelSyncKey struct {
+			q     string
+			panel uint64
+			side  uint64
+		}
+		ui.Watch(func() panelSyncKey {
+			return panelSyncKey{
+				q:     p.querySig.Get(),
+				panel: a.panelRev.Get(),
+				side:  a.sideRev.Get(),
+			}
+		}, func(k, _ panelSyncKey) {
+			if a.panel != p {
+				return
+			}
+			if p.query != k.q {
+				p.query = k.q
+			}
+			if p.submit == nil && (p.stale || p.listed != p.query) {
+				p.refresh()
+				changed := p.syncRows()
+				p.selSig.Set(p.sel)
+				if changed {
+					bump(p.listRev)
 				}
 			}
 		})
-		if p.submit == nil {
-			p.refresh()
-		}
 		ui.Overlay(func() {
 			box := ui.Column().Style(
 				style.Position(style.Absolute), style.Top(40),
@@ -1210,51 +1549,79 @@ func (a *app) panelView() {
 				if p.submit != nil {
 					return
 				}
-				ui.Dynamic(func() {
-					a.panelRev.Get()
-					a.sideRev.Get()
-					p.query = p.querySig.Get()
-					p.refresh()
-					s, ch := a.scheme, a.scheme.chrome()
-					if len(p.shown) == 0 {
-						ui.Text(locales.PanelNoMatches()).Style(style.Padding(6, 10), style.Dynamic(func() style.Attr {
-							a.l.rev.Get()
-							c.Theme()
-							return style.Of(style.FontSize(a.uiFontSize(-1)), style.TextColor(a.scheme.chrome().muted))
-						}))
-						return
-					}
-					ui.ScrollView().Style(style.Width(style.Fill), style.MaxHeight(440)).Children(func() {
-						for i, it := range p.shown {
-							idx := i
-							bg := style.Transparent
-							if idx == p.sel {
-								bg = ch.panel.Mix(s.accent, 0.28)
-							}
-							var rowEl ui.Element
-							row := ui.Column().Key(idx).Ref(&rowEl).Style(
-								style.Width(style.Fill), style.Padding(6, 10), style.Gap(2), style.Radius(4),
-								style.Background(bg),
-								style.Hover(style.Background(style.Palette.SurfaceHover)),
-							).Label(it.label).OnClick(func() {
-								p.sel = idx
-								a.pickPanel()
-							})
-							if idx == p.sel && p.reveal {
-								p.reveal = false
-								c.Post(func() { rowEl.ScrollIntoView(ui.ScrollIntoViewOptions{}) })
-							}
-							row.Children(func() {
-								ui.Row().Style(style.Width(style.Fill), style.Gap(12), style.Align(style.Center)).Children(func() {
-									ui.Text(it.label).Style(style.TextColor(ch.text), style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.Shrink(1), style.MinWidth(0))
-									if it.hint != "" {
-										ui.Text(it.hint).Style(style.FontSize(a.uiFontSize(-1)), style.TextColor(ch.muted), style.NoShrink(true))
-									}
-								})
-								if it.detail != "" {
-									ui.Text(it.detail).Style(style.FontSize(a.uiFontSize(-2)), style.TextColor(ch.muted), style.SingleLine(true), style.Ellipsis("…"))
+				selCheck := ui.NewSelector[int](p.selSig)
+				ui.Show(func() bool {
+					p.listRev.Get()
+					return len(p.rows) == 0
+				}, func() {
+					ui.Text(locales.PanelNoMatches()).Style(style.Padding(6, 10), style.Dynamic(func() style.Attr {
+						a.l.rev.Get()
+						c.Theme()
+						return style.Of(style.FontSize(a.uiFontSize(-1)), style.TextColor(a.scheme.chrome().muted))
+					}))
+				}, func() {
+					list := ui.List(func() []panelRow {
+						p.listRev.Get()
+						return p.rows
+					}, func(r panelRow) int {
+						return r.idx
+					}, func(r panelRow, _ ui.ListRow) {
+						rowIdx := r.idx
+						row := ui.Column().Style(
+							style.Width(style.Fill), style.Padding(6, 10), style.Gap(2), style.Radius(4),
+							style.Dynamic(func() style.Attr {
+								a.l.rev.Get()
+								c.Theme()
+								if selCheck.Is(rowIdx) {
+									return style.Background(a.scheme.chrome().panel.Mix(a.scheme.accent, 0.28))
+								}
+								return style.Background(style.Transparent)
+							}),
+							style.Hover(style.Background(style.Palette.SurfaceHover)),
+						).Label(r.label).OnClick(func() {
+							p.sel = rowIdx
+							a.pickPanel()
+						})
+						row.Children(func() {
+							ui.Row().Style(style.Width(style.Fill), style.Gap(12), style.Align(style.Center)).Children(func() {
+								ui.Text(r.label).Style(
+									style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.Shrink(1), style.MinWidth(0),
+									style.TextColor(func() style.Color {
+										a.l.rev.Get()
+										c.Theme()
+										return a.scheme.chrome().text
+									}),
+								)
+								if r.hint != "" {
+									ui.Text(r.hint).Style(
+										style.NoShrink(true),
+										style.Dynamic(func() style.Attr {
+											a.l.rev.Get()
+											c.Theme()
+											return style.Of(style.FontSize(a.uiFontSize(-1)), style.TextColor(a.scheme.chrome().muted))
+										}),
+									)
 								}
 							})
+							if r.detail != "" {
+								ui.Text(r.detail).Style(
+									style.SingleLine(true), style.Ellipsis("…"),
+									style.Dynamic(func() style.Attr {
+										a.l.rev.Get()
+										c.Theme()
+										return style.Of(style.FontSize(a.uiFontSize(-2)), style.TextColor(a.scheme.chrome().muted))
+									}),
+								)
+							}
+						})
+					}).EstimatedRowHeight(44)
+					list.Style(style.Width(style.Fill), style.MaxHeight(440))
+					ui.Effect(func() {
+						sel := p.selSig.Get()
+						p.listRev.Get()
+						if p.reveal {
+							p.reveal = false
+							list.ScrollTo(sel, 0)
 						}
 					})
 				})

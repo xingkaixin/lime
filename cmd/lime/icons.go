@@ -4,6 +4,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"regexp/syntax"
 	"strings"
 	"sync"
 
@@ -160,13 +161,22 @@ func compileIconHints(raw []string) []iconHint {
 }
 
 type iconIndex struct {
-	exact      map[string][]iconLitEntry
-	ext        map[string][]iconLitEntry
-	pathRules  []iconRegexEntry
-	nameRules  []iconRegexEntry
-	compiledMu sync.RWMutex
-	compiled   []*regexp.Regexp
-	partialRe  map[int]*regexp.Regexp
+	exact                map[string][]iconLitEntry
+	ext                  map[string][]iconLitEntry
+	pathRules            []iconRegexEntry
+	pathNameRules        []iconRegexEntry
+	pathFallback         bool
+	pathDirExact         map[string]struct{}
+	pathDirExactMask     [128]uint64
+	pathDirExactLastMask [128]bool
+	pathDirPrefixes      []string
+	pathDirPrefixMask    [128]bool
+	pathDirSuffixes      []string
+	pathDirSuffixMask    [128]bool
+	nameRules            []iconRegexEntry
+	compiledMu           sync.RWMutex
+	compiled             []*regexp.Regexp
+	partialRe            map[int]*regexp.Regexp
 }
 
 func (ix *iconIndex) regex(i int) *regexp.Regexp {
@@ -205,13 +215,59 @@ func (ix *iconIndex) entryRegex(r iconRegexEntry) *regexp.Regexp {
 
 func buildIconIndex() *iconIndex {
 	ix := &iconIndex{
-		exact:    make(map[string][]iconLitEntry, 256),
-		ext:      make(map[string][]iconLitEntry, 1600),
-		compiled: make([]*regexp.Regexp, len(fileIconRules)),
+		exact:        make(map[string][]iconLitEntry, 256),
+		ext:          make(map[string][]iconLitEntry, 1600),
+		pathDirExact: make(map[string]struct{}, 64),
+		compiled:     make([]*regexp.Regexp, len(fileIconRules)),
 	}
+	seenPrefix := make(map[string]bool)
+	seenSuffix := make(map[string]bool)
 	for i, r := range fileIconRules {
 		if r.matchPath {
-			ix.pathRules = append(ix.pathRules, iconRegexEntry{idx: i, hints: compileIconHints(requiredASCIIHints(r.pattern))})
+			entry := iconRegexEntry{idx: i, hints: compileIconHints(requiredASCIIHints(r.pattern))}
+			ix.pathRules = append(ix.pathRules, entry)
+			trig, ok := classifyPathRule(r.pattern)
+			if !ok {
+				ix.pathFallback = true
+				continue
+			}
+			for _, seg := range trig.dirExact {
+				ix.pathDirExact[seg] = struct{}{}
+				if len(seg) > 0 && seg[0] < 128 {
+					ix.pathDirExactMask[seg[0]] |= uint64(1) << min(len(seg), 63)
+				}
+				if len(seg) > 0 && seg[len(seg)-1] < 128 {
+					ix.pathDirExactLastMask[seg[len(seg)-1]] = true
+				}
+			}
+			for _, pre := range trig.dirPrefix {
+				if !seenPrefix[pre] {
+					seenPrefix[pre] = true
+					ix.pathDirPrefixes = append(ix.pathDirPrefixes, pre)
+					if len(pre) > 0 && pre[0] < 128 {
+						ix.pathDirPrefixMask[pre[0]] = true
+					}
+				}
+			}
+			for _, suf := range trig.dirSuffix {
+				if !seenSuffix[suf] {
+					seenSuffix[suf] = true
+					ix.pathDirSuffixes = append(ix.pathDirSuffixes, suf)
+					if len(suf) > 0 && suf[len(suf)-1] < 128 {
+						ix.pathDirSuffixMask[suf[len(suf)-1]] = true
+					}
+				}
+			}
+			if trig.nameOnly {
+				var hints []iconHint
+				if !trig.nameHintsUnbounded {
+					hints = compileIconHints(trig.nameHints)
+				}
+				ix.pathNameRules = append(ix.pathNameRules, iconRegexEntry{
+					idx:   i,
+					hints: hints,
+				})
+			}
 			continue
 		}
 		exacts, exts, remPat, ci := classifyNameRule(r.pattern)
@@ -540,6 +596,8 @@ func requiredASCIIHints(pat string) []string {
 	p := pat
 	if strings.HasPrefix(p, "(?i)") {
 		p = p[4:]
+	} else if strings.HasPrefix(p, "(?i:") && findMatchingParen(p, 0) == len(p)-1 {
+		p = p[4 : len(p)-1]
 	}
 	branches := splitTopAlternation(p)
 	if len(branches) == 0 {
@@ -894,6 +952,757 @@ func stripFileIconSuffixes(name string) string {
 	return s
 }
 
+type pathTrigger struct {
+	dirExact           []string
+	dirPrefix          []string
+	dirSuffix          []string
+	nameOnly           bool
+	nameHints          []string
+	nameHintsUnbounded bool
+}
+
+func classifyPathRule(pat string) (pathTrigger, bool) {
+	parsed, err := syntax.Parse(pat, syntax.Perl)
+	if err != nil {
+		return pathTrigger{}, false
+	}
+	var out pathTrigger
+	if !classifyPathNode(parsed, &out) {
+		return pathTrigger{}, false
+	}
+	return out, true
+}
+
+func classifyPathNode(re *syntax.Regexp, out *pathTrigger) bool {
+	for re.Op == syntax.OpCapture && len(re.Sub) == 1 {
+		re = re.Sub[0]
+	}
+	if re.Op == syntax.OpAlternate {
+		for _, sub := range re.Sub {
+			if !classifyPathNode(sub, out) {
+				return false
+			}
+		}
+		return true
+	}
+	if classifyPathBranchDir(re, false, out) {
+		return true
+	}
+	if isBasenameOnlyBranch(re) {
+		out.nameOnly = true
+		if !out.nameHintsUnbounded {
+			if hints := syntaxRequiredASCIIHints(re); len(hints) > 0 {
+				out.nameHints = append(out.nameHints, hints...)
+			} else {
+				out.nameHints = nil
+				out.nameHintsUnbounded = true
+			}
+		}
+		return true
+	}
+	return false
+}
+
+type pathTokKind uint8
+
+const (
+	ptOther pathTokKind = iota
+	ptSlash
+	ptBegin
+	ptEnd
+	ptOptSlash     // optional group ending in a slash (e.g. (?:private/)?)
+	ptOptSlashLead // optional/star group starting with a slash (e.g. (?:/sub)? or (/[^/]+)*)
+)
+
+type pathTok struct {
+	kind pathTokKind
+	re   *syntax.Regexp
+	lit  string // for ptOther when split from OpLiteral
+}
+
+func isSlashCharClass(re *syntax.Regexp) bool {
+	if re.Op != syntax.OpCharClass {
+		return false
+	}
+	for i := 0; i+1 < len(re.Rune); i += 2 {
+		if re.Rune[i] <= '/' && '/' <= re.Rune[i+1] {
+			return true
+		}
+	}
+	return false
+}
+
+func nodeStartsWithSlash(re *syntax.Regexp) bool {
+	for re.Op == syntax.OpCapture && len(re.Sub) == 1 {
+		re = re.Sub[0]
+	}
+	switch re.Op {
+	case syntax.OpLiteral:
+		return len(re.Rune) > 0 && re.Rune[0] == '/'
+	case syntax.OpCharClass:
+		return isSlashCharClass(re)
+	case syntax.OpPlus:
+		return len(re.Sub) == 1 && nodeStartsWithSlash(re.Sub[0])
+	case syntax.OpConcat:
+		if len(re.Sub) == 0 {
+			return false
+		}
+		return nodeStartsWithSlash(re.Sub[0])
+	case syntax.OpAlternate:
+		if len(re.Sub) == 0 {
+			return false
+		}
+		for _, sub := range re.Sub {
+			if !nodeStartsWithSlash(sub) {
+				return false
+			}
+		}
+		return true
+	}
+	return false
+}
+
+func nodeEndsInSlash(re *syntax.Regexp) bool {
+	for re.Op == syntax.OpCapture && len(re.Sub) == 1 {
+		re = re.Sub[0]
+	}
+	switch re.Op {
+	case syntax.OpLiteral:
+		return len(re.Rune) > 0 && re.Rune[len(re.Rune)-1] == '/'
+	case syntax.OpCharClass:
+		return isSlashCharClass(re)
+	case syntax.OpPlus:
+		return len(re.Sub) == 1 && nodeEndsInSlash(re.Sub[0])
+	case syntax.OpConcat:
+		if len(re.Sub) == 0 {
+			return false
+		}
+		return nodeEndsInSlash(re.Sub[len(re.Sub)-1])
+	case syntax.OpAlternate:
+		if len(re.Sub) == 0 {
+			return false
+		}
+		for _, sub := range re.Sub {
+			if !nodeEndsInSlash(sub) {
+				return false
+			}
+		}
+		return true
+	}
+	return false
+}
+
+func isBeginOrSlashAlt(re *syntax.Regexp) bool {
+	for re.Op == syntax.OpCapture && len(re.Sub) == 1 {
+		re = re.Sub[0]
+	}
+	if re.Op != syntax.OpAlternate || len(re.Sub) == 0 {
+		return false
+	}
+	for _, sub := range re.Sub {
+		for sub.Op == syntax.OpCapture && len(sub.Sub) == 1 {
+			sub = sub.Sub[0]
+		}
+		if sub.Op == syntax.OpBeginText || nodeEndsInSlash(sub) {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+func flattenPathTokens(re *syntax.Regexp, dst []pathTok) []pathTok {
+	for re.Op == syntax.OpCapture && len(re.Sub) == 1 {
+		re = re.Sub[0]
+	}
+	switch re.Op {
+	case syntax.OpConcat:
+		for _, sub := range re.Sub {
+			dst = flattenPathTokens(sub, dst)
+		}
+		return dst
+	case syntax.OpBeginText:
+		return append(dst, pathTok{kind: ptBegin})
+	case syntax.OpEndText:
+		return append(dst, pathTok{kind: ptEnd})
+	case syntax.OpLiteral:
+		s := string(re.Rune)
+		start := 0
+		for i := 0; i < len(s); i++ {
+			if s[i] == '/' {
+				if i > start {
+					dst = append(dst, pathTok{kind: ptOther, lit: s[start:i]})
+				}
+				dst = append(dst, pathTok{kind: ptSlash})
+				start = i + 1
+			}
+		}
+		if start < len(s) {
+			dst = append(dst, pathTok{kind: ptOther, lit: s[start:]})
+		}
+		return dst
+	case syntax.OpCharClass:
+		if isSlashCharClass(re) {
+			return append(dst, pathTok{kind: ptSlash})
+		}
+	case syntax.OpPlus:
+		if len(re.Sub) == 1 && nodeEndsInSlash(re.Sub[0]) {
+			if sub := re.Sub[0]; sub.Op == syntax.OpLiteral && len(sub.Rune) == 1 && sub.Rune[0] == '/' {
+				return append(dst, pathTok{kind: ptSlash})
+			}
+		}
+	case syntax.OpQuest:
+		if len(re.Sub) == 1 && nodeEndsInSlash(re.Sub[0]) {
+			return append(dst, pathTok{kind: ptOptSlash, re: re})
+		}
+		if len(re.Sub) == 1 && nodeStartsWithSlash(re.Sub[0]) {
+			return append(dst, pathTok{kind: ptOptSlashLead, re: re})
+		}
+	case syntax.OpStar:
+		if len(re.Sub) == 1 && nodeStartsWithSlash(re.Sub[0]) {
+			return append(dst, pathTok{kind: ptOptSlashLead, re: re})
+		}
+	case syntax.OpAlternate:
+		if isBeginOrSlashAlt(re) {
+			return append(dst, pathTok{kind: ptBegin})
+		}
+	}
+	return append(dst, pathTok{kind: ptOther, re: re})
+}
+
+func expandSyntaxLits(re *syntax.Regexp, limit int) ([]string, bool) {
+	for re.Op == syntax.OpCapture && len(re.Sub) == 1 {
+		re = re.Sub[0]
+	}
+	switch re.Op {
+	case syntax.OpEmptyMatch:
+		return []string{""}, true
+	case syntax.OpLiteral:
+		var b strings.Builder
+		for _, r := range re.Rune {
+			if r >= 0x80 || r == '/' {
+				return nil, false
+			}
+			b.WriteByte(lower(byte(r)))
+		}
+		return []string{b.String()}, true
+	case syntax.OpCharClass:
+		var out []string
+		for i := 0; i+1 < len(re.Rune); i += 2 {
+			lo, hi := re.Rune[i], re.Rune[i+1]
+			if hi >= 0x80 || hi-lo > 16 {
+				return nil, false
+			}
+			for r := lo; r <= hi; r++ {
+				if r == '/' {
+					return nil, false
+				}
+				out = append(out, string(lower(byte(r))))
+				if len(out) > limit {
+					return nil, false
+				}
+			}
+		}
+		return out, len(out) > 0
+	case syntax.OpQuest:
+		if len(re.Sub) != 1 {
+			return nil, false
+		}
+		sub, ok := expandSyntaxLits(re.Sub[0], limit)
+		if !ok || len(sub)+1 > limit {
+			return nil, false
+		}
+		return append([]string{""}, sub...), true
+	case syntax.OpAlternate:
+		var out []string
+		for _, s := range re.Sub {
+			sub, ok := expandSyntaxLits(s, limit)
+			if !ok || len(out)+len(sub) > limit {
+				return nil, false
+			}
+			out = append(out, sub...)
+		}
+		return out, len(out) > 0
+	case syntax.OpConcat:
+		acc := []string{""}
+		for _, s := range re.Sub {
+			sub, ok := expandSyntaxLits(s, limit)
+			if !ok || len(acc)*len(sub) > limit {
+				return nil, false
+			}
+			next := make([]string, 0, len(acc)*len(sub))
+			for _, a := range acc {
+				for _, b := range sub {
+					next = append(next, a+b)
+				}
+			}
+			acc = next
+		}
+		return acc, len(acc) > 0
+	}
+	return nil, false
+}
+
+func expandTokSliceLits(toks []pathTok, limit int) ([]string, bool) {
+	acc := []string{""}
+	for _, t := range toks {
+		if t.kind != ptOther {
+			return nil, false
+		}
+		var sub []string
+		if t.re == nil {
+			var b strings.Builder
+			for i := 0; i < len(t.lit); i++ {
+				if t.lit[i] >= 0x80 || t.lit[i] == '/' {
+					return nil, false
+				}
+				b.WriteByte(lower(t.lit[i]))
+			}
+			sub = []string{b.String()}
+		} else {
+			var ok bool
+			sub, ok = expandSyntaxLits(t.re, limit)
+			if !ok {
+				return nil, false
+			}
+		}
+		if len(acc)*len(sub) > limit {
+			return nil, false
+		}
+		next := make([]string, 0, len(acc)*len(sub))
+		for _, a := range acc {
+			for _, b := range sub {
+				next = append(next, a+b)
+			}
+		}
+		acc = next
+	}
+	for _, s := range acc {
+		if s == "" {
+			return nil, false
+		}
+	}
+	return acc, len(acc) > 0
+}
+
+func leadingASCIIPrefix(toks []pathTok) string {
+	var b strings.Builder
+	for _, t := range toks {
+		if t.kind != ptOther {
+			break
+		}
+		if t.re == nil {
+			for i := 0; i < len(t.lit); i++ {
+				if t.lit[i] >= 0x80 || t.lit[i] == '/' {
+					return b.String()
+				}
+				b.WriteByte(lower(t.lit[i]))
+			}
+			continue
+		}
+		re := t.re
+		for re.Op == syntax.OpCapture && len(re.Sub) == 1 {
+			re = re.Sub[0]
+		}
+		if re.Op == syntax.OpLiteral {
+			for _, r := range re.Rune {
+				if r >= 0x80 || r == '/' {
+					return b.String()
+				}
+				b.WriteByte(lower(byte(r)))
+			}
+			continue
+		}
+		break
+	}
+	return b.String()
+}
+
+func classifySegChunk(toks []pathTok, out *pathTrigger) bool {
+	if len(toks) == 0 {
+		return false
+	}
+	if lits, ok := expandTokSliceLits(toks, 16); ok {
+		out.dirExact = append(out.dirExact, lits...)
+		return true
+	}
+	if len(toks) == 1 && toks[0].re != nil {
+		re := toks[0].re
+		for re.Op == syntax.OpCapture && len(re.Sub) == 1 {
+			re = re.Sub[0]
+		}
+		if re.Op == syntax.OpAlternate && len(re.Sub) > 0 {
+			var subOut pathTrigger
+			for _, alt := range re.Sub {
+				altToks := flattenPathTokens(alt, nil)
+				if !classifySegChunk(altToks, &subOut) {
+					return false
+				}
+			}
+			out.dirExact = append(out.dirExact, subOut.dirExact...)
+			out.dirPrefix = append(out.dirPrefix, subOut.dirPrefix...)
+			return true
+		}
+	}
+	if pre := leadingASCIIPrefix(toks); len(pre) >= 3 {
+		out.dirPrefix = append(out.dirPrefix, pre)
+		return true
+	}
+	return false
+}
+
+func classifyPathBranchDir(re *syntax.Regexp, segStart bool, out *pathTrigger) bool {
+	toks := flattenPathTokens(re, nil)
+	startKnown := segStart
+	segFrom := 0
+	for i, tok := range toks {
+		switch tok.kind {
+		case ptBegin:
+			startKnown = true
+			segFrom = i + 1
+		case ptOptSlash:
+			// After an optional slash-ended prefix following a boundary, we remain at a segment boundary.
+			if startKnown && segFrom == i {
+				segFrom = i + 1
+			} else {
+				startKnown = false
+				segFrom = i + 1
+			}
+		case ptOptSlashLead:
+			// An optional/star slash-prefixed group followed by a slash guarantees a '/' immediately here.
+			if i+1 < len(toks) && toks[i+1].kind == ptSlash {
+				chunk := toks[segFrom:i]
+				if len(chunk) > 0 && startKnown {
+					if classifySegChunk(chunk, out) {
+						return true
+					}
+				}
+			}
+			startKnown = false
+			segFrom = i + 1
+		case ptSlash:
+			chunk := toks[segFrom:i]
+			if len(chunk) > 0 {
+				if startKnown {
+					if classifySegChunk(chunk, out) {
+						return true
+					}
+				} else {
+					if lits, ok := expandTokSliceLits(chunk, 16); ok {
+						allLong := true
+						for _, s := range lits {
+							if len(s) < 3 {
+								allLong = false
+								break
+							}
+						}
+						if allLong {
+							out.dirSuffix = append(out.dirSuffix, lits...)
+							return true
+						}
+					}
+				}
+			}
+			startKnown = true
+			segFrom = i + 1
+		case ptOther:
+			if tok.re != nil {
+				sub := tok.re
+				for sub.Op == syntax.OpCapture && len(sub.Sub) == 1 {
+					sub = sub.Sub[0]
+				}
+				if sub.Op == syntax.OpAlternate && len(sub.Sub) > 0 {
+					atBoundary := startKnown && segFrom == i
+					var subOut pathTrigger
+					allDir := true
+					for _, alt := range sub.Sub {
+						if !classifyPathBranchDir(alt, atBoundary, &subOut) {
+							allDir = false
+							break
+						}
+					}
+					if allDir {
+						out.dirExact = append(out.dirExact, subOut.dirExact...)
+						out.dirPrefix = append(out.dirPrefix, subOut.dirPrefix...)
+						out.dirSuffix = append(out.dirSuffix, subOut.dirSuffix...)
+						return true
+					}
+				}
+			}
+		}
+	}
+	return false
+}
+
+func syntaxCanMatchSlash(re *syntax.Regexp) bool {
+	switch re.Op {
+	case syntax.OpAnyChar, syntax.OpAnyCharNotNL:
+		return true
+	case syntax.OpLiteral:
+		for _, r := range re.Rune {
+			if r == '/' {
+				return true
+			}
+		}
+		return false
+	case syntax.OpCharClass:
+		return isSlashCharClass(re)
+	case syntax.OpBeginText, syntax.OpEndText, syntax.OpBeginLine, syntax.OpEndLine,
+		syntax.OpWordBoundary, syntax.OpNoWordBoundary, syntax.OpEmptyMatch:
+		return false
+	default:
+		for _, sub := range re.Sub {
+			if syntaxCanMatchSlash(sub) {
+				return true
+			}
+		}
+		return false
+	}
+}
+
+func isBasenameOnlyBranch(re *syntax.Regexp) bool {
+	for re.Op == syntax.OpCapture && len(re.Sub) == 1 {
+		re = re.Sub[0]
+	}
+	var subs []*syntax.Regexp
+	if re.Op == syntax.OpConcat {
+		subs = re.Sub
+	} else {
+		subs = []*syntax.Regexp{re}
+	}
+	// Strip trailing $ anchors; must have at least one.
+	endCount := 0
+	for len(subs) > 0 && subs[len(subs)-1].Op == syntax.OpEndText {
+		subs = subs[:len(subs)-1]
+		endCount++
+	}
+	if endCount == 0 || len(subs) == 0 {
+		return false
+	}
+	// Optional leading delimiter group matching ^, /, or .*(.|−|/).
+	rest := subs
+	first := subs[0]
+	for first.Op == syntax.OpCapture && len(first.Sub) == 1 {
+		first = first.Sub[0]
+	}
+	if isBeginOrSlashAlt(first) || isVaultPrefixAlt(first) {
+		rest = subs[1:]
+	}
+	if len(rest) == 0 {
+		return false
+	}
+	for _, s := range rest {
+		if syntaxCanMatchSlash(s) {
+			return false
+		}
+	}
+	return true
+}
+
+func isVaultPrefixAlt(re *syntax.Regexp) bool {
+	if re.Op != syntax.OpAlternate || len(re.Sub) != 2 {
+		return false
+	}
+	a, b := re.Sub[0], re.Sub[1]
+	if a.Op != syntax.OpBeginText {
+		a, b = b, a
+	}
+	if a.Op != syntax.OpBeginText || b.Op != syntax.OpConcat || len(b.Sub) != 2 {
+		return false
+	}
+	if b.Sub[0].Op != syntax.OpStar || len(b.Sub[0].Sub) != 1 || b.Sub[0].Sub[0].Op != syntax.OpAnyCharNotNL {
+		return false
+	}
+	// Last element must be a single-char class or alt containing '/' (and e.g. '.' or '-').
+	last := b.Sub[1]
+	for last.Op == syntax.OpCapture && len(last.Sub) == 1 {
+		last = last.Sub[0]
+	}
+	return last.Op == syntax.OpCharClass && isSlashCharClass(last)
+}
+
+func syntaxRequiredASCIIHints(re *syntax.Regexp) []string {
+	for re.Op == syntax.OpCapture && len(re.Sub) == 1 {
+		re = re.Sub[0]
+	}
+	switch re.Op {
+	case syntax.OpLiteral:
+		var b strings.Builder
+		for _, r := range re.Rune {
+			if r >= 0x80 || r == '/' {
+				return nil
+			}
+			b.WriteByte(lower(byte(r)))
+		}
+		if b.Len() >= 2 {
+			return []string{b.String()}
+		}
+		return nil
+	case syntax.OpAlternate:
+		var out []string
+		for _, sub := range re.Sub {
+			h := syntaxRequiredASCIIHints(sub)
+			if len(h) == 0 || len(out)+len(h) > 16 {
+				return nil
+			}
+			out = append(out, h...)
+		}
+		return out
+	case syntax.OpConcat:
+		var bestLit string
+		var cur strings.Builder
+		var bestGroup []string
+		flush := func() {
+			if cur.Len() > len(bestLit) {
+				bestLit = cur.String()
+			}
+			cur.Reset()
+		}
+		for _, sub := range re.Sub {
+			s := sub
+			for s.Op == syntax.OpCapture && len(s.Sub) == 1 {
+				s = s.Sub[0]
+			}
+			if s.Op == syntax.OpLiteral {
+				for _, r := range s.Rune {
+					if r >= 0x80 || r == '/' {
+						flush()
+						continue
+					}
+					cur.WriteByte(lower(byte(r)))
+				}
+				continue
+			}
+			flush()
+			if gh := syntaxRequiredASCIIHints(s); len(gh) > 0 && (len(bestGroup) == 0 || len(gh) < len(bestGroup)) {
+				bestGroup = gh
+			}
+		}
+		flush()
+		if len(bestLit) >= 2 {
+			return []string{bestLit}
+		}
+		return bestGroup
+	}
+	return nil
+}
+
+func hasPrefixFoldASCII(s, lowerPre string) bool {
+	if len(s) < len(lowerPre) {
+		return false
+	}
+	for i := range len(lowerPre) {
+		if lower(s[i]) != lowerPre[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func hasSuffixFoldASCII(s, lowerSuf string) bool {
+	n := len(lowerSuf)
+	if len(s) < n {
+		return false
+	}
+	off := len(s) - n
+	for i := range n {
+		if lower(s[off+i]) != lowerSuf[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func (ix *iconIndex) lookupDirExact(seg string) bool {
+	var buf [64]byte
+	_, ok := ix.pathDirExact[lowerKey(seg, &buf)]
+	return ok
+}
+
+func (ix *iconIndex) segMayMatchPathRule(seg string) bool {
+	c0 := lower(seg[0])
+	cl := lower(seg[len(seg)-1])
+	if c0 < 128 {
+		if cl < 128 && ix.pathDirExactLastMask[cl] && ix.pathDirExactMask[c0]&(uint64(1)<<min(len(seg), 63)) != 0 {
+			if ix.lookupDirExact(seg) {
+				return true
+			}
+		}
+		if ix.pathDirPrefixMask[c0] {
+			for _, pre := range ix.pathDirPrefixes {
+				if hasPrefixFoldASCII(seg, pre) {
+					return true
+				}
+			}
+		}
+	}
+	if cl < 128 && ix.pathDirSuffixMask[cl] {
+		for _, suf := range ix.pathDirSuffixes {
+			if hasSuffixFoldASCII(seg, suf) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// scanIconPath inspects p in a single pass, locating the last slash, detecting
+// backslashes or ASCII-folding Unicode runes (ſ/K), and checking whether any
+// directory segment can trigger a directory-dependent path rule.
+func (ix *iconIndex) scanIconPath(p string) (lastSlash int, special bool, dirHit bool) {
+	lastSlash = -1
+	dirHit = ix.pathFallback
+	segStart := 0
+	for i := 0; i < len(p); i++ {
+		c := p[i]
+		if c == '/' {
+			if !dirHit && i > segStart {
+				dirHit = ix.segMayMatchPathRule(p[segStart:i])
+			}
+			lastSlash = i
+			segStart = i + 1
+			continue
+		}
+		if c < 0x80 {
+			if c == '\\' {
+				return 0, true, false
+			}
+			continue
+		}
+		if c == 0xc5 && i+1 < len(p) && p[i+1] == 0xbf {
+			return 0, true, false
+		}
+		if c == 0xe2 && i+2 < len(p) && p[i+1] == 0x84 && p[i+2] == 0xaa {
+			return 0, true, false
+		}
+	}
+	return lastSlash, false, dirHit
+}
+
+func (ix *iconIndex) matchNameOnlyPath(name string) int {
+	if len(ix.pathNameRules) == 0 {
+		return -1
+	}
+	sMask := asciiHintMask(name)
+	var slashName string
+	for _, r := range ix.pathNameRules {
+		if !matchesAnyHint(name, sMask, r.hints) {
+			continue
+		}
+		if slashName == "" {
+			slashName = "/" + name
+		}
+		if ix.entryRegex(r).MatchString(slashName) {
+			return r.idx
+		}
+	}
+	return -1
+}
+
+const maxFileIconCache = 4096
+
+// fileIconRuleOf caches basename -> matched rule index for paths that do not
+// match any directory-dependent path rule. Bounded to maxFileIconCache entries.
 var fileIconRuleOf = map[string]int{}
 
 // matchFileIcon returns the rule of the file at p, as file-icons' path
@@ -901,10 +1710,50 @@ var fileIconRuleOf = map[string]int{}
 // a template's suffix, then by the whole name where that matched nothing
 // of priority.
 func matchFileIcon(p string) int {
-	if i, ok := fileIconRuleOf[p]; ok {
+	ix := fileIconIdx()
+	if p == "" || p[len(p)-1] == '/' {
+		return ix.matchFileIconUncached(p)
+	}
+	lastSlash, special, dirHit := ix.scanIconPath(p)
+	if special {
+		return ix.matchFileIconUncached(p)
+	}
+	name := p
+	if lastSlash >= 0 {
+		name = p[lastSlash+1:]
+	}
+	if dirHit {
+		pathStr := p
+		if p[0] != '/' {
+			pathStr = "/" + p
+		}
+		if i := ix.matchPath(pathStr); i >= 0 {
+			filtered := stripFileIconSuffixes(name)
+			if filtered != name && fileIconRules[i].priority < 1 {
+				i = ix.matchName(name)
+			}
+			return i
+		}
+	}
+	if i, ok := fileIconRuleOf[name]; ok {
 		return i
 	}
-	ix := fileIconIdx()
+	i := ix.matchNameOnlyPath(name)
+	filtered := stripFileIconSuffixes(name)
+	if i < 0 {
+		i = ix.matchName(filtered)
+	}
+	if filtered != name && (i < 0 || fileIconRules[i].priority < 1) {
+		i = ix.matchName(name)
+	}
+	if len(fileIconRuleOf) >= maxFileIconCache {
+		clear(fileIconRuleOf)
+	}
+	fileIconRuleOf[name] = i
+	return i
+}
+
+func (ix *iconIndex) matchFileIconUncached(p string) int {
 	name := path.Base(p)
 	filtered := stripFileIconSuffixes(name)
 	pathStr := p
@@ -918,7 +1767,6 @@ func matchFileIcon(p string) int {
 	if filtered != name && (i < 0 || fileIconRules[i].priority < 1) {
 		i = ix.matchName(name)
 	}
-	fileIconRuleOf[p] = i
 	return i
 }
 

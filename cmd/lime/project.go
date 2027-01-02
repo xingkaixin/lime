@@ -66,6 +66,81 @@ func excluded(name string, patterns []string) bool {
 	return false
 }
 
+// compiledExcludes precompiles one or more exclude pattern slices into O(1)
+// exact/extension lookup tables so directory walks do not re-parse globs per file.
+type compiledExcludes struct {
+	exact    map[string]struct{}
+	exts     map[string]struct{}
+	suffixes []string
+	globs    []string
+}
+
+func compileExcludes(lists ...[]string) compiledExcludes {
+	var ce compiledExcludes
+	for _, patterns := range lists {
+		for _, p := range patterns {
+			if strings.HasPrefix(p, "*.") && !strings.ContainsAny(p[2:], "*?[\\") {
+				suf := p[1:]
+				if strings.IndexByte(suf[1:], '.') < 0 {
+					if ce.exts == nil {
+						ce.exts = make(map[string]struct{}, 32)
+					}
+					ce.exts[suf] = struct{}{}
+				} else {
+					ce.suffixes = append(ce.suffixes, suf)
+				}
+				continue
+			}
+			if !strings.ContainsAny(p, "*?[\\") {
+				if ce.exact == nil {
+					ce.exact = make(map[string]struct{}, 16)
+				}
+				ce.exact[p] = struct{}{}
+				continue
+			}
+			ce.globs = append(ce.globs, p)
+		}
+	}
+	return ce
+}
+
+func (ce *compiledExcludes) match(name string) bool {
+	if len(ce.exact) > 0 {
+		if _, ok := ce.exact[name]; ok {
+			return true
+		}
+	}
+	if len(ce.exts) > 0 {
+		if dot := strings.LastIndexByte(name, '.'); dot >= 0 {
+			if _, ok := ce.exts[name[dot:]]; ok {
+				return true
+			}
+		}
+	}
+	for _, suf := range ce.suffixes {
+		if strings.HasSuffix(name, suf) {
+			return true
+		}
+	}
+	for _, g := range ce.globs {
+		if ok, _ := filepath.Match(g, name); ok {
+			return true
+		}
+	}
+	return false
+}
+
+func (ce *compiledExcludes) matchDir(dir string) bool {
+	for len(dir) > 0 {
+		seg, rest, _ := strings.Cut(dir, "/")
+		if seg != "" && ce.match(seg) {
+			return true
+		}
+		dir = rest
+	}
+	return false
+}
+
 func leftOut(name string, dir bool) bool {
 	return projLeftOut(name, dir, folderExclude, fileExclude)
 }
@@ -134,6 +209,10 @@ type project struct {
 	files          []string
 	filesGen       int
 	gen            int
+	indexCancel    context.CancelFunc
+	indexing       bool
+	indexAgain     bool
+	indexPost      func(func()) // test hook; defaults to a.win.Update when a.win != nil
 	create         *creation
 	rename         *renaming
 	treeRows       []treeRowItem
@@ -354,7 +433,11 @@ func (a *app) watchDir(dir string) {
 	go func() {
 		w, err := mygo.WatchFiles(ctx, dir, mygo.FileWatchOptions{
 			Ignore: func(name string, isDir bool) bool {
-				return filepath.Base(name) != ".gitignore" && projLeftOut(filepath.Base(name), isDir, folderExcl, fileExcl)
+				base := filepath.Base(name)
+				if !isDir && isLimeTempFile(base) {
+					return true
+				}
+				return base != ".gitignore" && projLeftOut(base, isDir, folderExcl, fileExcl)
 			},
 		})
 		if err != nil {
@@ -367,21 +450,34 @@ func (a *app) watchDir(dir string) {
 				ended()
 				return
 			}
-			var structural bool
-			var paths []string
-			for _, e := range events {
-				if e.Op != mygo.FileWrite || filepath.Base(e.Path) == ".gitignore" {
-					structural = true
-				}
-				if !e.IsDir && e.Path != "" && e.Path != "." {
-					paths = append(paths, filepath.Join(dir, filepath.FromSlash(e.Path)))
-				}
-			}
+			structural, paths := classifyWatchEvents(dir, events)
 			if structural || len(paths) > 0 {
 				a.queueWatchEvents(batch, dir, structural, paths)
 			}
 		}
 	}()
+}
+
+// isLimeTempFile matches temporary files written by writeFileAtomic (".lime-*")
+// so atomic saves of existing files do not trigger full project re-indexes.
+func isLimeTempFile(base string) bool {
+	return strings.HasPrefix(base, ".lime-")
+}
+
+func classifyWatchEvents(dir string, events []mygo.FileEvent) (structural bool, paths []string) {
+	for _, e := range events {
+		base := path.Base(e.Path)
+		if !e.IsDir && isLimeTempFile(base) {
+			continue
+		}
+		if e.Op != mygo.FileWrite || base == ".gitignore" {
+			structural = true
+		}
+		if !e.IsDir && e.Path != "" && e.Path != "." {
+			paths = append(paths, filepath.Join(dir, filepath.FromSlash(e.Path)))
+		}
+	}
+	return structural, paths
 }
 
 func (a *app) queueWatchEvents(batch *projWatchBatch, dir string, structural bool, paths []string) {
@@ -480,7 +576,17 @@ func (p *project) forgetHidden() {
 	clear(p.shown)
 }
 
+func (p *project) cancelIndex() {
+	if p.indexCancel != nil {
+		p.indexCancel()
+		p.indexCancel = nil
+	}
+	p.indexing = false
+	p.indexAgain = false
+}
+
 func (p *project) unwatch() {
+	p.cancelIndex()
 	for _, stop := range p.watches {
 		stop()
 	}
@@ -502,9 +608,437 @@ type projIgnoreRule struct {
 	anchored bool
 }
 
+type ignoreRuleRef struct {
+	idx    int
+	negate bool
+}
+
+type ignoreSuffixRule struct {
+	idx     int
+	negate  bool
+	dirOnly bool
+	suffix  string
+}
+
+type ignorePrefixRule struct {
+	idx     int
+	negate  bool
+	dirOnly bool
+	prefix  string
+}
+
+type ignoreGlobRule struct {
+	idx           int
+	negate        bool
+	dirOnly       bool
+	pattern       string
+	hasDoubleStar bool
+	pSegs         []string
+	firstLit      string // required leading path segment (no metachars)
+	lastLit       string // required exact basename (no metachars)
+	lastExt       string // required basename suffix ".ext"
+	mustSub       string // required literal substring in rel (e.g. "generated/" or "/dist/")
+}
+
+type compiledIgnoreLayer struct {
+	hasNegate        bool
+	hasAnchored      bool
+	exactAny         map[string]ignoreRuleRef
+	exactDir         map[string]ignoreRuleRef
+	extAny           map[string]ignoreRuleRef
+	extDir           map[string]ignoreRuleRef
+	suffixByExt      map[string][]ignoreSuffixRule // descending idx per final ".ext"
+	suffixPlain      []ignoreSuffixRule            // descending idx
+	prefixPlain      []ignorePrefixRule            // descending idx
+	simpleGlobs      []ignoreGlobRule              // descending idx (non-anchored complex globs)
+	anchoredExactAny map[string]ignoreRuleRef
+	anchoredExactDir map[string]ignoreRuleRef
+	anchoredGlobs    []ignoreGlobRule // descending idx
+}
+
+func hasGlobMeta(s string) bool {
+	return strings.ContainsAny(s, "*?[\\")
+}
+
+func splitSlashBuf(s string, buf *[32]string) []string {
+	n := 0
+	start := 0
+	for i := 0; i < len(s); i++ {
+		if s[i] == '/' {
+			if n < len(buf) {
+				buf[n] = s[start:i]
+				n++
+			} else {
+				return strings.Split(s, "/")
+			}
+			start = i + 1
+		}
+	}
+	if n < len(buf) {
+		buf[n] = s[start:]
+		return buf[:n+1]
+	}
+	return strings.Split(s, "/")
+}
+
+func hasPathSegmentPrefix(rel, seg string) bool {
+	if !strings.HasPrefix(rel, seg) {
+		return false
+	}
+	return len(rel) == len(seg) || rel[len(seg)] == '/'
+}
+
+func compileProjIgnoreLayer(rules []projIgnoreRule) *compiledIgnoreLayer {
+	cl := &compiledIgnoreLayer{}
+	for idx, r := range rules {
+		if r.negated {
+			cl.hasNegate = true
+		}
+		ref := ignoreRuleRef{idx: idx, negate: r.negated}
+		pat := r.pattern
+		if !r.anchored {
+			if !hasGlobMeta(pat) {
+				if r.dirOnly {
+					if cl.exactDir == nil {
+						cl.exactDir = make(map[string]ignoreRuleRef)
+					}
+					cl.exactDir[pat] = ref
+				} else {
+					if cl.exactAny == nil {
+						cl.exactAny = make(map[string]ignoreRuleRef)
+					}
+					cl.exactAny[pat] = ref
+				}
+				continue
+			}
+			if strings.HasPrefix(pat, "*") && !hasGlobMeta(pat[1:]) {
+				suf := pat[1:]
+				if len(suf) >= 2 && suf[0] == '.' && strings.IndexByte(suf[1:], '.') < 0 {
+					if r.dirOnly {
+						if cl.extDir == nil {
+							cl.extDir = make(map[string]ignoreRuleRef)
+						}
+						cl.extDir[suf] = ref
+					} else {
+						if cl.extAny == nil {
+							cl.extAny = make(map[string]ignoreRuleRef)
+						}
+						cl.extAny[suf] = ref
+					}
+					continue
+				}
+				sr := ignoreSuffixRule{idx: idx, negate: r.negated, dirOnly: r.dirOnly, suffix: suf}
+				if dot := strings.LastIndexByte(suf, '.'); dot >= 0 && dot+1 < len(suf) {
+					ext := suf[dot:]
+					if cl.suffixByExt == nil {
+						cl.suffixByExt = make(map[string][]ignoreSuffixRule)
+					}
+					cl.suffixByExt[ext] = append(cl.suffixByExt[ext], sr)
+				} else {
+					cl.suffixPlain = append(cl.suffixPlain, sr)
+				}
+				continue
+			}
+			if strings.HasSuffix(pat, "*") && !hasGlobMeta(pat[:len(pat)-1]) {
+				cl.prefixPlain = append(cl.prefixPlain, ignorePrefixRule{
+					idx: idx, negate: r.negated, dirOnly: r.dirOnly, prefix: pat[:len(pat)-1],
+				})
+				continue
+			}
+			gr := ignoreGlobRule{
+				idx: idx, negate: r.negated, dirOnly: r.dirOnly, pattern: pat,
+				hasDoubleStar: strings.Contains(pat, "**"),
+			}
+			if gr.hasDoubleStar {
+				gr.pSegs = strings.Split(pat, "/")
+			}
+			cl.simpleGlobs = append(cl.simpleGlobs, gr)
+			continue
+		}
+
+		cl.hasAnchored = true
+		if !hasGlobMeta(pat) {
+			if r.dirOnly {
+				if cl.anchoredExactDir == nil {
+					cl.anchoredExactDir = make(map[string]ignoreRuleRef)
+				}
+				cl.anchoredExactDir[pat] = ref
+			} else {
+				if cl.anchoredExactAny == nil {
+					cl.anchoredExactAny = make(map[string]ignoreRuleRef)
+				}
+				cl.anchoredExactAny[pat] = ref
+			}
+			continue
+		}
+		gr := ignoreGlobRule{
+			idx: idx, negate: r.negated, dirOnly: r.dirOnly, pattern: pat,
+			hasDoubleStar: strings.Contains(pat, "**"),
+		}
+		if gr.hasDoubleStar {
+			gr.pSegs = strings.Split(pat, "/")
+		}
+		if !strings.ContainsAny(pat, "[\\") {
+			segs := gr.pSegs
+			if segs == nil {
+				segs = strings.Split(pat, "/")
+			}
+			if len(segs) > 0 && segs[0] != "**" && !hasGlobMeta(segs[0]) {
+				gr.firstLit = segs[0]
+			}
+			if last := segs[len(segs)-1]; last != "**" {
+				if !hasGlobMeta(last) {
+					gr.lastLit = last
+				} else if strings.HasPrefix(last, "*.") && !hasGlobMeta(last[2:]) {
+					gr.lastExt = last[1:]
+				}
+			}
+			// Extract a required middle literal segment (e.g. "generated/" or "/dist/") to reject early.
+			for k := 1; k < len(segs)-1; k++ {
+				s := segs[k]
+				if s == "" || s == "**" || hasGlobMeta(s) {
+					continue
+				}
+				hasBefore := false
+				for j := range k {
+					if segs[j] != "**" {
+						hasBefore = true
+						break
+					}
+				}
+				hasAfter := false
+				for j := k + 1; j < len(segs); j++ {
+					if segs[j] != "**" || (j == len(segs)-1 && len(segs) > 1) {
+						hasAfter = true
+						break
+					}
+				}
+				sub := s
+				if hasBefore {
+					sub = "/" + sub
+				}
+				if hasAfter {
+					sub = sub + "/"
+				}
+				if len(sub) > len(gr.mustSub) {
+					gr.mustSub = sub
+				}
+			}
+		}
+		cl.anchoredGlobs = append(cl.anchoredGlobs, gr)
+	}
+	// Store slice-backed rules in descending index order so evaluation can break
+	// as soon as r.idx <= bestIdx.
+	for k, list := range cl.suffixByExt {
+		slices.Reverse(list)
+		cl.suffixByExt[k] = list
+	}
+	slices.Reverse(cl.suffixPlain)
+	slices.Reverse(cl.prefixPlain)
+	slices.Reverse(cl.simpleGlobs)
+	slices.Reverse(cl.anchoredGlobs)
+	return cl
+}
+
+func (gr *ignoreGlobRule) matchAnchoredProj(rel, name string) bool {
+	if gr.firstLit != "" && !hasPathSegmentPrefix(rel, gr.firstLit) {
+		return false
+	}
+	if gr.lastLit != "" && name != gr.lastLit {
+		return false
+	}
+	if gr.lastExt != "" && !strings.HasSuffix(name, gr.lastExt) {
+		return false
+	}
+	if gr.mustSub != "" && !strings.Contains(rel, gr.mustSub) {
+		return false
+	}
+	if gr.hasDoubleStar {
+		return projMatchSegsBuf(gr.pSegs, rel)
+	}
+	ok, _ := path.Match(gr.pattern, rel)
+	return ok
+}
+
+func (cl *compiledIgnoreLayer) eval(rel, name string, isDir bool) (matched bool, ignored bool) {
+	if !cl.hasNegate {
+		if _, ok := cl.exactAny[name]; ok {
+			return true, true
+		}
+		if isDir {
+			if _, ok := cl.exactDir[name]; ok {
+				return true, true
+			}
+		}
+		if dot := strings.LastIndexByte(name, '.'); dot >= 0 {
+			ext := name[dot:]
+			if _, ok := cl.extAny[ext]; ok {
+				return true, true
+			}
+			if isDir {
+				if _, ok := cl.extDir[ext]; ok {
+					return true, true
+				}
+			}
+			for _, sr := range cl.suffixByExt[ext] {
+				if (!sr.dirOnly || isDir) && strings.HasSuffix(name, sr.suffix) {
+					return true, true
+				}
+			}
+		}
+		for _, sr := range cl.suffixPlain {
+			if (!sr.dirOnly || isDir) && strings.HasSuffix(name, sr.suffix) {
+				return true, true
+			}
+		}
+		for _, pr := range cl.prefixPlain {
+			if (!pr.dirOnly || isDir) && strings.HasPrefix(name, pr.prefix) {
+				return true, true
+			}
+		}
+		for i := range cl.simpleGlobs {
+			gr := &cl.simpleGlobs[i]
+			if gr.dirOnly && !isDir {
+				continue
+			}
+			if gr.hasDoubleStar {
+				if projMatchSegsBuf(gr.pSegs, name) {
+					return true, true
+				}
+			} else if ok, _ := path.Match(gr.pattern, name); ok {
+				return true, true
+			}
+		}
+		if cl.hasAnchored {
+			if _, ok := cl.anchoredExactAny[rel]; ok {
+				return true, true
+			}
+			if isDir {
+				if _, ok := cl.anchoredExactDir[rel]; ok {
+					return true, true
+				}
+			}
+			for i := range cl.anchoredGlobs {
+				gr := &cl.anchoredGlobs[i]
+				if (!gr.dirOnly || isDir) && gr.matchAnchoredProj(rel, name) {
+					return true, true
+				}
+			}
+		}
+		return false, false
+	}
+
+	bestIdx := -1
+	bestNegate := false
+	consider := func(ref ignoreRuleRef) {
+		if ref.idx > bestIdx {
+			bestIdx = ref.idx
+			bestNegate = ref.negate
+		}
+	}
+	if ref, ok := cl.exactAny[name]; ok {
+		consider(ref)
+	}
+	if isDir {
+		if ref, ok := cl.exactDir[name]; ok {
+			consider(ref)
+		}
+	}
+	if dot := strings.LastIndexByte(name, '.'); dot >= 0 {
+		ext := name[dot:]
+		if ref, ok := cl.extAny[ext]; ok {
+			consider(ref)
+		}
+		if isDir {
+			if ref, ok := cl.extDir[ext]; ok {
+				consider(ref)
+			}
+		}
+		for _, sr := range cl.suffixByExt[ext] {
+			if sr.idx <= bestIdx {
+				break
+			}
+			if (!sr.dirOnly || isDir) && strings.HasSuffix(name, sr.suffix) {
+				bestIdx, bestNegate = sr.idx, sr.negate
+				break
+			}
+		}
+	}
+	for _, sr := range cl.suffixPlain {
+		if sr.idx <= bestIdx {
+			break
+		}
+		if (!sr.dirOnly || isDir) && strings.HasSuffix(name, sr.suffix) {
+			bestIdx, bestNegate = sr.idx, sr.negate
+			break
+		}
+	}
+	for _, pr := range cl.prefixPlain {
+		if pr.idx <= bestIdx {
+			break
+		}
+		if (!pr.dirOnly || isDir) && strings.HasPrefix(name, pr.prefix) {
+			bestIdx, bestNegate = pr.idx, pr.negate
+			break
+		}
+	}
+	for i := range cl.simpleGlobs {
+		gr := &cl.simpleGlobs[i]
+		if gr.idx <= bestIdx {
+			break
+		}
+		if gr.dirOnly && !isDir {
+			continue
+		}
+		var ok bool
+		if gr.hasDoubleStar {
+			ok = projMatchSegsBuf(gr.pSegs, name)
+		} else {
+			ok, _ = path.Match(gr.pattern, name)
+		}
+		if ok {
+			bestIdx, bestNegate = gr.idx, gr.negate
+			break
+		}
+	}
+	if cl.hasAnchored {
+		if ref, ok := cl.anchoredExactAny[rel]; ok {
+			consider(ref)
+		}
+		if isDir {
+			if ref, ok := cl.anchoredExactDir[rel]; ok {
+				consider(ref)
+			}
+		}
+		for i := range cl.anchoredGlobs {
+			gr := &cl.anchoredGlobs[i]
+			if gr.idx <= bestIdx {
+				break
+			}
+			if (!gr.dirOnly || isDir) && gr.matchAnchoredProj(rel, name) {
+				bestIdx, bestNegate = gr.idx, gr.negate
+				break
+			}
+		}
+	}
+	if bestIdx < 0 {
+		return false, false
+	}
+	return true, !bestNegate
+}
+
 type projIgnoreLayer struct {
-	dir   string
-	rules []projIgnoreRule
+	dir      string
+	rules    []projIgnoreRule
+	compiled *compiledIgnoreLayer
+}
+
+func newProjIgnoreLayer(dir string, rules []projIgnoreRule) projIgnoreLayer {
+	return projIgnoreLayer{
+		dir:      dir,
+		rules:    rules,
+		compiled: compileProjIgnoreLayer(rules),
+	}
 }
 
 type projIgnore struct {
@@ -533,7 +1067,7 @@ func projNewIgnore(folder string) *projIgnore {
 	if repoRoot != "" {
 		if b, err := os.ReadFile(filepath.Join(repoRoot, ".git", "info", "exclude")); err == nil {
 			if rules := projParseIgnore(b); len(rules) > 0 {
-				ig.layers = append(ig.layers, projIgnoreLayer{dir: repoRoot, rules: rules})
+				ig.layers = append(ig.layers, newProjIgnoreLayer(repoRoot, rules))
 			}
 		}
 		for i := len(ancestors) - 1; i >= 0; i-- {
@@ -549,30 +1083,65 @@ func (ig *projIgnore) pushDir(dir string) {
 		return
 	}
 	if rules := projParseIgnore(b); len(rules) > 0 {
-		ig.layers = append(ig.layers, projIgnoreLayer{dir: dir, rules: rules})
+		ig.layers = append(ig.layers, newProjIgnoreLayer(dir, rules))
 	}
+}
+
+func fastRelUnder(dir, p string) (string, bool) {
+	dlen := len(dir)
+	if dlen > 0 && strings.HasPrefix(p, dir) {
+		if len(p) == dlen {
+			return "", false
+		}
+		if dir[dlen-1] == filepath.Separator {
+			return p[dlen:], true
+		}
+		if p[dlen] == filepath.Separator {
+			return p[dlen+1:], true
+		}
+	}
+	rel, err := filepath.Rel(dir, p)
+	if err != nil || rel == "." || strings.HasPrefix(rel, "..") {
+		return "", false
+	}
+	return rel, true
 }
 
 func (ig *projIgnore) ignored(p, name string, isDir bool) bool {
 	ignored := false
-	for _, layer := range ig.layers {
-		rel, err := filepath.Rel(layer.dir, p)
-		if err != nil || rel == "." || strings.HasPrefix(rel, "..") {
+	for i := range ig.layers {
+		layer := &ig.layers[i]
+		if layer.compiled == nil {
+			layer.compiled = compileProjIgnoreLayer(layer.rules)
+		}
+		cl := layer.compiled
+		if ignored && !cl.hasNegate {
 			continue
 		}
-		rel = filepath.ToSlash(rel)
-		for _, r := range layer.rules {
-			if r.dirOnly && !isDir {
-				continue
-			}
-			var matched bool
-			if r.anchored {
-				matched = projMatchGlob(r.pattern, rel)
-			} else {
-				matched = projMatchGlob(r.pattern, name)
-			}
-			if matched {
-				ignored = !r.negated
+		rel, ok := fastRelUnder(layer.dir, p)
+		if !ok {
+			continue
+		}
+		if cl.hasAnchored && filepath.Separator != '/' {
+			rel = filepath.ToSlash(rel)
+		}
+		if matched, ign := cl.eval(rel, name, isDir); matched {
+			ignored = ign
+			if ignored {
+				canUnignore := false
+				for j := i + 1; j < len(ig.layers); j++ {
+					lj := &ig.layers[j]
+					if lj.compiled == nil {
+						lj.compiled = compileProjIgnoreLayer(lj.rules)
+					}
+					if lj.compiled.hasNegate {
+						canUnignore = true
+						break
+					}
+				}
+				if !canUnignore {
+					return true
+				}
 			}
 		}
 	}
@@ -647,15 +1216,26 @@ func projMatchGlob(pattern, text string) bool {
 		ok, _ := path.Match(pattern, text)
 		return ok
 	}
-	return projMatchSegs(strings.Split(pattern, "/"), strings.Split(text, "/"))
+	return projMatchSegsBuf(strings.Split(pattern, "/"), text)
+}
+
+func projMatchSegsBuf(pSegs []string, text string) bool {
+	var segBuf [32]string
+	return projMatchSegs(pSegs, splitSlashBuf(text, &segBuf))
 }
 
 func projMatchSegs(pSegs, tSegs []string) bool {
 	m, n := len(pSegs), len(tSegs)
-	dp := make([]bool, n+1)
+	var dpBuf, nextBuf [33]bool
+	var dp, next []bool
+	if n < len(dpBuf) {
+		dp, next = dpBuf[:n+1], nextBuf[:n+1]
+	} else {
+		dp, next = make([]bool, n+1), make([]bool, n+1)
+	}
 	dp[0] = true
 	for i := 1; i <= m; i++ {
-		next := make([]bool, n+1)
+		clear(next)
 		p := pSegs[i-1]
 		if p == "**" {
 			// Trailing "/**" matches inside the prefix, not the prefix itself.
@@ -679,7 +1259,7 @@ func projMatchSegs(pSegs, tSegs []string) bool {
 				}
 			}
 		}
-		dp = next
+		dp, next = next, dp
 	}
 	return dp[n]
 }
@@ -735,25 +1315,25 @@ func joinGitRel(prefix, rel string) string {
 	return prefix + rel
 }
 
-func classifyGitEntry(file, name string, folderExcl, fileExcl []string) uint8 {
+func classifyGitEntry(file, name string, folderExcl, fileExcl *compiledExcludes) uint8 {
 	fi, err := os.Lstat(file)
 	if err != nil {
 		return gitStatSkip
 	}
 	if fi.IsDir() {
 		// Git lists a checked-out submodule or embedded repository as one entry.
-		if _, err := os.Stat(filepath.Join(file, ".git")); err == nil && !excluded(name, folderExcl) {
+		if _, err := os.Stat(filepath.Join(file, ".git")); err == nil && !folderExcl.match(name) {
 			return gitStatPending
 		}
 		return gitStatSkip
 	}
-	if !excluded(name, fileExcl) && !excluded(name, binaryFiles) && regular(file, fi.Mode().Type()) {
+	if !fileExcl.match(name) && regular(file, fi.Mode().Type()) {
 		return gitStatFile
 	}
 	return gitStatSkip
 }
 
-func flushGitBatch(batch []gitBatchEntry, needStat int, folderExcl, fileExcl, files, pending []string, limit int) ([]string, []string, bool) {
+func flushGitBatch(batch []gitBatchEntry, needStat int, folderExcl, fileExcl *compiledExcludes, files, pending []string, limit int) ([]string, []string, bool) {
 	if needStat < 32 {
 		for i := range batch {
 			if !batch[i].fast {
@@ -788,7 +1368,13 @@ func flushGitBatch(batch []gitBatchEntry, needStat int, folderExcl, fileExcl, fi
 }
 
 func walkGitFolder(f string, folderExcl, fileExcl, files, pending []string, limit int) ([]string, []string, bool) {
-	if runtime.GOOS == "js" {
+	fe := compileExcludes(folderExcl)
+	fie := compileExcludes(fileExcl, binaryFiles)
+	return walkGitFolderCompiled(context.Background(), f, &fe, &fie, files, pending, limit)
+}
+
+func walkGitFolderCompiled(ctx context.Context, f string, folderExcl, fileExcl *compiledExcludes, files, pending []string, limit int) ([]string, []string, bool) {
+	if runtime.GOOS == "js" || ctx.Err() != nil {
 		return files, pending, false
 	}
 	if len(files) >= limit {
@@ -798,19 +1384,19 @@ func walkGitFolder(f string, folderExcl, fileExcl, files, pending []string, limi
 	var cachedErr, othersErr, diffErr error
 	var wg sync.WaitGroup
 	wg.Go(func() {
-		cachedOut, cachedErr = runGit(f, "ls-files", "-z", "-v", "-s", "--", ".")
+		cachedOut, cachedErr = gitWithContext(ctx, f, "", "ls-files", "-z", "-v", "-s", "--", ".")
 	})
 	wg.Go(func() {
-		othersOut, othersErr = runGit(f, "ls-files", "-z", "--others", "--exclude-standard", "--", ".")
+		othersOut, othersErr = gitWithContext(ctx, f, "", "ls-files", "-z", "--others", "--exclude-standard", "--", ".")
 	})
 	wg.Go(func() {
 		// Core.ignorestat=false ensures diff-files stats the work tree even when
 		// the user configured ignorestat; --ignore-submodules=all avoids recursing
 		// into submodule status since 160000 entries are handled explicitly below.
-		diffOut, diffErr = runGit(f, "-c", "core.ignorestat=false", "diff-files", "-z", "--name-only", "--relative", "--no-renames", "--ignore-submodules=all", "--", ".")
+		diffOut, diffErr = gitWithContext(ctx, f, "", "-c", "core.ignorestat=false", "diff-files", "-z", "--name-only", "--relative", "--no-renames", "--ignore-submodules=all", "--", ".")
 	})
 	wg.Wait()
-	if cachedErr != nil || othersErr != nil || diffErr != nil {
+	if ctx.Err() != nil || cachedErr != nil || othersErr != nil || diffErr != nil {
 		return files, pending, false
 	}
 
@@ -850,6 +1436,9 @@ func walkGitFolder(f string, folderExcl, fileExcl, files, pending []string, limi
 	var lastDir string
 	var lastDirExcl bool
 	for raw := range strings.SplitSeq(othersOut, "\x00") {
+		if ctx.Err() != nil {
+			return files, pending, false
+		}
 		if raw == "" {
 			continue
 		}
@@ -870,7 +1459,7 @@ func walkGitFolder(f string, folderExcl, fileExcl, files, pending []string, limi
 			dir, name = rel[:i], rel[i+1:]
 			if dir != lastDir {
 				lastDir = dir
-				lastDirExcl = dirExcluded(dir, folderExcl)
+				lastDirExcl = folderExcl.matchDir(dir)
 			}
 			if lastDirExcl {
 				continue
@@ -880,10 +1469,10 @@ func walkGitFolder(f string, folderExcl, fileExcl, files, pending []string, limi
 		}
 
 		if isDirHint {
-			if excluded(name, folderExcl) {
+			if folderExcl.match(name) {
 				continue
 			}
-		} else if excluded(name, fileExcl) || excluded(name, binaryFiles) {
+		} else if fileExcl.match(name) {
 			continue
 		}
 		batch = append(batch, gitBatchEntry{file: joinGitRel(prefix, rel), name: name})
@@ -899,6 +1488,9 @@ func walkGitFolder(f string, folderExcl, fileExcl, files, pending []string, limi
 	var prevRel string
 	lastDir, lastDirExcl = "", false
 	for rec := range strings.SplitSeq(cachedOut, "\x00") {
+		if ctx.Err() != nil {
+			return files, pending, false
+		}
 		meta, rel, ok := strings.Cut(rec, "\t")
 		if !ok || rel == "" || len(meta) < 8 || meta[1] != ' ' {
 			continue
@@ -919,7 +1511,7 @@ func walkGitFolder(f string, folderExcl, fileExcl, files, pending []string, limi
 			dir, name = rel[:i], rel[i+1:]
 			if dir != lastDir {
 				lastDir = dir
-				lastDirExcl = dirExcluded(dir, folderExcl)
+				lastDirExcl = folderExcl.matchDir(dir)
 			}
 			if lastDirExcl {
 				continue
@@ -931,7 +1523,7 @@ func walkGitFolder(f string, folderExcl, fileExcl, files, pending []string, limi
 		tag, mode := meta[0], meta[2:8]
 		_, isDirty := dirty[rel]
 		if tag == 'H' && (mode == "100644" || mode == "100755") && !isDirty {
-			if excluded(name, fileExcl) || excluded(name, binaryFiles) {
+			if fileExcl.match(name) {
 				continue
 			}
 			file := joinGitRel(prefix, rel)
@@ -948,7 +1540,7 @@ func walkGitFolder(f string, folderExcl, fileExcl, files, pending []string, limi
 			}
 			continue
 		}
-		if tag == 'H' && !isDirty && mode == "120000" && (excluded(name, fileExcl) || excluded(name, binaryFiles)) {
+		if tag == 'H' && !isDirty && mode == "120000" && fileExcl.match(name) {
 			continue
 		}
 		batch = append(batch, gitBatchEntry{file: joinGitRel(prefix, rel), name: name})
@@ -962,21 +1554,36 @@ func walkGitFolder(f string, folderExcl, fileExcl, files, pending []string, limi
 }
 
 func walkFoldersWith(folders, folderExcl, fileExcl []string) []string {
+	return walkFoldersWithContext(context.Background(), folders, folderExcl, fileExcl)
+}
+
+func walkFoldersWithContext(ctx context.Context, folders, folderExcl, fileExcl []string) []string {
 	var files []string
 	pending := slices.Clone(folders)
+	fe := compileExcludes(folderExcl)
+	fie := compileExcludes(fileExcl, binaryFiles)
 	for len(pending) > 0 {
+		if ctx.Err() != nil {
+			return files
+		}
 		f := pending[0]
 		pending = pending[1:]
 		if len(files) >= maxIndexed {
 			break
 		}
-		if nextFiles, nextPending, ok := walkGitFolder(f, folderExcl, fileExcl, files, pending, maxIndexed); ok {
+		if nextFiles, nextPending, ok := walkGitFolderCompiled(ctx, f, &fe, &fie, files, pending, maxIndexed); ok {
 			files, pending = nextFiles, nextPending
 			continue
+		}
+		if ctx.Err() != nil {
+			return files
 		}
 		ig := projNewIgnore(f)
 		baseLayers := len(ig.layers)
 		filepath.WalkDir(f, func(p string, e fs.DirEntry, err error) error {
+			if ctx.Err() != nil {
+				return filepath.SkipAll
+			}
 			if err != nil {
 				return nil
 			}
@@ -987,13 +1594,13 @@ func walkFoldersWith(folders, folderExcl, fileExcl []string) []string {
 				ig.layers = ig.layers[:len(ig.layers)-1]
 			}
 			if e.IsDir() {
-				if p != f && (excluded(e.Name(), folderExcl) || ig.ignored(p, e.Name(), true)) {
+				if p != f && (fe.match(e.Name()) || ig.ignored(p, e.Name(), true)) {
 					return filepath.SkipDir
 				}
 				ig.pushDir(p)
 				return nil
 			}
-			if !excluded(e.Name(), fileExcl) && !excluded(e.Name(), binaryFiles) && !ig.ignored(p, e.Name(), false) {
+			if !fie.match(e.Name()) && !ig.ignored(p, e.Name(), false) {
 				files = append(files, p)
 			}
 			return nil
@@ -1002,24 +1609,54 @@ func walkFoldersWith(folders, folderExcl, fileExcl []string) []string {
 	return files
 }
 
+var indexWalkFn = walkFoldersWithContext
+
 func (a *app) indexFolders() {
-	a.proj.gen++
-	gen, folders := a.proj.gen, slices.Clone(a.proj.folders)
+	folders := slices.Clone(a.proj.folders)
 	folderExcl, fileExcl := slices.Clone(a.set.folderExcludes()), slices.Clone(a.set.indexFileExcludes())
-	if a.win == nil {
-		a.proj.files = walkFoldersWith(folders, folderExcl, fileExcl)
-		a.proj.filesGen++
+	post := a.proj.indexPost
+	if post == nil && a.win != nil {
+		post = a.win.Update
+	}
+	if post == nil {
+		a.proj.cancelIndex()
+		a.proj.gen++
+		files := indexWalkFn(context.Background(), folders, folderExcl, fileExcl)
+		if !slices.Equal(a.proj.files, files) {
+			a.proj.files = files
+			a.proj.filesGen++
+		}
 		return
 	}
+	if a.proj.indexing {
+		a.proj.indexAgain = true
+		return
+	}
+	a.proj.gen++
+	gen := a.proj.gen
+	ctx, cancel := context.WithCancel(context.Background())
+	a.proj.indexing = true
+	a.proj.indexAgain = false
+	a.proj.indexCancel = cancel
 	go func() {
-		files := walkFoldersWith(folders, folderExcl, fileExcl)
-		a.win.Update(func() {
-			if gen == a.proj.gen {
+		files := indexWalkFn(ctx, folders, folderExcl, fileExcl)
+		post(func() {
+			if gen != a.proj.gen {
+				return
+			}
+			a.proj.indexing = false
+			a.proj.indexCancel = nil
+			if ctx.Err() == nil && !slices.Equal(a.proj.files, files) {
 				a.proj.files = files
 				a.proj.filesGen++
 				if a.panel != nil {
 					a.panel.stale = true
+					a.touchPanel()
 				}
+			}
+			if a.proj.indexAgain {
+				a.proj.indexAgain = false
+				a.indexFolders()
 			}
 		})
 	}()
