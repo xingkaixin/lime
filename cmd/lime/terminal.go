@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -53,17 +55,35 @@ type termSession interface {
 }
 
 type termTab struct {
-	keyAny  any
-	el      ui.Element
-	tabEl   ui.Element
-	sess    termSession
-	title   string
-	initDir string
-	closed  bool
+	keyAny   any
+	el       ui.Element
+	tabEl    ui.Element
+	sess     termSession
+	title    string
+	titleSig *ui.Signal[string]
+	initDir  string
+	closed   bool
+
+	closedFlag   atomic.Bool
+	titleMu      sync.Mutex
+	pendingTitle string
+	titleHasSeen bool
+	titleQueued  bool
+}
+
+func (t *termTab) currentTitle() string {
+	t.titleMu.Lock()
+	has := t.titleHasSeen
+	p := t.pendingTitle
+	t.titleMu.Unlock()
+	if has {
+		return p
+	}
+	return t.title
 }
 
 func (t *termTab) name() string {
-	if s := strings.TrimSpace(t.title); s != "" {
+	if s := strings.TrimSpace(t.currentTitle()); s != "" {
 		return s
 	}
 	if t.initDir != "" {
@@ -76,20 +96,23 @@ func (t *termTab) name() string {
 
 type terminalDock struct {
 	open      bool
+	openFlag  atomic.Bool
 	zoomed    bool
 	tabs      []*termTab
 	active    int
 	wantFocus bool
 	panelEl   ui.Element
 
-	findOpen     bool
-	findQuery    string
-	findQuerySig *ui.Signal[string]
-	findFocus    bool
-	findStatus   termSearchStatus
-	findEl       *ui.TextInputElement
+	findOpen      bool
+	findQuery     string
+	findQuerySig  *ui.Signal[string]
+	findFocus     bool
+	findStatus    termSearchStatus
+	findStatusSig *ui.Signal[termSearchStatus]
+	findEl        *ui.TextInputElement
 
 	newSession func(termSessionOpts) (termSession, error)
+	postUpdate func(func())
 }
 
 var (
@@ -226,6 +249,35 @@ func (a *app) toggleBottomDock() {
 	a.showTerminal()
 }
 
+func (a *app) setTerminalOpen(open bool) {
+	a.term.open = open
+	a.term.openFlag.Store(open)
+}
+
+func (a *app) flushTerminalTitle(tab *termTab) {
+	tab.titleMu.Lock()
+	has := tab.titleHasSeen
+	next := tab.pendingTitle
+	tab.titleQueued = false
+	tab.titleMu.Unlock()
+	if tab.closed || !has {
+		return
+	}
+	if next != tab.title {
+		tab.title = next
+	}
+	if a.term.open && tab.titleSig != nil {
+		tab.titleSig.Set(tab.title)
+	}
+}
+
+func (a *app) setTerminalFindStatus(s termSearchStatus) {
+	a.term.findStatus = s
+	if a.term.findStatusSig != nil {
+		a.term.findStatusSig.Set(s)
+	}
+}
+
 func (a *app) showTerminal() {
 	if !terminalSupported && a.term.newSession == nil {
 		return
@@ -236,14 +288,17 @@ func (a *app) showTerminal() {
 		}
 		return
 	}
-	a.term.open = true
+	a.setTerminalOpen(true)
+	for _, tab := range a.term.tabs {
+		a.flushTerminalTitle(tab)
+	}
 	a.focusTerminal()
 	a.touchLayout()
 }
 
 func (a *app) hideTerminal() {
 	a.endTerminalFind(false)
-	a.term.open = false
+	a.setTerminalOpen(false)
 	a.term.wantFocus = false
 	a.touchLayout()
 	a.touchTerm()
@@ -275,25 +330,43 @@ func (a *app) openTerminalInDir(dir string) *termTab {
 		makeSess = newNativeTermSession
 	}
 	tab := &termTab{
-		keyAny:  termTabElemKey(nextElemID.Add(1)),
-		initDir: dir,
+		keyAny:   termTabElemKey(nextElemID.Add(1)),
+		titleSig: ui.NewSignal(""),
+		initDir:  dir,
 	}
 	win := a.win
+	post := a.term.postUpdate
+	if post == nil {
+		if win != nil {
+			post = win.Update
+		} else if a.ctx != nil {
+			post = a.ctx.Post
+		}
+	}
 	sess, err := makeSess(termSessionOpts{
 		dir:    dir,
 		scheme: a.scheme,
 		set:    a.set,
 		onKey:  a.optionShortcut,
 		onTitle: func(title string) {
-			if win == nil {
-				tab.title = title
+			if tab.closedFlag.Load() {
 				return
 			}
-			win.Update(func() {
-				if !tab.closed {
-					tab.title = title
-					a.touchTerm()
-				}
+			tab.titleMu.Lock()
+			if tab.titleHasSeen && title == tab.pendingTitle {
+				tab.titleMu.Unlock()
+				return
+			}
+			tab.pendingTitle = title
+			tab.titleHasSeen = true
+			if !a.term.openFlag.Load() || post == nil || tab.titleQueued {
+				tab.titleMu.Unlock()
+				return
+			}
+			tab.titleQueued = true
+			tab.titleMu.Unlock()
+			post(func() {
+				a.flushTerminalTitle(tab)
 			})
 		},
 		onExit: func(int) {
@@ -306,8 +379,7 @@ func (a *app) openTerminalInDir(dir string) *termTab {
 		},
 		onSearch: func(s termSearchStatus) {
 			if a.term.current() == tab {
-				a.term.findStatus = s
-				a.touchTerm()
+				a.setTerminalFindStatus(s)
 			}
 		},
 		onZoom: func(steps int, reset bool) bool {
@@ -332,7 +404,8 @@ func (a *app) openTerminalInDir(dir string) *termTab {
 	tab.sess = sess
 	a.term.tabs = append(a.term.tabs, tab)
 	a.term.active = len(a.term.tabs) - 1
-	a.term.open = true
+	a.setTerminalOpen(true)
+	a.flushTerminalTitle(tab)
 	a.endTerminalFind(false)
 	a.focusTerminal()
 	a.touchLayout()
@@ -376,13 +449,14 @@ func (a *app) closeTerminalTab(tab *termTab) {
 		a.endTerminalFind(false)
 	}
 	tab.closed = true
+	tab.closedFlag.Store(true)
 	if tab.sess != nil {
 		_ = tab.sess.close()
 	}
 	a.term.tabs = slices.Delete(a.term.tabs, i, i+1)
 	if len(a.term.tabs) == 0 {
 		a.term.active = -1
-		a.term.open = false
+		a.setTerminalOpen(false)
 		a.term.zoomed = false
 		a.term.wantFocus = false
 		a.touchLayout()
@@ -421,13 +495,14 @@ func (a *app) toggleTerminalZoom() {
 func (a *app) closeAllTerminals() {
 	for _, tab := range a.term.tabs {
 		tab.closed = true
+		tab.closedFlag.Store(true)
 		if tab.sess != nil {
 			_ = tab.sess.close()
 		}
 	}
 	a.term.tabs = nil
 	a.term.active = -1
-	a.term.open = false
+	a.setTerminalOpen(false)
 	a.term.zoomed = false
 	a.term.findOpen = false
 	a.term.wantFocus = false
@@ -457,7 +532,7 @@ func (a *app) endTerminalFind(refocus bool) {
 	}
 	a.term.findOpen = false
 	a.term.findFocus = false
-	a.term.findStatus = termSearchStatus{}
+	a.setTerminalFindStatus(termSearchStatus{})
 	if t := a.term.current(); t != nil && t.sess != nil {
 		t.sess.endSearch()
 	}
@@ -680,6 +755,14 @@ func (a *app) terminalHeader() {
 
 func (a *app) terminalTabItem(tab *termTab) {
 	c := ui.Current()
+	if tab.titleSig == nil {
+		tab.titleSig = ui.NewSignal(tab.title)
+	}
+	tabName := func() string {
+		a.l.rev.Get()
+		tab.titleSig.Get()
+		return tab.name()
+	}
 	isActive := func() bool {
 		a.termRev.Get()
 		return a.term.current() == tab
@@ -709,10 +792,7 @@ func (a *app) terminalTabItem(tab *termTab) {
 			}
 			return style.Of(style.Height(max(24, a.uiFontSize(-1)+12)), style.Background(bg))
 		}),
-	).Label(func() string {
-		a.termRev.Get()
-		return tab.name()
-	}).OnClick(func() {
+	).Label(tabName).OnClick(func() {
 		if idx := slices.Index(a.term.tabs, tab); idx >= 0 {
 			a.selectTerminal(idx)
 		}
@@ -726,10 +806,7 @@ func (a *app) terminalTabItem(tab *termTab) {
 	})
 	row.Children(func() {
 		ui.Icon(terminalIcon).Style(style.Width(12), style.Height(12), style.NoShrink(true), style.TextColor(fgColor))
-		ui.Text(func() string {
-			a.termRev.Get()
-			return tab.name()
-		}).Style(
+		ui.Text(tabName).Style(
 			style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.Shrink(1), style.MinWidth(0),
 			style.Dynamic(func() style.Attr {
 				a.l.rev.Get()
@@ -743,8 +820,7 @@ func (a *app) terminalTabItem(tab *termTab) {
 			style.Hover(style.Background(style.Palette.SurfaceHover)),
 			colorFadeAnim,
 		).Label(func() string {
-			a.termRev.Get()
-			return locales.TabClose(tab.name())
+			return locales.TabClose(tabName())
 		}).OnClick(func() { a.closeTerminalTab(tab) })
 		btn.Children(func() {
 			ui.Text("×").Style(style.Dynamic(func() style.Attr {
@@ -817,17 +893,19 @@ func (a *app) terminalFindBar() {
 	if a.term.findQuerySig == nil {
 		a.term.findQuerySig = ui.NewSignal(a.term.findQuery)
 	}
+	if a.term.findStatusSig == nil {
+		a.term.findStatusSig = ui.NewSignal(a.term.findStatus)
+	}
 	ui.Watch(func() string { return a.term.findQuerySig.Get() }, func(q, _ string) {
 		a.term.findQuery = q
 		if t := a.term.current(); t != nil && t.sess != nil {
 			if q == "" {
-				a.term.findStatus = termSearchStatus{}
+				a.setTerminalFindStatus(termSearchStatus{})
 				t.sess.endSearch()
 			} else {
 				t.sess.search(q)
 			}
 		}
-		a.touchTerm()
 	})
 	ui.Row().Key("terminal_find").Style(
 		style.Width(style.Fill), style.NoShrink(true), style.Padding(0, 8), style.Gap(6), style.Align(style.Center),
@@ -870,9 +948,9 @@ func (a *app) terminalFindBar() {
 		})
 		ui.Show(func() bool { return a.term.findQuerySig.Get() != "" }, func() {
 			ui.Text(func() string {
-				a.termRev.Get()
-				if a.term.findStatus.Total > 0 {
-					return fmt.Sprintf("%d/%d", a.term.findStatus.Selected, a.term.findStatus.Total)
+				st := a.term.findStatusSig.Get()
+				if st.Total > 0 {
+					return fmt.Sprintf("%d/%d", st.Selected, st.Total)
 				}
 				return "0/0"
 			}).Style(

@@ -484,6 +484,14 @@ func (a *app) filesTree() {
 		}
 		return a.flattenTree()
 	}
+	activePath := ui.NewMemo(func() string {
+		a.tabsRev.Get()
+		if cur := a.current(); cur != nil {
+			return cur.path
+		}
+		return ""
+	})
+	selectedPath := ui.NewSelector(activePath)
 	var list *ui.ListElement[treeRowItem, any]
 	list = ui.List(getRows, func(it treeRowItem) any {
 		if it.create != nil {
@@ -512,9 +520,11 @@ func (a *app) filesTree() {
 		if it.isDir {
 			open := it.open
 			row := a.treeRow(it.path, it.name, it.depth, true, open, func() rowIcon {
+				a.l.rev.Get()
 				a.sideRev.Get()
+				c.Theme()
 				return a.folderIcon(*open)
-			}, func() bool { return false }, dragOver).
+			}, nil, dragOver).
 				Expanded(func() bool {
 					a.sideRev.Get()
 					return *open
@@ -532,11 +542,10 @@ func (a *app) filesTree() {
 		}
 		row := a.treeRow(it.path, it.name, it.depth, false, nil, func() rowIcon {
 			a.l.rev.Get()
+			c.Theme()
 			return a.fileIcon(it.path)
 		}, func() bool {
-			a.tabsRev.Get()
-			cur := a.current()
-			return cur != nil && cur.path != "" && cur.path == it.path
+			return it.path != "" && selectedPath.Is(it.path)
 		}, dragOver).
 			OnClick(func() { a.open([]string{it.path}) }).
 			ContextMenu(func(m *ui.Menu) { a.fileMenu(m, it.root, it.path) })
@@ -768,6 +777,13 @@ func (a *app) treeRenameInput(rn *renaming, depth int, open *bool, reveal func()
 func (a *app) treeRow(path, name string, depth int, isDir bool, open *bool, icon func() rowIcon, selected func() bool, dragOver *ui.Signal[bool]) ui.Element {
 	c := ui.Current()
 	hovered := ui.NewSignal(false)
+	isSelected := func() bool {
+		return selected != nil && selected()
+	}
+	isIgnored := func() bool {
+		a.sideRev.Get()
+		return a.marks.mark(path) == gitIgnored
+	}
 	row := ui.Row().Style(
 		s.Width(s.Fill), s.Gap(treeGap), s.Align(s.Center),
 		s.Dynamic(func() s.Attr {
@@ -778,9 +794,9 @@ func (a *app) treeRow(path, name string, depth int, isDir bool, open *bool, icon
 			switch {
 			case dragOver.Get():
 				bg = a.scheme.accent.Alpha(0.10)
-			case selected() && hovered.Get():
+			case isSelected() && hovered.Get():
 				bg = ch.pickedHover
-			case selected():
+			case isSelected():
 				bg = ch.picked
 			case hovered.Get():
 				bg = ch.hover
@@ -792,39 +808,45 @@ func (a *app) treeRow(path, name string, depth int, isDir bool, open *bool, icon
 				s.Background(bg),
 			)
 		}),
-	).Role(ui.RoleTreeItem).Level(depth + 1).Label(name).Checked(selected).OnHover(func(in bool) {
+	).Role(ui.RoleTreeItem).Level(depth + 1).Label(name).OnHover(func(in bool) {
 		hovered.Set(in)
 	})
+	if selected != nil {
+		row.Checked(selected)
+	}
 
-	colors := func() (tint, text s.Color, sel bool) {
+	if depth > 0 {
+		row.Draw(func(p *ui.Painter, box ui.Rect) {
+			col := a.scheme.chrome().hair
+			for lvl := 1; lvl <= depth; lvl++ {
+				x := box.X + float32(treePadLeft+(lvl-1)*treeIndent+treeDisclosure/2)
+				p.Fill(ui.Rect{X: x, Y: box.Y, W: 1, H: box.H}, col, 0)
+			}
+		})
+		ui.Watch(func() s.Color {
+			a.l.rev.Get()
+			c.Theme()
+			return a.scheme.chrome().hair
+		}, func(s.Color, s.Color) {
+			row.Repaint()
+		})
+	}
+
+	tintColor := func(ic rowIcon) s.Color {
 		a.l.rev.Get()
-		a.sideRev.Get()
 		c.Theme()
 		ch := a.shell()
-		ic := icon()
-		sel = selected()
-		if sel {
-			return ch.ink, ch.ink, true
+		if isSelected() {
+			return ch.ink
 		}
-		tint, text = ic.tint(ch.muted), ch.tree
-		if a.marks.mark(path) == gitIgnored {
-			tint, text = tint.Alpha(0.52), ch.muted
+		tint := ic.tint(ch.muted)
+		if isIgnored() {
+			tint = tint.Alpha(0.52)
 		}
-		return tint, text, false
+		return tint
 	}
 
 	row.Children(func() {
-		for lvl := 1; lvl <= depth; lvl++ {
-			x := float32(treePadLeft + (lvl-1)*treeIndent + treeDisclosure/2)
-			ui.Box().Style(
-				s.Position(s.Absolute), s.Left(x), s.Top(0), s.Bottom(0), s.Width(1),
-				s.Background(func() s.Color {
-					a.l.rev.Get()
-					c.Theme()
-					return a.shell().hair
-				}),
-			).PassThrough(true)
-		}
 		if isDir && open != nil {
 			ui.Icon(func() *ui.SVG {
 				a.sideRev.Get()
@@ -838,7 +860,7 @@ func (a *app) treeRow(path, name string, depth int, isDir bool, open *bool, icon
 					a.l.rev.Get()
 					c.Theme()
 					ch := a.shell()
-					if selected() {
+					if isSelected() {
 						return ch.ink
 					}
 					return ch.muted
@@ -847,21 +869,56 @@ func (a *app) treeRow(path, name string, depth int, isDir bool, open *bool, icon
 		} else {
 			ui.Box().Style(s.Width(treeDisclosure), s.Height(treeDisclosure), s.NoShrink(true))
 		}
-		ui.Dynamic(func() {
+		type sidebarIconKey struct {
+			ic   rowIcon
+			dual bool
+		}
+		ui.DynamicOn(func() sidebarIconKey {
 			a.l.rev.Get()
-			a.sideRev.Get()
 			c.Theme()
 			ic := icon()
-			tint, _, _ := colors()
-			ic.view(treeIcon, tint)
+			if ic.dual != nil && ic.color.A > 0 {
+				t := tintColor(ic)
+				return sidebarIconKey{ic: ic, dual: t.R == ic.color.R && t.G == ic.color.G && t.B == ic.color.B}
+			}
+			return sidebarIconKey{ic: ic}
+		}, func(k sidebarIconKey) {
+			ic := k.ic
+			if k.dual {
+				ui.Image(ic.dual).Style(
+					s.Width(treeIcon), s.Height(treeIcon), s.NoShrink(true), s.TextColor(ic.color),
+					s.Opacity(func() float32 {
+						t := tintColor(ic)
+						if t.A < ic.color.A {
+							return float32(t.A) / float32(ic.color.A)
+						}
+						return 1
+					}),
+				)
+				return
+			}
+			tintFn := func() s.Color { return tintColor(ic) }
+			if ic.svg != nil {
+				ui.Icon(ic.svg).Style(s.Width(treeIcon), s.Height(treeIcon), s.NoShrink(true), s.TextColor(tintFn))
+				return
+			}
+			ui.Box().Style(s.Width(treeIcon), s.Height(treeIcon), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+				ui.Text(ic.char).Style(s.Font(ic.font), s.FontSize(treeIcon*ic.scale), s.TextColor(tintFn), s.SingleLine(true))
+			})
 		})
 		ui.Text(name).Style(
 			s.SingleLine(true), s.Ellipsis("…"), s.Grow(1), s.Shrink(1), s.MinWidth(0),
 			s.Margin(0, 0, 0, 2),
 			s.Dynamic(func() s.Attr {
-				_, text, sel := colors()
-				if sel {
-					return s.Of(s.TextColor(text), s.FontWeight(s.Semibold))
+				a.l.rev.Get()
+				c.Theme()
+				ch := a.shell()
+				if isSelected() {
+					return s.Of(s.TextColor(ch.ink), s.FontWeight(s.Semibold))
+				}
+				text := ch.tree
+				if isIgnored() {
+					text = ch.muted
 				}
 				return s.Of(s.TextColor(text), s.FontWeight(s.Regular))
 			}),
@@ -882,7 +939,7 @@ func (a *app) treeRow(path, name string, depth int, isDir bool, open *bool, icon
 						c.Theme()
 						m := a.marks.mark(path)
 						col := a.scheme.gitTint(m)
-						if selected() {
+						if isSelected() {
 							col = a.shell().ink
 						}
 						attrs := []s.Attr{s.FontSize(a.uiFontSize(-2)), s.TextColor(col)}

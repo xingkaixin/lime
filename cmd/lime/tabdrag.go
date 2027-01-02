@@ -270,7 +270,7 @@ func (a *app) draggedTab() {
 				a.tabTitle(d, func() string {
 					a.tabsRev.Get()
 					if a.drag != nil && a.drag.g != nil {
-						return tabDirs(a.drag.g.docs)[d]
+						return a.drag.g.tabDirs()[d]
 					}
 					return ""
 				}, func() style.Color {
