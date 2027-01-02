@@ -123,48 +123,86 @@
   const split = (t) => t === "" ? { lines: [], eol: true }
     : t.endsWith("\n") ? { lines: t.slice(0, -1).split("\n"), eol: true } : { lines: t.split("\n"), eol: false }
 
-  const diffLines = (a, b) => {
+  const diffLines = (a, b, maxCtx = Infinity) => {
     let pre = 0, post = 0
-    while (pre < a.length && pre < b.length && a[pre] === b[pre]) pre++
-    while (post < a.length - pre && post < b.length - pre && a[a.length - 1 - post] === b[b.length - 1 - post]) post++
+    const minLen = Math.min(a.length, b.length)
+    while (pre < minLen && a[pre] === b[pre]) pre++
+    const maxPost = minLen - pre
+    while (post < maxPost && a[a.length - 1 - post] === b[b.length - 1 - post]) post++
+    const n = a.length - pre - post, m = b.length - pre - post
     const ops = []
-    for (let i = 0; i < pre; i++) ops.push([" ", i, i])
-    const A = a.slice(pre, a.length - post), B = b.slice(pre, b.length - post)
-    const n = A.length, m = B.length, off = n + m + 1
-    const v = new Int32Array(2 * off + 1), trace = []
-    search: for (let d = 0; d <= n + m; d++) {
-      trace.push(v.slice())
-      for (let k = -d; k <= d; k += 2) {
-        let x = k === -d || (k !== d && v[off + k - 1] < v[off + k + 1]) ? v[off + k + 1] : v[off + k - 1] + 1
-        let y = x - k
-        while (x < n && y < m && A[x] === B[y]) x++, y++
-        v[off + k] = x
-        if (x >= n && y >= m) break search
+    if (n === 0 && m === 0) {
+      if (maxCtx === Infinity) {
+        for (let i = 0; i < pre; i++) ops.push([" ", i, i])
       }
+      return ops
     }
-    const mid = []
-    let x = n, y = m
-    for (let d = trace.length - 1; d >= 0; d--) {
-      const t = trace[d], k = x - y
-      const pk = k === -d || (k !== d && t[off + k - 1] < t[off + k + 1]) ? k + 1 : k - 1
-      const px = t[off + pk], py = px - pk
-      while (x > px && y > py) mid.push([" ", --x + pre, --y + pre])
-      if (d > 0) mid.push(x === px ? ["+", x + pre, --y + pre] : ["-", --x + pre, y + pre])
-      x = px, y = py
+    const preStart = maxCtx < pre ? pre - maxCtx : 0
+    for (let i = preStart; i < pre; i++) ops.push([" ", i, i])
+    if (n === 0) {
+      for (let j = 0; j < m; j++) ops.push(["+", pre, pre + j])
+    } else if (m === 0) {
+      for (let i = 0; i < n; i++) ops.push(["-", pre + i, pre])
+    } else {
+      const maxD = n + m
+      let cap = Math.min(maxD + 1, 64)
+      let v = new Int32Array(2 * cap + 1)
+      const trace = []
+      search: for (let d = 0; d <= maxD; d++) {
+        if (d >= cap) {
+          const nextCap = Math.min(maxD + 1, cap * 2)
+          const nextV = new Int32Array(2 * nextCap + 1)
+          nextV.set(v, nextCap - cap)
+          v = nextV
+          cap = nextCap
+        }
+        trace.push(d > 0 ? v.slice(cap - d + 1, cap + d) : null)
+        for (let k = -d; k <= d; k += 2) {
+          let x = k === -d || (k !== d && v[cap + k - 1] < v[cap + k + 1]) ? v[cap + k + 1] : v[cap + k - 1] + 1
+          let y = x - k
+          while (x < n && y < m && a[pre + x] === b[pre + y]) x++, y++
+          v[cap + k] = x
+          if (x >= n && y >= m) break search
+        }
+      }
+      const mid = []
+      let x = n, y = m
+      for (let d = trace.length - 1; d > 0; d--) {
+        const t = trace[d], k = x - y
+        const pk = k === -d || (k !== d && t[k + d - 2] < t[k + d]) ? k + 1 : k - 1
+        const px = t[pk + d - 1], py = px - pk
+        while (x > px && y > py) mid.push([" ", --x + pre, --y + pre])
+        mid.push(x === px ? ["+", x + pre, --y + pre] : ["-", --x + pre, y + pre])
+        x = px, y = py
+      }
+      while (x > 0 && y > 0) mid.push([" ", --x + pre, --y + pre])
+      for (let i = mid.length - 1; i >= 0; i--) ops.push(mid[i])
     }
-    ops.push(...mid.reverse())
-    for (let i = 0; i < post; i++) ops.push([" ", a.length - post + i, b.length - post + i])
+    const postKeep = maxCtx < post ? maxCtx : post
+    for (let i = 0; i < postKeep; i++) ops.push([" ", a.length - post + i, b.length - post + i])
     return ops
   }
 
   const hunks = (ta, tb) => {
+    if (ta === tb) return ""
     const A = split(ta), B = split(tb)
+    if (!A.lines.length) {
+      return `@@ -0,0 +1,${B.lines.length} @@\n+${B.lines.join("\n+")}\n${B.eol ? "" : "\\ No newline at end of file\n"}`
+    }
+    if (!B.lines.length) {
+      return `@@ -1,${A.lines.length} +0,0 @@\n-${A.lines.join("\n-")}\n${A.eol ? "" : "\\ No newline at end of file\n"}`
+    }
     // A last line without a newline differs from the same line with one.
-    const keys = (s) => s.lines.map((l, i) => i === s.lines.length - 1 && !s.eol ? l + "\0" : l)
-    const ops = diffLines(keys(A), keys(B))
+    const keys = (s) => {
+      if (s.eol || !s.lines.length) return s.lines
+      const out = s.lines.slice()
+      out[out.length - 1] += "\0"
+      return out
+    }
     const ctx = 3
+    const ops = diffLines(keys(A), keys(B), ctx)
     const noEOL = (op, i, j) => (op !== "+" && !A.eol && i === A.lines.length - 1) || (op !== "-" && !B.eol && j === B.lines.length - 1)
-    let out = ""
+    const parts = []
     for (let i = 0; i < ops.length; i++) {
       if (ops[i][0] === " ") continue
       let last = i
@@ -172,17 +210,22 @@
         if (ops[k][0] !== " ") last = k
       }
       const lo = Math.max(0, i - ctx), hi = Math.min(ops.length, last + 1 + ctx)
-      const run = ops.slice(lo, hi)
-      const oldN = run.filter((o) => o[0] !== "+").length, newN = run.filter((o) => o[0] !== "-").length
-      const oldAt = run[0][1] + (oldN ? 1 : 0), newAt = run[0][2] + (newN ? 1 : 0)
-      out += `@@ -${oldAt},${oldN} +${newAt},${newN} @@\n`
-      for (const [op, a, b] of run) {
-        out += op + (op === "+" ? B.lines[b] : A.lines[a]) + "\n"
-        if (noEOL(op, a, b)) out += "\\ No newline at end of file\n"
+      let oldN = 0, newN = 0
+      for (let k = lo; k < hi; k++) {
+        const op = ops[k][0]
+        if (op !== "+") oldN++
+        if (op !== "-") newN++
+      }
+      const oldAt = ops[lo][1] + (oldN ? 1 : 0), newAt = ops[lo][2] + (newN ? 1 : 0)
+      parts.push(`@@ -${oldAt},${oldN} +${newAt},${newN} @@\n`)
+      for (let k = lo; k < hi; k++) {
+        const [op, a, b] = ops[k]
+        parts.push(op + (op === "+" ? B.lines[b] : A.lines[a]) + "\n")
+        if (noEOL(op, a, b)) parts.push("\\ No newline at end of file\n")
       }
       i = hi - 1
     }
-    return out
+    return parts.join("")
   }
 
   // Build the diff null-device path without a leading-slash literal so Googlebot does not crawl it.
@@ -274,7 +317,8 @@
         throw new Error(cached ? `error: ${path}: does not exist in index` : `error: ${path}: No such file or directory`)
       }
       const t = split(creating ? "" : source.get(path))
-      for (const h of f.hunks.reverse()) {
+      const parsed = []
+      for (const h of f.hunks) {
         const from = [], to = []
         let toNoEOL = false, prev
         for (const l of h.lines) {
@@ -288,12 +332,61 @@
         }
         const start = reverse ? h.new : h.old
         const at = from.length ? start - 1 : start
-        const got = t.lines.slice(at, at + from.length)
-        if (at < 0 || at > t.lines.length || got.length !== from.length || got.some((l, i) => l !== from[i])) {
-          throw new Error(`error: patch failed: ${path}:${start}`)
+        parsed.push({ start, at, from, to, toNoEOL })
+      }
+      let ordered = true, prevEnd = 0
+      for (let i = 0; i < parsed.length; i++) {
+        const p = parsed[i]
+        if (p.at < prevEnd || p.at + p.from.length > t.lines.length) {
+          ordered = false
+          break
         }
-        t.lines.splice(at, from.length, ...to)
-        if (at + to.length === t.lines.length) t.eol = !toNoEOL
+        prevEnd = p.at + p.from.length
+      }
+      if (ordered) {
+        for (let i = parsed.length - 1; i >= 0; i--) {
+          const p = parsed[i]
+          for (let j = 0; j < p.from.length; j++) {
+            if (t.lines[p.at + j] !== p.from[j]) {
+              throw new Error(`error: patch failed: ${path}:${p.start}`)
+            }
+          }
+        }
+        const out = []
+        let cur = 0
+        for (let i = 0; i < parsed.length; i++) {
+          const p = parsed[i]
+          for (let j = cur; j < p.at; j++) out.push(t.lines[j])
+          for (let j = 0; j < p.to.length; j++) out.push(p.to[j])
+          cur = p.at + p.from.length
+        }
+        for (let j = cur; j < t.lines.length; j++) out.push(t.lines[j])
+        let curLen = t.lines.length
+        for (let i = parsed.length - 1; i >= 0; i--) {
+          const p = parsed[i]
+          curLen += p.to.length - p.from.length
+          if (p.at + p.to.length === curLen) t.eol = !p.toNoEOL
+        }
+        t.lines = out
+      } else {
+        for (let i = parsed.length - 1; i >= 0; i--) {
+          const p = parsed[i]
+          if (p.at < 0 || p.at + p.from.length > t.lines.length) {
+            throw new Error(`error: patch failed: ${path}:${p.start}`)
+          }
+          for (let j = 0; j < p.from.length; j++) {
+            if (t.lines[p.at + j] !== p.from[j]) {
+              throw new Error(`error: patch failed: ${path}:${p.start}`)
+            }
+          }
+          const next = new Array(t.lines.length - p.from.length + p.to.length)
+          let w = 0
+          for (let j = 0; j < p.at; j++) next[w++] = t.lines[j]
+          for (let j = 0; j < p.to.length; j++) next[w++] = p.to[j]
+          for (let j = p.at + p.from.length; j < t.lines.length; j++) next[w++] = t.lines[j]
+          t.lines = next
+          if (p.at + p.to.length === t.lines.length) t.eol = !p.toNoEOL
+        }
       }
       if (deleting && t.lines.length) throw new Error(`error: patch failed: ${path}:1`)
       updates.push({ path, deleting, text: t.lines.length ? t.lines.join("\n") + (t.eol ? "\n" : "") : "" })
