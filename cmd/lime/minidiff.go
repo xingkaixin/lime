@@ -29,10 +29,6 @@ func (a *app) readBases(docs ...*doc) {
 	var bases []string
 	var encs []*fileEncoding
 	for _, d := range docs {
-		// What changes the texts in git may change the commits of lines.
-		if d.blame != nil {
-			d.blame.stale = true
-		}
 		d.baseGen++
 		if d.path != "" && d.saved.Len() <= largeFile {
 			ds = append(ds, d)
@@ -47,43 +43,58 @@ func (a *app) readBases(docs ...*doc) {
 	}
 	rev := a.set.diffRev()
 	type decodedBase struct {
-		id        string
-		text      string
-		unchanged bool
-		decodeOK  bool
+		id          string
+		text        string
+		head        string
+		headChecked bool
+		unchanged   bool
+		decodeOK    bool
 	}
 	a.background(func() func() {
-		objs, unchanged := gitTexts(paths, rev, bases)
+		objs, unchanged, heads, headChecked := gitTextsWithHead(paths, rev, bases)
 		res := make([]decodedBase, len(ds))
 		for i, o := range objs {
 			if unchanged[i] {
-				res[i] = decodedBase{id: o.id, unchanged: true}
+				res[i] = decodedBase{id: o.id, head: heads[i], headChecked: headChecked[i], unchanged: true}
 				continue
 			}
 			if o.id == "" {
+				res[i] = decodedBase{head: heads[i], headChecked: headChecked[i]}
 				continue
 			}
 			text, ok := encs[i].decode(o.text)
 			if !ok {
-				res[i] = decodedBase{id: o.id, decodeOK: false}
+				res[i] = decodedBase{id: o.id, head: heads[i], headChecked: headChecked[i], decodeOK: false}
 				continue
 			}
 			text, _ = splitLines(text)
-			res[i] = decodedBase{id: o.id, text: text, decodeOK: true}
+			res[i] = decodedBase{id: o.id, text: text, head: heads[i], headChecked: headChecked[i], decodeOK: true}
 		}
 		return func() {
 			for i, d := range ds {
 				r := res[i]
-				switch {
-				case d.path != paths[i] || d.baseGen != gens[i] || r.unchanged || r.id == d.base:
-				case r.id == "":
-					d.diffDisk()
-				case !r.decodeOK:
-					// Text the file's encoding can't read back would mark
-					// lines that may not have changed.
-					d.diffDisk()
-				default:
-					d.setDiffBase(r.id, r.text)
+				if d.path != paths[i] || d.baseGen != gens[i] {
+					continue
+				}
+				changed := !r.unchanged && r.id != d.base
+				if changed {
+					switch {
+					case r.id == "":
+						d.diffDisk()
+					case !r.decodeOK:
+						// Text the file's encoding can't read back would mark
+						// lines that may not have changed.
+						d.diffDisk()
+					default:
+						d.setDiffBase(r.id, r.text)
+					}
+				}
+				if d.blame != nil {
+					headMoved := r.headChecked && d.blame.headChecked && r.head != d.blame.head
+					if changed || headMoved {
+						d.blame.stale = true
+						bump(d.rev)
+					}
 				}
 			}
 		}
@@ -151,8 +162,15 @@ func gitBatchDir(dir string, folders map[string]gitFolder) gitFolder {
 // gitTexts reads the files at paths as rev has them, batching by worktree
 // so git reads each index once. It blocks, so call it off the main thread.
 func gitTexts(paths []string, rev string, knownBases []string) ([]object, []bool) {
+	objs, unchanged, _, _ := gitTextsWithHead(paths, rev, knownBases)
+	return objs, unchanged
+}
+
+func gitTextsWithHead(paths []string, rev string, knownBases []string) ([]object, []bool, []string, []bool) {
 	objs := make([]object, len(paths))
 	unchanged := make([]bool, len(paths))
+	heads := make([]string, len(paths))
+	headChecked := make([]bool, len(paths))
 	type req struct {
 		idx  int
 		spec string
@@ -197,13 +215,21 @@ func gitTexts(paths []string, rev string, knownBases []string) ([]object, []bool
 				}
 			}
 			// Check OIDs first on native platforms so saving a tracked file does not
-			// re-read and discard its entire unchanged git blob.
+			// re-read and discard its entire unchanged git blob. Also batch HEAD in
+			// the same cat-file call so commits/amends still invalidate blame.
 			if hasKnown && runtime.GOOS != "js" {
-				ids := catObjectIDs(dir, specs)
+				batchSpecs := make([]string, len(specs)+1)
+				batchSpecs[0] = "HEAD"
+				copy(batchSpecs[1:], specs)
+				ids := catObjectIDs(dir, batchSpecs)
+				headID := ids[0]
+				fileIDs := ids[1:]
 				var fetchReqs []req
 				var fetchSpecs []string
 				for k, r := range reqs {
-					id := ids[k]
+					heads[r.idx] = headID
+					headChecked[r.idx] = true
+					id := fileIDs[k]
 					if id == "" {
 						continue
 					}
@@ -228,7 +254,7 @@ func gitTexts(paths []string, rev string, knownBases []string) ([]object, []bool
 		})
 	}
 	wg.Wait()
-	return objs, unchanged
+	return objs, unchanged, heads, headChecked
 }
 
 func (d *doc) diffDisk() {

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"cmp"
+	"context"
 	"path/filepath"
 	"runtime"
 	"sort"
@@ -30,6 +31,15 @@ const maxBlameLines = 50000
 
 const blameDelay = 500 * time.Millisecond
 
+// singleLineBlameThreshold is the line count above which inline-only blame
+// queries only the caret's single line (-L n,n), upgrading to full blame when
+// Toggle Blame is shown.
+const singleLineBlameThreshold = 1000
+
+// blameReadDelay debounces initial inline-only blame in real windows so
+// rapidly flipping through tabs does not launch git blame on intermediate tabs.
+var blameReadDelay = 150 * time.Millisecond
+
 const uncommitted = "0000000000000000000000000000000000000000"
 
 type blamed struct {
@@ -41,12 +51,22 @@ type blamed struct {
 type blaming struct {
 	shown bool
 
-	root    string
-	lines   []*blamed
-	saved   uint64
-	read    bool
-	stale   bool
-	reading bool
+	root        string
+	lines       []*blamed
+	saved       uint64
+	head        string
+	headChecked bool
+	read        bool
+	stale       bool
+	reading     bool
+	readingFull bool
+	readingVer  uint64
+	gen         int
+	cancel      context.CancelFunc
+
+	lineCache   map[int]*blamed
+	lineSaved   uint64
+	linePending int
 
 	diff   *editor.DiffState
 	diffOf uint64
@@ -54,11 +74,26 @@ type blaming struct {
 	mapped bool
 	hunks  []editor.DiffHunk
 
-	at          int
-	ver         uint64
-	since       time.Time
-	inline      bool
-	cancelTimer func()
+	at              int
+	ver             uint64
+	since           time.Time
+	inline          bool
+	cancelTimer     func()
+	cancelReadTimer func()
+}
+
+func (b *blaming) cancelPending() {
+	if b.cancel != nil {
+		b.cancel()
+		b.cancel = nil
+	}
+	if b.cancelReadTimer != nil {
+		b.cancelReadTimer()
+		b.cancelReadTimer = nil
+	}
+	b.reading = false
+	b.readingFull = false
+	b.linePending = -1
 }
 
 // blameable reports whether d's file shows its blame: a text git has,
@@ -78,7 +113,7 @@ func (a *app) toggleBlame() {
 		return
 	}
 	if d.blame == nil {
-		d.blame = &blaming{at: -1}
+		d.blame = &blaming{at: -1, linePending: -1}
 	}
 	d.blame.shown = !d.blame.shown
 	bump(d.rev)
@@ -91,19 +126,55 @@ func (a *app) syncBlame(d *doc) {
 		if !inline || !d.blameable() {
 			return
 		}
-		b = &blaming{at: -1}
+		b = &blaming{at: -1, linePending: -1}
 		d.blame = b
 	}
 	if !d.blameable() {
 		b.shown = false
+		b.cancelPending()
 		b.hideInline(d.st)
 		return
 	}
-	if inline || b.shown {
-		a.readBlame(d)
+	if !inline && !b.shown {
+		b.cancelPending()
+		b.hideInline(d.st)
+		b.at = -1
+		return
 	}
 	if b.shown {
+		if b.cancelReadTimer != nil {
+			b.cancelReadTimer()
+			b.cancelReadTimer = nil
+		}
+		a.readBlame(d)
 		b.mapLines(d)
+	} else if inline {
+		v := d.saved.Version()
+		freshFull := b.read && b.saved == v && !b.stale
+		if !freshFull {
+			if d.saved.LineCount() > singleLineBlameThreshold {
+				if b.stale || b.lineSaved != v {
+					b.read = false
+					b.lines = nil
+					b.lineCache = nil
+					b.lineSaved = v
+					b.stale = false
+					b.hideInline(d.st)
+					if b.reading && !b.readingFull {
+						b.cancelPending()
+					}
+				}
+			} else if a.win != nil && a.ctx != nil && blameReadDelay > 0 {
+				if (!b.reading || b.readingVer != v || b.stale) && b.cancelReadTimer == nil {
+					b.cancelReadTimer = a.ctx.After(blameReadDelay, func() {
+						b.cancelReadTimer = nil
+						a.readBlame(d)
+					})
+				}
+			} else {
+				a.readBlame(d)
+			}
+		}
 	}
 	a.restBlame(d, inline)
 }
@@ -111,21 +182,79 @@ func (a *app) syncBlame(d *doc) {
 func (a *app) readBlame(d *doc) {
 	b := d.blame
 	v := d.saved.Version()
-	if b.reading || b.read && b.saved == v && !b.stale {
+	if b.read && b.saved == v && !b.stale {
 		return
 	}
-	b.reading, b.stale = true, false
+	if b.reading && b.readingFull && b.readingVer == v && !b.stale {
+		return
+	}
+	b.cancelPending()
+	b.gen++
+	gen := b.gen
+	ctx, cancel := context.WithCancel(context.Background())
+	b.cancel = cancel
+	b.reading, b.readingFull, b.readingVer, b.stale = true, true, v, false
 	path, saved, enc := d.path, d.saved, d.encoding()
 	a.background(func() func() {
-		root, lines := blameFile(path, saved, enc)
+		defer cancel()
+		root, head, lines := blameFileCtx(ctx, path, saved, enc)
+		if ctx.Err() != nil {
+			return func() {}
+		}
 		return func() {
-			b.reading = false
+			if b.gen != gen {
+				return
+			}
+			b.cancel = nil
+			b.reading, b.readingFull = false, false
 			defer bump(d.rev)
 			// Saved again since: the next frame reads it again.
 			if d.saved.Version() != v || d.path != path {
 				return
 			}
-			b.root, b.lines, b.saved, b.read, b.mapped = root, lines, v, true, false
+			b.root, b.head, b.headChecked = root, head, true
+			b.lines, b.saved, b.read, b.mapped = lines, v, true, false
+			b.lineCache = nil
+			b.hideInline(d.st)
+		}
+	})
+}
+
+func (a *app) readBlameLine(d *doc, savedLine int) {
+	b := d.blame
+	v := d.saved.Version()
+	if b.reading && !b.readingFull && b.readingVer == v && b.linePending == savedLine {
+		return
+	}
+	b.cancelPending()
+	b.gen++
+	gen := b.gen
+	ctx, cancel := context.WithCancel(context.Background())
+	b.cancel = cancel
+	b.reading, b.readingFull, b.readingVer, b.linePending = true, false, v, savedLine
+	path, saved, enc := d.path, d.saved, d.encoding()
+	a.background(func() func() {
+		defer cancel()
+		root, head, bl := blameLineCtx(ctx, path, saved, enc, savedLine)
+		if ctx.Err() != nil {
+			return func() {}
+		}
+		return func() {
+			if b.gen != gen {
+				return
+			}
+			b.cancel = nil
+			b.reading, b.linePending = false, -1
+			defer bump(d.rev)
+			if d.saved.Version() != v || d.path != path {
+				return
+			}
+			b.root, b.head, b.headChecked = root, head, true
+			if b.lineSaved != v || b.lineCache == nil {
+				b.lineCache = map[int]*blamed{}
+				b.lineSaved = v
+			}
+			b.lineCache[savedLine] = bl
 			b.hideInline(d.st)
 		}
 	})
@@ -147,33 +276,132 @@ func gitLineCount(s editor.Snapshot) int {
 // reads none where git splits the text into other lines than the tab's,
 // as it does UTF-16's. It blocks, so call it off the main thread.
 func blameFile(path string, saved editor.Snapshot, enc *fileEncoding) (string, []*blamed) {
+	root, _, lines := blameFileCtx(context.Background(), path, saved, enc)
+	return root, lines
+}
+
+func blameFileCtx(ctx context.Context, path string, saved editor.Snapshot, enc *fileEncoding) (string, string, []*blamed) {
 	var text bytes.Buffer
 	if _, err := saved.WriteTo(&text); err != nil {
-		return "", nil
+		return "", "", nil
 	}
 	raw, err := enc.encode(text.Bytes())
 	if err != nil {
-		return "", nil
+		return "", "", nil
 	}
 	real := path
 	if r, err := filepath.EvalSymlinks(path); err == nil {
 		real = r
 	}
 	dir, name := filepath.Dir(real), filepath.Base(real)
-	var top string
+	var top, head string
 	var topErr error
 	var wg sync.WaitGroup
-	wg.Go(func() { top, topErr = runGit(dir, "rev-parse", "--show-toplevel") })
-	out, err := gitWith(dir, string(raw), "-c", "core.quotePath=false", "blame", "--incremental", "--contents", "-", "--", name)
+	wg.Go(func() { top, topErr = gitWithContext(ctx, dir, "", "rev-parse", "--show-toplevel") })
+	wg.Go(func() {
+		if h, err := gitWithContext(ctx, dir, "", "rev-parse", "--verify", "-q", "HEAD"); err == nil {
+			head = strings.TrimSpace(h)
+		}
+	})
+	out, err := gitWithContext(ctx, dir, string(raw), "-c", "core.quotePath=false", "blame", "--incremental", "--contents", "-", "--", name)
 	wg.Wait()
-	if topErr != nil || err != nil {
-		return "", nil
+	if ctx.Err() != nil || topErr != nil || err != nil {
+		return "", "", nil
 	}
 	lines := parseBlame(out)
 	if len(lines) != gitLineCount(saved) {
-		return "", nil
+		return "", "", nil
 	}
-	return filepath.Clean(strings.TrimSpace(top)), lines
+	return filepath.Clean(strings.TrimSpace(top)), head, lines
+}
+
+func blameLineCtx(ctx context.Context, path string, saved editor.Snapshot, enc *fileEncoding, savedLine int) (string, string, *blamed) {
+	if savedLine < 0 || savedLine >= gitLineCount(saved) {
+		return "", "", nil
+	}
+	var text bytes.Buffer
+	if _, err := saved.WriteTo(&text); err != nil {
+		return "", "", nil
+	}
+	raw, err := enc.encode(text.Bytes())
+	if err != nil {
+		return "", "", nil
+	}
+	// Reject binary/UTF-16 encodings where git splits lines differently than the buffer.
+	if bytes.IndexByte(raw[:min(len(raw), 8000)], 0) >= 0 {
+		return "", "", nil
+	}
+	real := path
+	if r, err := filepath.EvalSymlinks(path); err == nil {
+		real = r
+	}
+	dir, name := filepath.Dir(real), filepath.Base(real)
+	lineSpec := strconv.Itoa(savedLine+1) + "," + strconv.Itoa(savedLine+1)
+	var top, head string
+	var topErr error
+	var wg sync.WaitGroup
+	wg.Go(func() { top, topErr = gitWithContext(ctx, dir, "", "rev-parse", "--show-toplevel") })
+	wg.Go(func() {
+		if h, err := gitWithContext(ctx, dir, "", "rev-parse", "--verify", "-q", "HEAD"); err == nil {
+			head = strings.TrimSpace(h)
+		}
+	})
+	out, err := gitWithContext(ctx, dir, string(raw), "-c", "core.quotePath=false", "blame", "-L", lineSpec, "--porcelain", "--contents", "-", "--", name)
+	wg.Wait()
+	if ctx.Err() != nil || topErr != nil || err != nil {
+		return "", "", nil
+	}
+	return filepath.Clean(strings.TrimSpace(top)), head, parseSingleBlame(out)
+}
+
+func applyBlameField(cur *blamed, key, val string) {
+	switch key {
+	case "author":
+		cur.author = strings.Clone(val)
+	case "author-mail":
+		cur.email = strings.Clone(strings.TrimSuffix(strings.TrimPrefix(val, "<"), ">"))
+	case "author-time":
+		t, _ := strconv.ParseInt(val, 10, 64)
+		cur.when = time.Unix(t, 0)
+	case "summary":
+		cur.subject = strings.Clone(val)
+	case "filename":
+		if cur.path == "" {
+			if p, err := strconv.Unquote(val); err == nil {
+				val = p
+			}
+			cur.path = strings.Clone(val)
+		}
+	}
+}
+
+func parseSingleBlame(out string) *blamed {
+	var cur *blamed
+	for len(out) > 0 {
+		var line string
+		if nl := strings.IndexByte(out, '\n'); nl >= 0 {
+			line, out = out[:nl], out[nl+1:]
+		} else {
+			line, out = out, ""
+		}
+		if len(line) == 0 || line[0] == '\t' {
+			continue
+		}
+		sp := strings.IndexByte(line, ' ')
+		if sp < 0 {
+			continue
+		}
+		key, val := line[:sp], line[sp+1:]
+		if cur == nil && (len(key) == 40 || len(key) == 64) && isHash(key) {
+			hash := strings.Clone(key)
+			cur = &blamed{commit: commit{hash: hash, short: hash[:7]}}
+			continue
+		}
+		if cur != nil {
+			applyBlameField(cur, key, val)
+		}
+	}
+	return cur
 }
 
 // parseBlame reads the commit of each line from git blame --incremental or
@@ -218,8 +446,11 @@ func parseBlame(out string) []*blamed {
 			}
 			cur = commits[key]
 			if cur == nil {
-				cur = &blamed{commit: commit{hash: key, short: key[:7]}}
-				commits[key] = cur
+				// Clone hash and metadata fields so parsed results do not pin the full
+				// multi-megabyte git blame stdout buffer on the heap.
+				hash := strings.Clone(key)
+				cur = &blamed{commit: commit{hash: hash, short: hash[:7]}}
+				commits[hash] = cur
 			}
 			end := final - 1 + count
 			if end > len(lines) {
@@ -239,24 +470,7 @@ func parseBlame(out string) []*blamed {
 		if cur == nil {
 			continue
 		}
-		switch key {
-		case "author":
-			cur.author = val
-		case "author-mail":
-			cur.email = strings.TrimSuffix(strings.TrimPrefix(val, "<"), ">")
-		case "author-time":
-			t, _ := strconv.ParseInt(val, 10, 64)
-			cur.when = time.Unix(t, 0)
-		case "summary":
-			cur.subject = val
-		case "filename":
-			if cur.path == "" {
-				if p, err := strconv.Unquote(val); err == nil {
-					val = p
-				}
-				cur.path = val
-			}
-		}
+		applyBlameField(cur, key, val)
 	}
 	return lines
 }
@@ -327,7 +541,7 @@ func (a *app) restBlame(d *doc, inline bool) {
 		b.at = -1
 		return
 	}
-	sels := st.Selections()
+	sels := ui.Untrack(st.Selections)
 	if len(sels) != 1 || sels[0].Anchor != sels[0].Head {
 		b.hideInline(st)
 		b.at = -1
@@ -351,10 +565,29 @@ func (a *app) restBlame(d *doc, inline bool) {
 		})
 		return
 	}
-	b.mapLines(d)
 	t := st.Buffer.Snapshot()
 	line := t.LineOf(sel.Head)
-	bl := b.lineOf(d, line)
+	var bl *blamed
+	if b.read && b.saved == d.saved.Version() {
+		b.mapLines(d)
+		bl = b.lineOf(d, line)
+	} else if !b.shown && d.saved.LineCount() > singleLineBlameThreshold {
+		savedLine := b.savedLineOf(d, line)
+		if savedLine < 0 {
+			return
+		}
+		v := d.saved.Version()
+		if b.lineSaved != v {
+			b.lineCache = nil
+			b.lineSaved = v
+		}
+		var ok bool
+		bl, ok = b.lineCache[savedLine]
+		if !ok {
+			a.readBlameLine(d, savedLine)
+			bl = b.lineCache[savedLine]
+		}
+	}
 	if bl == nil {
 		return
 	}
@@ -365,6 +598,34 @@ func (a *app) restBlame(d *doc, inline bool) {
 		Ellipsis: "…",
 	}})
 	b.inline = true
+}
+
+func (b *blaming) savedLineOf(d *doc, line int) int {
+	savedVer := d.saved.Version()
+	v := d.st.Buffer.Version()
+	if v == savedVer {
+		return line
+	}
+	if b.diff == nil || b.diffOf != savedVer {
+		b.diff, b.diffOf = &editor.DiffState{Old: editor.NewBuffer(d.saved.String()), New: d.st.Buffer}, savedVer
+		b.now = 0
+	}
+	if b.now != v {
+		b.hunks = b.diff.Hunks()
+		b.now = v
+	}
+	s := line
+	if n := len(b.hunks); n > 0 {
+		idx := sort.Search(n, func(i int) bool { return b.hunks[i].NewStart > line })
+		if idx > 0 {
+			h := b.hunks[idx-1]
+			if line < h.NewEnd {
+				return -1
+			}
+			s = line - h.NewEnd + h.OldEnd
+		}
+	}
+	return s
 }
 
 func (b *blaming) hideInline(st *editor.State) {
@@ -423,6 +684,15 @@ type blameMetricsKey struct {
 func (a *app) withBlame(d *doc, view func()) {
 	c := ui.Current()
 	st := d.st
+	ui.OnCleanup(func() {
+		if b := d.blame; b != nil {
+			b.cancelPending()
+			if b.cancelTimer != nil {
+				b.cancelTimer()
+				b.cancelTimer = nil
+			}
+		}
+	})
 	ui.Show(func() bool {
 		d.rev.Get()
 		a.l.rev.Get()
