@@ -699,8 +699,20 @@ func TestPerfRemotePullConnectionDropRecoveryAndRebase(t *testing.T) {
 		t.Fatalf("errCount = %d after connection drop, want 1", errCount.Load())
 	}
 
-	// Attempt 2: restore valid remote -> pull recovers cleanly and rebases local commit.
 	git("remote", "set-url", "origin", bare)
+	git("config", "pull.ff", "only")
+	before, err := runGit(dir, "rev-parse", "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	if err := runRemotePull(ctx, dir, readGitConfigMap(ctx, dir)); err == nil {
+		t.Fatal("pull.ff=only must reject divergent history even with pull.rebase=true")
+	}
+	if after, err := runGit(dir, "rev-parse", "HEAD"); err != nil || after != before {
+		t.Fatalf("rejected pull changed HEAD from %q to %q: %v", before, after, err)
+	}
+	git("config", "--unset", "pull.ff")
 	a.pull()
 	if a.remote != "" {
 		t.Fatalf("a.remote = %q after recovery pull, want empty", a.remote)

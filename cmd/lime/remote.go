@@ -160,36 +160,19 @@ func runRemotePull(ctx context.Context, dir string, cfg map[string]string) error
 		return ctx.Err()
 	}
 
-	rebaseVal := strings.TrimSpace(cfg["branch."+branch+".rebase"])
-	if rebaseVal == "" {
-		rebaseVal = strings.TrimSpace(cfg["pull.rebase"])
-	}
-	ffVal := strings.TrimSpace(cfg["pull.ff"])
-	var integrateArgs []string
-	switch strings.ToLower(rebaseVal) {
-	case "true", "preserve", "interactive":
-		integrateArgs = []string{"rebase", target}
-	case "merges":
-		integrateArgs = []string{"rebase", "--rebase-merges", target}
-	default:
-		switch strings.ToLower(ffVal) {
-		case "only":
-			integrateArgs = []string{"merge", "--ff-only", target}
-		case "false":
-			integrateArgs = []string{"merge", "--no-ff", target}
-		default:
-			integrateArgs = []string{"merge", target}
-		}
-	}
-
-	// Phase 2 (locked): guard only the fast local merge/rebase with repoLock(dir).
+	// Let Git apply pull.ff, pull.rebase and branch settings to the fetched
+	// commit. Pulling from "." keeps the network outside the repository lock.
 	mu := repoLock(dir)
 	mu.Lock()
 	defer mu.Unlock()
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	_, err = gitWithContext(ctx, dir, "", integrateArgs...)
+	oid, err := gitWithContext(ctx, dir, "", "rev-parse", "--verify", target)
+	if err != nil {
+		return err
+	}
+	_, err = gitWithContext(ctx, dir, "", "pull", ".", strings.TrimSpace(oid))
 	return err
 }
 
