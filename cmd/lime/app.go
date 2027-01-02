@@ -78,6 +78,11 @@ type doc struct {
 	selStatLocale string
 	selStatText   string
 	selStatValid  bool
+
+	draftID     string
+	draftVer    uint64
+	lazyInit    bool
+	pendingSels [][2]int
 }
 
 func (d *doc) name() string {
@@ -404,6 +409,10 @@ type lime struct {
 	pendingGen     uint64
 	writing        sync.Mutex
 	written        uint64
+	draftMu        sync.Mutex
+	writtenDrafts  map[string]struct{}
+	lastLiveDrafts map[string]struct{}
+	draftsSynced   bool
 	lastReclaim    time.Time
 	needReclaim    bool
 	quitting       bool
@@ -698,6 +707,7 @@ func (a *app) show(d *doc) {
 	if gi < 0 {
 		return
 	}
+	d.ensureReady()
 	g := a.groups[gi]
 	g.active, a.focus = i, gi
 	a.setFocused(place{g, d})
@@ -814,14 +824,35 @@ func newDocWithStamp(path, text string, disk stamp) *doc {
 	d.setLineEnding(ending)
 	if path != "" {
 		buf.SetLanguage(editor.LanguageFor(path))
-		if len(text) > largeFile && d.saved.Len() <= largeFile {
-			d.diffDisk()
-		} else {
-			d.setDiffBase("", text)
-		}
 		d.disk = disk
 	}
 	return d
+}
+
+// ensureReady materializes deferred DiffBase and selections on first display so
+// restoring many inactive tabs skips duplicate buffers and editor font-metric init.
+func (d *doc) ensureReady() {
+	if d == nil {
+		return
+	}
+	if d.lazyInit {
+		d.lazyInit = false
+		if len(d.pendingSels) > 0 && d.st != nil {
+			n := d.st.Buffer.Len()
+			sels := make([]editor.Selection, len(d.pendingSels))
+			for i, s := range d.pendingSels {
+				sels[i] = editor.Selection{Anchor: min(max(s[0], 0), n), Head: min(max(s[1], 0), n)}
+			}
+			d.st.SetSelections(sels...)
+		}
+		d.pendingSels = nil
+	}
+	if d.path == "" || d.kind != textDoc || d.st == nil || d.st.DiffBase != nil || d.base != "" {
+		return
+	}
+	if d.saved.Len() <= largeFile {
+		d.diffDisk()
+	}
 }
 
 // stamp tells a file's versions apart, as Sublime Text does to reload a
@@ -1303,6 +1334,13 @@ func readOpen(path string) (docKind, string, error) {
 	return k, s, err
 }
 
+var readBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 64<<10)
+		return &b
+	},
+}
+
 func readOpenWithStamp(path string, st stamp) (docKind, string, stamp, error) {
 	if slices.Contains(imageExts, strings.ToLower(filepath.Ext(path))) {
 		if st == (stamp{}) {
@@ -1314,37 +1352,56 @@ func readOpenWithStamp(path string, st stamp) (docKind, string, stamp, error) {
 		}
 		return imageDoc, "", st, nil
 	}
+	return readOpenedFile(path, st, true)
+}
+
+func readOpenedFile(path string, st stamp, checkBinary bool) (docKind, string, stamp, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return textDoc, "", stamp{}, err
 	}
 	defer f.Close()
-	var head [8000]byte
-	n, err := io.ReadFull(f, head[:])
-	if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
-		return textDoc, "", stamp{}, err
+	bp := readBufPool.Get().(*[]byte)
+	defer readBufPool.Put(bp)
+	buf := *bp
+
+	n, readErr := io.ReadFull(f, buf)
+	if readErr != nil && readErr != io.EOF && readErr != io.ErrUnexpectedEOF {
+		return textDoc, "", st, readErr
 	}
-	prefix := head[:n]
-	if !bytes.HasPrefix(prefix, []byte("\xff\xfe")) && !bytes.HasPrefix(prefix, []byte("\xfe\xff")) && bytes.IndexByte(prefix, 0) >= 0 {
-		return binaryDoc, "", st, nil
+	if st == (stamp{}) {
+		if fi, serr := f.Stat(); serr == nil {
+			st = stamp{fi.ModTime(), fi.Size()}
+		}
+	}
+	if checkBinary {
+		prefix := buf[:min(n, 8000)]
+		if !bytes.HasPrefix(prefix, []byte("\xff\xfe")) && !bytes.HasPrefix(prefix, []byte("\xfe\xff")) && bytes.IndexByte(prefix, 0) >= 0 {
+			return binaryDoc, "", st, nil
+		}
+	}
+	if readErr == io.EOF || readErr == io.ErrUnexpectedEOF {
+		return textDoc, string(buf[:n]), st, nil
 	}
 	var b strings.Builder
-	if st.size > int64(n) {
+	if st.size >= int64(n) {
 		b.Grow(int(st.size))
-	} else if fi, serr := f.Stat(); serr == nil {
-		st = stamp{fi.ModTime(), fi.Size()}
-		if fi.Size() > int64(n) {
-			b.Grow(int(fi.Size()))
-		} else {
-			b.Grow(n)
-		}
 	} else {
-		b.Grow(n)
+		b.Grow(n * 2)
 	}
-	b.Write(prefix)
-	if err == nil {
-		if _, err := io.Copy(&b, f); err != nil {
-			return textDoc, "", st, err
+	b.Write(buf[:n])
+	// Read directly with the pooled buffer instead of io.CopyBuffer, because
+	// (*os.File).WriteTo bypasses the caller buffer and allocates 32 KiB per file.
+	for {
+		nr, rerr := f.Read(buf)
+		if nr > 0 {
+			b.Write(buf[:nr])
+		}
+		if rerr == io.EOF {
+			break
+		}
+		if rerr != nil {
+			return textDoc, "", st, rerr
 		}
 	}
 	return textDoc, b.String(), st, nil
@@ -1358,21 +1415,8 @@ func readText(path string) (string, error) {
 }
 
 func readTextWithStamp(path string) (string, stamp, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return "", stamp{}, err
-	}
-	defer f.Close()
-	var b strings.Builder
-	var st stamp
-	if fi, err := f.Stat(); err == nil {
-		st = stamp{fi.ModTime(), fi.Size()}
-		b.Grow(int(fi.Size()))
-	}
-	if _, err := io.Copy(&b, f); err != nil {
-		return "", st, err
-	}
-	return b.String(), st, nil
+	_, s, st, err := readOpenedFile(path, stamp{}, false)
+	return s, st, err
 }
 
 func (a *app) docAt(path string) *doc {
@@ -1912,6 +1956,7 @@ func (a *app) detach(d *doc) bool {
 	if i < g.active || g.active >= len(g.docs) {
 		g.active--
 	}
+	g.current().ensureReady()
 	if a.focused.d == d {
 		a.setFocused(place{})
 		if gi == a.focus {
@@ -1941,6 +1986,7 @@ func (a *app) setLayout(l layout) {
 		into.docs = append(into.docs, last.docs...)
 		if into.active < 0 && len(into.docs) > 0 {
 			into.active = 0
+			into.current().ensureReady()
 		}
 	}
 	for len(a.groups) < n {
@@ -1996,6 +2042,7 @@ func (a *app) closePane() {
 	into.docs = append(into.docs, gone.docs...)
 	if into.active < 0 && len(into.docs) > 0 {
 		into.active = 0
+		into.current().ensureReady()
 	}
 	if l.rows == 1 {
 		l.cols--
