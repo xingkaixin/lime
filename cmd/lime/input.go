@@ -2,6 +2,7 @@ package main
 
 import (
 	"cmp"
+	"math"
 	"runtime"
 	"slices"
 	"sort"
@@ -161,10 +162,130 @@ func subtract(st *editor.State, p ui.Point) {
 }
 
 type columnDrag struct {
-	halfCell float32
-	line     int
-	x        float32
-	to       ui.Point
+	halfCell    float32
+	cellW       float32
+	mono        bool
+	monoChecked bool
+	line        int
+	x           float32
+	to          ui.Point
+}
+
+type monoFontKey struct {
+	family     string
+	size       float32
+	weight     style.Weight
+	fontItalic bool
+	features   string
+	cellW      float32
+	bold       bool
+	italic     bool
+}
+
+var monoFontCache map[monoFontKey]bool
+
+const asciiPrintableSample = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~"
+
+func monoMetrics(st *editor.State) (float32, bool) {
+	cellW := st.ColumnX(1) - st.ColumnX(0)
+	if cellW <= 0 {
+		return 0, false
+	}
+	family := cmp.Or(st.Font.Family, "monospace")
+	size := st.Font.Size
+	if size <= 0 {
+		size = 13
+	}
+	var hasBold, hasItalic bool
+	if st.Theme != nil {
+		for _, ts := range st.Theme.Tokens {
+			if ts.Bold {
+				hasBold = true
+			}
+			if ts.Italic {
+				hasItalic = true
+			}
+		}
+	}
+	key := monoFontKey{
+		family:     family,
+		size:       size,
+		weight:     style.Weight(st.Font.Weight),
+		fontItalic: st.Font.Italic,
+		features:   st.Font.Features,
+		cellW:      cellW,
+		bold:       hasBold,
+		italic:     hasItalic,
+	}
+	if ok, cached := monoFontCache[key]; cached {
+		return cellW, ok
+	}
+	matches := func(s string, font style.Attr) bool {
+		want := float32(len(s)) * cellW
+		got := ui.ShapeText(s, font, 0).Width
+		return math.Abs(float64(got-want)) <= max(0.05, float64(len(s))*0.002)
+	}
+	baseAttrs := []style.Attr{style.Font(family), style.FontSize(size)}
+	if st.Font.Weight != 0 {
+		baseAttrs = append(baseAttrs, style.FontWeight(style.Weight(st.Font.Weight)))
+	}
+	if st.Font.Italic {
+		baseAttrs = append(baseAttrs, style.Italic(true))
+	}
+	if st.Font.Features != "" {
+		baseAttrs = append(baseAttrs, style.FontFeatures(st.Font.Features))
+	}
+	regular := style.Of(baseAttrs...)
+	ok := matches("0000000000", regular) &&
+		matches("iiiiiiiiii", regular) &&
+		matches("WWWWWWWWWW", regular) &&
+		matches("a        a", regular) &&
+		matches(asciiPrintableSample, regular)
+	if ok && hasBold {
+		bold := style.Of(append(slices.Clone(baseAttrs), style.FontWeight(style.Bold))...)
+		ok = matches("iiiiiiiiii", bold) && matches("WWWWWWWWWW", bold)
+	}
+	if ok && hasItalic {
+		italic := style.Of(append(slices.Clone(baseAttrs), style.Italic(true))...)
+		ok = matches("iiiiiiiiii", italic) && matches("WWWWWWWWWW", italic)
+	}
+	if monoFontCache == nil || len(monoFontCache) >= 32 {
+		monoFontCache = make(map[monoFontKey]bool)
+	}
+	monoFontCache[key] = ok
+	return cellW, ok
+}
+
+func isPrintableASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] >= 0x7f {
+			return false
+		}
+	}
+	return true
+}
+
+func monoColumnOffset(start, end int, originX, cellW, halfCell, x float32) (int, bool) {
+	if x <= originX {
+		return start, true
+	}
+	n := end - start
+	lastX := originX + float32(n)*cellW
+	if x >= lastX {
+		return end, x <= lastX+halfCell
+	}
+	col := int((x - originX) / cellW)
+	if col < 0 {
+		col = 0
+	} else if col >= n {
+		col = n - 1
+	}
+	leftX := originX + float32(col)*cellW
+	rightX := originX + float32(col+1)*cellW
+	if x-leftX < rightX-x {
+		return start + col, true
+	}
+	return start + col + 1, true
 }
 
 func (d *doc) textRight() float32 {
@@ -225,20 +346,107 @@ func (d *doc) startColumns(p ui.Point) {
 
 func (drag *columnDrag) selectColumns(st *editor.State) {
 	text := st.Buffer.Snapshot()
+	if text.LineCount() == 0 {
+		return
+	}
 	last := lineAt(st, float64(drag.to.Y))
+	firstLine := max(0, min(drag.line, last))
+	lastLine := min(text.LineCount()-1, max(drag.line, last))
+	if firstLine > lastLine {
+		return
+	}
 	x0, x1 := drag.x-st.ScrollX(), drag.to.X
-	var sels []editor.Selection
-	for line := min(drag.line, last); line <= max(drag.line, last); line++ {
-		start := text.LineStart(line)
-		r, ok := st.Rect(start)
-		if !ok {
-			continue
+	sels := make([]editor.Selection, 0, lastLine-firstLine+1)
+
+	fastMono := !st.SoftWrap &&
+		(st.TextAlign == 0 || st.TextAlign == style.Start) &&
+		len(st.Folded()) == 0 &&
+		len(st.Replacements()) == 0 &&
+		len(st.LineStyles()) == 0
+	var originX, cellW, halfCell float32
+	if fastMono {
+		if !drag.monoChecked || st.ColumnX(1)-st.ColumnX(0) != drag.cellW {
+			drag.cellW, drag.mono = monoMetrics(st)
+			drag.monoChecked = true
 		}
-		end := text.LineEnd(line)
-		a, aok := drag.columnOffset(st, text, start, end, r, x0)
-		b, bok := drag.columnOffset(st, text, start, end, r, x1)
-		if line == drag.line || aok || bok {
-			sels = append(sels, editor.Selection{Anchor: a, Head: b})
+		if !drag.mono || drag.cellW <= 0 {
+			fastMono = false
+		} else {
+			originX = st.ColumnX(0)
+			cellW = drag.cellW
+			halfCell = drag.halfCell
+			if halfCell <= 0 {
+				halfCell = cellW / 2
+			}
+			// Verify layout sync and shared column-0 origin once before skipping per-line Rect calls.
+			if r0, ok := st.Rect(text.LineStart(firstLine)); !ok || math.Abs(float64(r0.X-originX)) > 0.01 {
+				fastMono = false
+			}
+		}
+	}
+
+	if fastMono {
+		rangeStart := text.LineStart(firstLine)
+		rangeEnd := text.LineEnd(lastLine)
+		lineIdx := firstLine
+		lineStart := rangeStart
+		off := rangeStart
+		pureASCII := true
+		emitLine := func(line, start, end int, ascii bool) {
+			if ascii {
+				a, aok := monoColumnOffset(start, end, originX, cellW, halfCell, x0)
+				b, bok := monoColumnOffset(start, end, originX, cellW, halfCell, x1)
+				if line == drag.line || aok || bok {
+					sels = append(sels, editor.Selection{Anchor: a, Head: b})
+				}
+				return
+			}
+			if r, ok := st.Rect(start); ok {
+				a, aok := drag.columnOffset(st, text, start, end, r, x0)
+				b, bok := drag.columnOffset(st, text, start, end, r, x1)
+				if line == drag.line || aok || bok {
+					sels = append(sels, editor.Selection{Anchor: a, Head: b})
+				}
+			}
+		}
+		text.Chunks(rangeStart, rangeEnd, func(chunk string) bool {
+			for i := 0; i < len(chunk); {
+				nl := strings.IndexByte(chunk[i:], '\n')
+				if nl < 0 {
+					if pureASCII && !isPrintableASCII(chunk[i:]) {
+						pureASCII = false
+					}
+					off += len(chunk) - i
+					return true
+				}
+				if pureASCII && !isPrintableASCII(chunk[i:i+nl]) {
+					pureASCII = false
+				}
+				emitLine(lineIdx, lineStart, off+nl, pureASCII)
+				off += nl + 1
+				lineIdx++
+				lineStart = off
+				pureASCII = true
+				i += nl + 1
+			}
+			return true
+		})
+		if lineIdx <= lastLine {
+			emitLine(lineIdx, lineStart, rangeEnd, pureASCII)
+		}
+	} else {
+		for line := firstLine; line <= lastLine; line++ {
+			start := text.LineStart(line)
+			r, ok := st.Rect(start)
+			if !ok {
+				continue
+			}
+			end := text.LineEnd(line)
+			a, aok := drag.columnOffset(st, text, start, end, r, x0)
+			b, bok := drag.columnOffset(st, text, start, end, r, x1)
+			if line == drag.line || aok || bok {
+				sels = append(sels, editor.Selection{Anchor: a, Head: b})
+			}
 		}
 	}
 	if last < drag.line {
@@ -306,6 +514,17 @@ func zedCharClass(r rune, extra string) charClass {
 	}
 }
 
+func zedASCIIClass(c byte, extra string) charClass {
+	switch {
+	case (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || (extra != "" && strings.IndexByte(extra, c) >= 0):
+		return classWord
+	case c == ' ' || c == '\t' || c == '\n' || c == '\v' || c == '\f' || c == '\r':
+		return classSpace
+	default:
+		return classPunct
+	}
+}
+
 // zedWordRange returns the contiguous character-class run around off on its
 // line, matching Zed's surrounding_word: Han ideographs and kana stay grouped
 // with adjacent word characters instead of splitting one rune at a time.
@@ -316,42 +535,106 @@ func zedWordRange(text editor.Snapshot, off int, extra string) (int, int) {
 	off = max(0, min(off, text.Len()))
 	line := text.LineOf(off)
 	a, z := text.LineStart(line), text.LineEnd(line)
-	s := text.Slice(a, z)
-	if len(s) == 0 {
+	if a == z {
 		return a, a
 	}
-	i := max(0, min(off-a, len(s)))
-	for i > 0 && i < len(s) && !utf8.RuneStart(s[i]) {
-		i--
+	pos := max(a, min(off, z))
+	for pos > a && pos < z && !utf8.RuneStart(snapshotByteAt(text, pos)) {
+		pos--
 	}
 	var cls charClass
 	hasCls := false
-	if i > 0 {
-		r, _ := utf8.DecodeLastRuneInString(s[:i])
-		cls, hasCls = zedCharClass(r, extra), true
-	}
-	if i < len(s) {
-		r, _ := utf8.DecodeRuneInString(s[i:])
-		if c := zedCharClass(r, extra); !hasCls || c > cls {
-			cls, hasCls = c, true
+	var small [utf8.UTFMax]byte
+	if pos > a {
+		before := snapshotCopy(small[:], text, max(a, pos-utf8.UTFMax), pos)
+		if c := before[len(before)-1]; c < utf8.RuneSelf {
+			cls, hasCls = zedASCIIClass(c, extra), true
+		} else {
+			r, _ := utf8.DecodeLastRune(before)
+			cls, hasCls = zedCharClass(r, extra), true
 		}
 	}
-	start, end := i, i
-	for start > 0 {
-		r, n := utf8.DecodeLastRuneInString(s[:start])
-		if zedCharClass(r, extra) != cls {
+	if pos < z {
+		after := snapshotCopy(small[:], text, pos, min(z, pos+utf8.UTFMax))
+		var c charClass
+		if b := after[0]; b < utf8.RuneSelf {
+			c = zedASCIIClass(b, extra)
+		} else {
+			r, _ := utf8.DecodeRune(after)
+			c = zedCharClass(r, extra)
+		}
+		if !hasCls || c > cls {
+			cls = c
+		}
+	}
+	var buf [256]byte
+	start := pos
+	step := 64
+	for start > a {
+		lo := max(a, start-step)
+		step = len(buf)
+		data := snapshotCopy(buf[:], text, lo, start)
+		i := len(data)
+		stopped := false
+		for i > 0 {
+			c := data[i-1]
+			if c < utf8.RuneSelf {
+				if zedASCIIClass(c, extra) != cls {
+					stopped = true
+					break
+				}
+				i--
+				continue
+			}
+			if i < utf8.UTFMax && lo > a {
+				break
+			}
+			r, n := utf8.DecodeLastRune(data[:i])
+			if zedCharClass(r, extra) != cls {
+				stopped = true
+				break
+			}
+			i -= n
+		}
+		start = lo + i
+		if stopped {
 			break
 		}
-		start -= n
 	}
-	for end < len(s) {
-		r, n := utf8.DecodeRuneInString(s[end:])
-		if zedCharClass(r, extra) != cls {
+	end := pos
+	step = 64
+	for end < z {
+		hi := min(z, end+step)
+		step = len(buf)
+		data := snapshotCopy(buf[:], text, end, hi)
+		i := 0
+		stopped := false
+		for i < len(data) {
+			c := data[i]
+			if c < utf8.RuneSelf {
+				if zedASCIIClass(c, extra) != cls {
+					stopped = true
+					break
+				}
+				i++
+				continue
+			}
+			if len(data)-i < utf8.UTFMax && hi < z {
+				break
+			}
+			r, n := utf8.DecodeRune(data[i:])
+			if zedCharClass(r, extra) != cls {
+				stopped = true
+				break
+			}
+			i += n
+		}
+		end += i
+		if stopped {
 			break
 		}
-		end += n
 	}
-	return a + start, a + end
+	return start, end
 }
 
 func (d *doc) startWordDrag(ev editor.InputEvent) bool {
