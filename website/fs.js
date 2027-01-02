@@ -2,8 +2,11 @@
 // fs, which Go's syscall package calls there. limeFS fills it.
 (() => {
   const C = { O_RDONLY: 0, O_WRONLY: 1, O_RDWR: 2, O_CREAT: 64, O_EXCL: 128, O_TRUNC: 512, O_APPEND: 1024, O_DIRECTORY: 65536 }
+  const MIN_CAP = 4096
   const nodes = new Map()
   const fds = new Map()
+  const encoder = new TextEncoder()
+  const decoder = new TextDecoder()
   let nextIno = 1, nextFd = 100
   const fail = (code) => Object.assign(new Error(code), { code })
   const now = () => Date.now()
@@ -18,52 +21,93 @@
     return "/" + out.join("/")
   }
   const dirOf = (p) => p === "/" ? "/" : p.slice(0, p.lastIndexOf("/")) || "/"
-  const make = (dir, data) => ({ dir, data: data || new Uint8Array(0), ino: nextIno++, mtime: now() })
+  const baseOf = (p) => p.slice(p.lastIndexOf("/") + 1)
+  const make = (dir, data) => {
+    const buf = dir ? new Uint8Array(0) : (data || new Uint8Array(0))
+    return { dir, data: buf, size: buf.length, children: dir ? new Set() : null, ino: nextIno++, mtime: now() }
+  }
+  const setNode = (p, n) => {
+    nodes.set(p, n)
+    if (p !== "/") nodes.get(dirOf(p))?.children?.add(baseOf(p))
+  }
+  const deleteNode = (p) => {
+    if (nodes.delete(p) && p !== "/") nodes.get(dirOf(p))?.children?.delete(baseOf(p))
+  }
+  const moveSubtree = (oldPath, newPath, n) => {
+    nodes.delete(oldPath)
+    nodes.set(newPath, n)
+    if (n.dir) {
+      for (const name of n.children) {
+        const oldChild = oldPath === "/" ? "/" + name : oldPath + "/" + name
+        const newChild = newPath === "/" ? "/" + name : newPath + "/" + name
+        const child = nodes.get(oldChild)
+        if (child) moveSubtree(oldChild, newChild, child)
+      }
+    }
+  }
   nodes.set("/", make(true))
   const mkdirs = (p) => {
     p = norm(p)
     if (nodes.has(p)) return
     mkdirs(dirOf(p))
-    nodes.set(p, make(true))
+    setNode(p, make(true))
   }
   const put = (p, data) => {
     p = norm(p)
     mkdirs(dirOf(p))
-    nodes.set(p, make(false, typeof data === "string" ? new TextEncoder().encode(data) : data))
+    setNode(p, make(false, typeof data === "string" ? encoder.encode(data) : data))
   }
   const remove = (p) => {
     p = norm(p)
-    if (nodes.get(p)?.dir === false) nodes.delete(p)
+    if (nodes.get(p)?.dir === false) deleteNode(p)
   }
-  const children = (p) => {
-    const prefix = p === "/" ? "/" : p + "/"
-    const names = []
-    for (const k of nodes.keys()) {
-      if (k !== p && k.startsWith(prefix) && !k.slice(prefix.length).includes("/")) names.push(k.slice(prefix.length))
+  const stat = (n) => {
+    const size = n.dir ? 0 : n.size
+    return {
+      dev: 1, ino: n.ino, mode: n.dir ? 0o40755 : 0o100644, nlink: 1, uid: 0, gid: 0, rdev: 0,
+      size, blksize: 4096, blocks: Math.ceil(size / 512),
+      atimeMs: n.mtime, mtimeMs: n.mtime, ctimeMs: n.mtime,
+      isDirectory: () => n.dir,
     }
-    return names.sort()
   }
-  const stat = (n) => ({
-    dev: 1, ino: n.ino, mode: n.dir ? 0o40755 : 0o100644, nlink: 1, uid: 0, gid: 0, rdev: 0,
-    size: n.dir ? 0 : n.data.length, blksize: 4096, blocks: Math.ceil((n.dir ? 0 : n.data.length) / 512),
-    atimeMs: n.mtime, mtimeMs: n.mtime, ctimeMs: n.mtime,
-    isDirectory: () => n.dir,
-  })
-  const resize = (n, size) => {
-    if (size === n.data.length) return
-    const data = new Uint8Array(size)
-    data.set(n.data.subarray(0, Math.min(size, n.data.length)))
+  const grow = (n, need) => {
+    let cap = Math.max(MIN_CAP, n.data.length * 2)
+    while (cap < need) cap *= 2
+    const data = new Uint8Array(cap)
+    if (n.size > 0) data.set(n.data.subarray(0, n.size))
     n.data = data
   }
+  const resize = (n, size) => {
+    if (size < 0) throw fail("EINVAL")
+    if (size === n.size) return
+    if (size > n.size) {
+      if (size > n.data.length) grow(n, size)
+      else n.data.fill(0, n.size, size)
+    } else if (n.data.length > MIN_CAP && size * 4 <= n.data.length) {
+      if (size === 0) {
+        n.data = new Uint8Array(0)
+      } else {
+        let cap = MIN_CAP
+        while (cap < size * 2) cap *= 2
+        const data = new Uint8Array(cap)
+        data.set(n.data.subarray(0, size))
+        n.data = data
+      }
+    }
+    n.size = size
+  }
   const writeAt = (n, buf, at) => {
-    if (at + buf.length > n.data.length) resize(n, at + buf.length)
-    n.data.set(buf, at)
+    const end = at + buf.length
+    if (end > n.data.length) grow(n, end)
+    else if (at > n.size) n.data.fill(0, n.size, at)
+    if (buf.length > 0) n.data.set(buf, at)
+    if (end > n.size) n.size = end
     n.mtime = now()
   }
 
   let line = ""
   const log = (buf) => {
-    line += new TextDecoder().decode(buf)
+    line += decoder.decode(buf)
     const nl = line.lastIndexOf("\n")
     if (nl >= 0) {
       console.log(line.slice(0, nl))
@@ -79,7 +123,7 @@
     const f = fds.get(fd)
     if (!f) throw fail("EBADF")
     if (f.node.dir) throw fail("EISDIR")
-    const at = position ?? (f.flags & C.O_APPEND ? f.node.data.length : f.pos)
+    const at = position ?? (f.flags & C.O_APPEND ? f.node.size : f.pos)
     writeAt(f.node, buf, at)
     if (position == null) f.pos = at + buf.length
     return buf.length
@@ -120,7 +164,7 @@
         if (!parent) throw fail("ENOENT")
         if (!parent.dir) throw fail("ENOTDIR")
         n = make(false)
-        nodes.set(p, n)
+        setNode(p, n)
       }
       if (n.dir && flags & (C.O_WRONLY | C.O_RDWR)) throw fail("EISDIR")
       if (!n.dir && flags & C.O_DIRECTORY) throw fail("ENOTDIR")
@@ -133,8 +177,8 @@
       const f = file(fd)
       if (f.node.dir) throw fail("EISDIR")
       const at = position ?? f.pos
-      const n = Math.max(0, Math.min(length, f.node.data.length - at))
-      buf.set(f.node.data.subarray(at, at + n), offset)
+      const n = Math.max(0, Math.min(length, f.node.size - at))
+      if (n > 0) buf.set(f.node.data.subarray(at, at + n), offset)
       if (position == null) f.pos = at + n
       return n
     }),
@@ -142,37 +186,57 @@
     stat: (p, cb) => ok(cb, () => stat(node(p))),
     lstat: (p, cb) => ok(cb, () => stat(node(p))),
     readdir: (p, cb) => ok(cb, () => {
-      if (!node(p).dir) throw fail("ENOTDIR")
-      return children(norm(p))
+      const n = node(p)
+      if (!n.dir) throw fail("ENOTDIR")
+      return [...n.children].sort()
     }),
     mkdir: (p, perm, cb) => ok(cb, () => {
       p = norm(p)
       if (nodes.has(p)) throw fail("EEXIST")
       if (!nodes.get(dirOf(p))?.dir) throw fail("ENOENT")
-      nodes.set(p, make(true))
+      setNode(p, make(true))
     }),
     rmdir: (p, cb) => ok(cb, () => {
-      if (!node(p).dir) throw fail("ENOTDIR")
-      if (children(norm(p)).length) throw fail("ENOTEMPTY")
-      nodes.delete(norm(p))
+      p = norm(p)
+      const n = node(p)
+      if (!n.dir) throw fail("ENOTDIR")
+      if (n.children.size) throw fail("ENOTEMPTY")
+      if (p === "/") throw fail("EBUSY")
+      deleteNode(p)
     }),
     unlink: (p, cb) => ok(cb, () => {
+      p = norm(p)
       if (node(p).dir) throw fail("EISDIR")
-      nodes.delete(norm(p))
+      deleteNode(p)
     }),
     rename: (from, to, cb) => ok(cb, () => {
       from = norm(from), to = norm(to)
-      node(from)
-      if (!nodes.get(dirOf(to))?.dir) throw fail("ENOENT")
-      for (const [k, n] of [...nodes]) {
-        if (k === from || k.startsWith(from + "/")) {
-          nodes.delete(k)
-          nodes.set(to + k.slice(from.length), n)
-        }
+      const src = node(from)
+      const dstParent = nodes.get(dirOf(to))
+      if (!dstParent?.dir) throw fail("ENOENT")
+      if (from === to) return
+      if (from === "/") throw fail("EBUSY")
+      if (src.dir && to.startsWith(from + "/")) throw fail("EINVAL")
+      const dst = nodes.get(to)
+      if (dst) {
+        if (dst.dir && !src.dir) throw fail("EISDIR")
+        if (!dst.dir && src.dir) throw fail("ENOTDIR")
+        if (dst.dir && dst.children.size) throw fail("ENOTEMPTY")
       }
+      nodes.get(dirOf(from))?.children?.delete(baseOf(from))
+      moveSubtree(from, to, src)
+      dstParent.children.add(baseOf(to))
     }),
-    truncate: (p, len, cb) => ok(cb, () => resize(node(p), len)),
-    ftruncate: (fd, len, cb) => ok(cb, () => resize(file(fd).node, len)),
+    truncate: (p, len, cb) => ok(cb, () => {
+      const n = node(p)
+      if (n.dir) throw fail("EISDIR")
+      resize(n, len)
+    }),
+    ftruncate: (fd, len, cb) => ok(cb, () => {
+      const n = file(fd).node
+      if (n.dir) throw fail("EISDIR")
+      resize(n, len)
+    }),
     readlink: (p, cb) => ok(cb, () => { node(p); throw fail("EINVAL") }),
     link: (a, b, cb) => cb(fail("ENOSYS")),
     symlink: (a, b, cb) => cb(fail("ENOSYS")),
@@ -180,10 +244,25 @@
   }
 
   const files = (root) => {
-    const prefix = norm(root) + "/", texts = new Map(), decoder = new TextDecoder()
-    for (const [k, n] of nodes) {
-      if (!n.dir && k.startsWith(prefix) && !k.startsWith(prefix + ".git/")) texts.set(k.slice(prefix.length), decoder.decode(n.data))
+    const base = norm(root)
+    const texts = new Map()
+    const rootNode = nodes.get(base)
+    if (!rootNode?.dir) return texts
+    const walk = (dirPath, dirNode, relPrefix) => {
+      for (const name of dirNode.children) {
+        const full = dirPath === "/" ? "/" + name : dirPath + "/" + name
+        const child = nodes.get(full)
+        if (!child) continue
+        const rel = relPrefix + name
+        if (child.dir) {
+          if (relPrefix === "" && name === ".git") continue
+          walk(full, child, rel + "/")
+        } else {
+          texts.set(rel, decoder.decode(child.data.subarray(0, child.size)))
+        }
+      }
     }
+    walk(base, rootNode, "")
     return texts
   }
 

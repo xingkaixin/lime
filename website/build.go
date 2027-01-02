@@ -250,7 +250,6 @@ func main() {
 	appHTML = strings.NewReplacer(
 		"/*__INLINE_SCRIPTS__*/", inlineJS,
 		"__WASM_URL__", wasmName,
-		"__WASM_SIZE__", strconv.Itoa(len(wasmBytes)),
 		"__DEMO_URL__", demoName,
 		"__FONT_URLS__", string(fontMapJSON),
 	).Replace(appHTML)
