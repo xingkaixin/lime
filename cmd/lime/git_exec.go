@@ -26,6 +26,9 @@ func gitWithContext(ctx context.Context, dir, input string, args ...string) (str
 	// and git asks for no password on a terminal, which a window has none
 	// of: the user's credential helper or ssh agent answers.
 	cmd.Env = append(os.Environ(), "GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0")
+	if extra, ok := ctx.Value(gitEnvKey{}).([]string); ok && len(extra) > 0 {
+		cmd.Env = append(cmd.Env, extra...)
+	}
 	cmd.Stdin = strings.NewReader(input)
 	hideConsole(cmd)
 	if ctx.Done() != nil {

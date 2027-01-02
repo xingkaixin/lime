@@ -86,8 +86,10 @@ func (a *app) readGit() {
 	dir := a.gitDir()
 	if dir != a.git.dir {
 		a.git = gitRepo{dir: dir, gen: a.git.gen + 1}
+		a.cancelRemoteIfMoved(dir)
 	}
 	if dir == "" {
+		a.cancelRemote()
 		return
 	}
 	refresh := func() {
@@ -115,6 +117,9 @@ func (a *app) readGit() {
 			r.gen = gen
 			moved := r.root != a.git.root
 			a.git = r
+			if moved {
+				a.cancelRemoteIfMoved(r.root)
+			}
 			if !early || moved {
 				refresh()
 			}
