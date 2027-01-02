@@ -208,24 +208,44 @@ type branches struct {
 	elsewhere     map[string]string
 }
 
-func readBranches(root string) branches {
+func readLocalBranches(root string) branches {
 	b := branches{elsewhere: map[string]string{}}
 	// lstrip=2 keeps a branch's name whole, where :short would make it
 	// heads/name if a tag shared it.
 	out, _ := runGit(root, "for-each-ref", "--sort=-committerdate", "--format=%(refname:lstrip=2)%09%(worktreepath)", "refs/heads")
-	have := map[string]bool{}
 	for line := range strings.Lines(out) {
 		name, tree, _ := strings.Cut(strings.TrimRight(line, "\n"), "\t")
 		if name == "" {
 			continue
 		}
-		b.local, have[name] = append(b.local, name), true
+		b.local = append(b.local, name)
 		if tree != "" && filepath.Clean(tree) != root {
 			b.elsewhere[name] = tree
 		}
 	}
-	out, _ = runGit(root, "for-each-ref", "--sort=-committerdate", "--format=%(refname:lstrip=2)", "refs/remotes")
-	for _, name := range strings.Fields(out) {
+	return b
+}
+
+func readBranches(root string) branches {
+	var b branches
+	var remoteOut string
+	var wg sync.WaitGroup
+	wg.Go(func() { b = readLocalBranches(root) })
+	// Omit --sort=-committerdate on refs/remotes so Git reads refs without
+	// inflating every remote tip commit object from packfiles.
+	wg.Go(func() {
+		remoteOut, _ = runGit(root, "for-each-ref", "--format=%(refname:lstrip=2)", "refs/remotes")
+	})
+	wg.Wait()
+	have := make(map[string]bool, len(b.local))
+	for _, name := range b.local {
+		have[name] = true
+	}
+	for line := range strings.Lines(remoteOut) {
+		name := strings.TrimSpace(line)
+		if name == "" {
+			continue
+		}
 		_, branch, ok := strings.Cut(name, "/")
 		if !ok || branch == "HEAD" || have[branch] {
 			continue
@@ -279,7 +299,12 @@ func readWorktrees(root string) []worktree {
 func (a *app) showBranches() {
 	root, cur := a.git.root, a.git.branch
 	a.background(func() func() {
-		b, ss := readBranches(root), readStashes(root)
+		var b branches
+		var ss []stash
+		var wg sync.WaitGroup
+		wg.Go(func() { b = readBranches(root) })
+		wg.Go(func() { ss = readStashes(root) })
+		wg.Wait()
 		return func() {
 			var items []item
 			for _, name := range b.local {
@@ -348,7 +373,7 @@ func (a *app) promptRenameBranch() {
 func (a *app) showDeleteBranch() {
 	root, cur := a.git.root, a.git.branch
 	a.background(func() func() {
-		b := readBranches(root)
+		b := readLocalBranches(root)
 		return func() {
 			var items []item
 			for _, name := range b.local {

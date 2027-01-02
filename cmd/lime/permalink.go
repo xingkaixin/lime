@@ -1,12 +1,16 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"net/url"
+	"os"
 	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -107,13 +111,17 @@ func readPermalink(path string, from, to int) (link string, pushed, same bool, e
 		real = r
 	}
 	dir := filepath.Dir(real)
-	web, remote := githubRepo(dir)
+	var web, remote, out string
+	var revErr error
+	var wg sync.WaitGroup
+	wg.Go(func() { web, remote = githubRepo(dir) })
+	wg.Go(func() { out, revErr = runGit(dir, "rev-parse", "--show-prefix", "HEAD") })
+	wg.Wait()
 	if web == "" {
 		return "", false, false, errNoGitHub
 	}
-	out, err := runGit(dir, "rev-parse", "--show-prefix", "HEAD")
-	if err != nil {
-		return "", false, false, err
+	if revErr != nil {
+		return "", false, false, revErr
 	}
 	prefix, head, _ := strings.Cut(strings.TrimSuffix(out, "\n"), "\n")
 	var segs []string
@@ -128,16 +136,87 @@ func readPermalink(path string, from, to int) (link string, pushed, same bool, e
 	if to > from {
 		link += "-L" + strconv.Itoa(to+1)
 	}
-	branches, _ := runGit(dir, "branch", "-r", "--contains", head, "--list", remote+"/*")
-	_, err = runGit(dir, "--literal-pathspecs", "diff", "--quiet", "HEAD", "--", filepath.Base(real))
-	return link, strings.TrimSpace(branches) != "", err == nil, nil
+	var diffErr error
+	wg.Go(func() {
+		_, diffErr = runGit(dir, "--literal-pathspecs", "diff", "--quiet", "HEAD", "--", filepath.Base(real))
+	})
+	wg.Go(func() {
+		pushed = commitPushedToRemote(dir, head, remote)
+	})
+	wg.Wait()
+	return link, pushed, diffErr == nil, nil
 }
 
-// githubRepo reads the web address on GitHub of the repository of dir, and
-// the name of its remote there: origin, or else the first on GitHub; ""
-// for none. It blocks, so call it off the main thread.
-func githubRepo(dir string) (web, remote string) {
-	out, _ := runGit(dir, "remote", "-v")
+func commitPushedToRemote(dir, head, remote string) bool {
+	// O(1) fast path when HEAD is already contained in its tracking upstream on remote.
+	var up string
+	var upErr, ancErr error
+	var wg sync.WaitGroup
+	wg.Go(func() { up, upErr = runGit(dir, "rev-parse", "--symbolic-full-name", "@{upstream}") })
+	wg.Go(func() { _, ancErr = runGit(dir, "merge-base", "--is-ancestor", head, "@{upstream}") })
+	wg.Wait()
+	if upErr == nil && ancErr == nil && strings.HasPrefix(strings.TrimSpace(up), "refs/remotes/"+remote+"/") {
+		return true
+	}
+	// Stop at the first matching remote branch instead of enumerating all refs.
+	refs, _ := runGit(dir, "for-each-ref", "--count=1", "--contains="+head, "--format=%(refname)", "refs/remotes/"+remote+"/")
+	return strings.TrimSpace(refs) != ""
+}
+
+type gitConfigKey struct {
+	mod  time.Time
+	size int64
+}
+
+type githubRepoEntry struct {
+	stamp     gitConfigKey
+	web       string
+	remote    string
+	hasGitHub bool
+}
+
+var (
+	githubRepoMu    sync.Mutex
+	githubRepoCache = map[string]githubRepoEntry{}
+)
+
+func findGitConfigStamp(dir string) (root string, stamp gitConfigKey, ok bool) {
+	if runtime.GOOS == "js" || dir == "" {
+		return "", gitConfigKey{}, false
+	}
+	cur := filepath.Clean(dir)
+	for {
+		cfg := filepath.Join(cur, ".git", "config")
+		if fi, err := os.Stat(cfg); err == nil && !fi.IsDir() {
+			return cur, gitConfigKey{mod: fi.ModTime(), size: fi.Size()}, true
+		}
+		if fi, err := os.Stat(filepath.Join(cur, ".git")); err == nil && !fi.IsDir() {
+			// Linked worktree (.git file); skip config cache.
+			return "", gitConfigKey{}, false
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return "", gitConfigKey{}, false
+		}
+		cur = parent
+	}
+}
+
+func githubRepoInfoCtx(ctx context.Context, dir string) (web, remote string, hasGitHub bool) {
+	root, stamp, cacheable := findGitConfigStamp(dir)
+	if cacheable {
+		githubRepoMu.Lock()
+		entry, ok := githubRepoCache[root]
+		githubRepoMu.Unlock()
+		if ok && entry.stamp == stamp {
+			return entry.web, entry.remote, entry.hasGitHub
+		}
+	}
+	out, err := gitWithContext(ctx, dir, "", "remote", "-v")
+	if err != nil {
+		return "", "", false
+	}
+	hasGitHub = strings.Contains(out, "github.com")
 	for line := range strings.Lines(out) {
 		f := strings.Fields(line)
 		if len(f) < 2 {
@@ -148,13 +227,42 @@ func githubRepo(dir string) (web, remote string) {
 			continue
 		}
 		if f[0] == "origin" {
-			return w, f[0]
+			web, remote = w, f[0]
+			break
 		}
 		if web == "" {
 			web, remote = w, f[0]
 		}
 	}
+	if cacheable {
+		githubRepoMu.Lock()
+		githubRepoCache[root] = githubRepoEntry{
+			stamp:     stamp,
+			web:       web,
+			remote:    remote,
+			hasGitHub: hasGitHub,
+		}
+		githubRepoMu.Unlock()
+	}
+	return web, remote, hasGitHub
+}
+
+// githubRepo reads the web address on GitHub of the repository of dir, and
+// the name of its remote there: origin, or else the first on GitHub; ""
+// for none. It blocks, so call it off the main thread.
+func githubRepo(dir string) (web, remote string) {
+	web, remote, _ = githubRepoInfoCtx(context.Background(), dir)
 	return web, remote
+}
+
+func githubRepoCtx(ctx context.Context, dir string) (web, remote string) {
+	web, remote, _ = githubRepoInfoCtx(ctx, dir)
+	return web, remote
+}
+
+func onGitHubCtx(ctx context.Context, root string) bool {
+	_, _, has := githubRepoInfoCtx(ctx, root)
+	return has
 }
 
 func githubWeb(remote string) (string, bool) {

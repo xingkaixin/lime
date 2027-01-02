@@ -1,12 +1,14 @@
 package main
 
 import (
+	"context"
+	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	s "github.com/egoist/mygo/style"
@@ -38,6 +40,9 @@ type history struct {
 	commits []commit
 	paths   []string // file's path in each commit, as renames left it
 	gen     int      // counts the readings, for the last to win
+	head    string
+	loaded  bool
+	cancel  context.CancelFunc
 }
 
 const logFormat = "%H%x1f%h%x1f%s%x1f%an%x1f%ae%x1f%at"
@@ -52,7 +57,11 @@ func parseCommit(rec string) (commit, bool) {
 }
 
 func readCommits(root string) []commit {
-	out, _ := runGit(root, "log", "-n"+strconv.Itoa(maxCommits), "--format="+logFormat+"%x1e")
+	return readCommitsCtx(context.Background(), root)
+}
+
+func readCommitsCtx(ctx context.Context, root string) []commit {
+	out, _ := gitWithContext(ctx, root, "", "log", "-n"+strconv.Itoa(maxCommits), "--format="+logFormat+"%x1e")
 	var cs []commit
 	for _, rec := range strings.Split(out, "\x1e") {
 		if cm, ok := parseCommit(strings.TrimSpace(rec)); ok {
@@ -63,7 +72,11 @@ func readCommits(root string) []commit {
 }
 
 func readFileCommits(root, file string) ([]commit, []string) {
-	out, _ := runGit(root, "--literal-pathspecs", "log", "--follow", "-n"+strconv.Itoa(maxCommits), "-z", "--name-only",
+	return readFileCommitsCtx(context.Background(), root, file)
+}
+
+func readFileCommitsCtx(ctx context.Context, root, file string) ([]commit, []string) {
+	out, _ := gitWithContext(ctx, root, "", "--literal-pathspecs", "log", "--follow", "-n"+strconv.Itoa(maxCommits), "-z", "--name-only",
 		"--format=%x1e"+logFormat, "--", file)
 	var cs []commit
 	var paths []string
@@ -84,8 +97,36 @@ func readFileCommits(root, file string) ([]commit, []string) {
 }
 
 func onGitHub(root string) bool {
-	out, _ := runGit(root, "remote", "-v")
-	return strings.Contains(out, "github.com")
+	return onGitHubCtx(context.Background(), root)
+}
+
+// readHeadOID resolves HEAD's commit OID without spawning git when .git/HEAD
+// points to a loose ref, falling back to git rev-parse for packed refs,
+// linked worktrees, reftable repos, or JS.
+func readHeadOID(ctx context.Context, root string) string {
+	if runtime.GOOS != "js" {
+		if data, err := os.ReadFile(filepath.Join(root, ".git", "HEAD")); err == nil {
+			s := strings.TrimSpace(string(data))
+			if isHash(s) {
+				return s
+			}
+			if ref, ok := strings.CutPrefix(s, "ref: "); ok && ref != "" {
+				rel := filepath.FromSlash(ref)
+				if !strings.Contains(ref, "..") && filepath.IsLocal(rel) {
+					if rdata, err := os.ReadFile(filepath.Join(root, ".git", rel)); err == nil {
+						if oid := strings.TrimSpace(string(rdata)); isHash(oid) {
+							return oid
+						}
+					}
+				}
+			}
+		}
+	}
+	out, err := gitWithContext(ctx, root, "", "rev-parse", "--verify", "-q", "HEAD")
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(out)
 }
 
 func commitChanges(root, hash string) []change {
@@ -116,6 +157,10 @@ func parseCommitChanges(out string) []change {
 // readHistory reads the history again, keeping what shows until it is
 // read, as the side bar shows it or git changes it.
 func (a *app) readHistory() {
+	if a.hist.cancel != nil {
+		a.hist.cancel()
+		a.hist.cancel = nil
+	}
 	root := a.git.root
 	if root != a.hist.root {
 		a.hist = history{root: root, gen: a.hist.gen}
@@ -126,21 +171,43 @@ func (a *app) readHistory() {
 	a.hist.stale = false
 	a.hist.gen++
 	gen, file := a.hist.gen, a.hist.file
+	cachedOK := a.hist.loaded && a.hist.root == root && a.hist.file == file
+	cachedHead := a.hist.head
+	ctx, cancel := context.WithCancel(context.Background())
+	a.hist.cancel = cancel
 	a.background(func() func() {
-		var gh bool
-		var wg sync.WaitGroup
-		wg.Go(func() { gh = onGitHub(root) })
+		defer cancel()
+		head := readHeadOID(ctx, root)
+		if ctx.Err() != nil {
+			return func() {}
+		}
+		gh := onGitHubCtx(ctx, root)
+		if ctx.Err() != nil {
+			return func() {}
+		}
+		if cachedOK && head == cachedHead {
+			return func() {
+				if a.hist.gen == gen {
+					a.hist.cancel = nil
+					a.hist.github = gh
+				}
+			}
+		}
 		var cs []commit
 		var paths []string
 		if file != "" {
-			cs, paths = readFileCommits(root, file)
+			cs, paths = readFileCommitsCtx(ctx, root, file)
 		} else {
-			cs = readCommits(root)
+			cs = readCommitsCtx(ctx, root)
 		}
-		wg.Wait()
+		if ctx.Err() != nil {
+			return func() {}
+		}
 		return func() {
 			if a.hist.gen == gen {
+				a.hist.cancel = nil
 				a.hist.commits, a.hist.paths, a.hist.github = cs, paths, gh
+				a.hist.head, a.hist.loaded = head, true
 			}
 		}
 	})
@@ -172,10 +239,14 @@ func (a *app) fileHistory(p string) {
 			if err != nil || root != a.git.root || !filepath.IsLocal(rel) {
 				return
 			}
+			if a.hist.cancel != nil {
+				a.hist.cancel()
+				a.hist.cancel = nil
+			}
 			if a.hist.root != root {
 				a.hist = history{root: root, gen: a.hist.gen}
 			}
-			a.hist.file, a.hist.commits, a.hist.paths = filepath.ToSlash(rel), nil, nil
+			a.hist.file, a.hist.commits, a.hist.paths, a.hist.head, a.hist.loaded = filepath.ToSlash(rel), nil, nil, "", false
 			a.setGitTab(historyTab)
 			if a.side != gitPanel {
 				a.showPanel(gitPanel)
@@ -288,7 +359,7 @@ func (a *app) fileHistoryBar() {
 		})
 		ui.Box().Style(s.Grow(1))
 		a.barButton(closeIcon, locales.HistoryAllCommits(), func() bool { return false }, func() {
-			a.hist.file, a.hist.commits, a.hist.paths = "", nil, nil
+			a.hist.file, a.hist.commits, a.hist.paths, a.hist.head, a.hist.loaded = "", nil, nil, "", false
 			a.touchSide()
 			a.readHistory()
 		})
