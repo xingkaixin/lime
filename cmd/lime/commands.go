@@ -6,9 +6,11 @@ import (
 	"errors"
 	"path/filepath"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui/editor"
@@ -61,40 +63,116 @@ func edit(id string, caption func(locales.Messages) string, cmd editor.Command) 
 	}, ed: cmd}
 }
 
-// MyGo fetches every line even when there's nothing to trim.
+// MyGo fetches every line even when there's nothing or only one line to trim.
 func trimTrailingWhitespace(st *editor.State) {
-	if needsTrim(st.Buffer.Snapshot()) {
-		st.Run(editor.TrimTrailingWhitespace)
+	if st.ReadOnly {
+		return
 	}
+	edits := trimEdits(st.Buffer.Snapshot())
+	if len(edits) == 0 {
+		return
+	}
+	// Buffer.Edit does not record selBefore on the undo step; fall back to
+	// MyGo's command only when a selection endpoint would not round-trip on undo.
+	if trimSelectionNeedsOwnerUndo(st.Selections(), edits) {
+		st.Run(editor.TrimTrailingWhitespace)
+		return
+	}
+	st.Buffer.Edit(edits...)
 }
 
-func needsTrim(t editor.Snapshot) bool {
-	// An edit at EOF would otherwise make both scans cross the whole file.
+func trimEdits(t editor.Snapshot) []editor.Edit {
 	end := t.Len()
-	tail := strings.TrimSuffix(t.Slice(max(0, end-2), end), "\n")
-	if strings.HasSuffix(tail, " ") || strings.HasSuffix(tail, "\t") {
-		return true
+	if end == 0 {
+		return nil
 	}
-	var space bool
+	var edits []editor.Edit
+	wsStart := -1
+	off := 0
 	t.Chunks(0, end, func(s string) bool {
-		if space && s[0] == '\n' {
-			return false
-		}
-		if strings.IndexByte(s, ' ') < 0 && strings.IndexByte(s, '\t') < 0 {
-			space = false
+		n := len(s)
+		if wsStart < 0 && strings.IndexByte(s, ' ') < 0 && strings.IndexByte(s, '\t') < 0 {
+			off += n
 			return true
 		}
-		for i := 1; i < len(s); i++ {
-			if s[i] == '\n' && (s[i-1] == ' ' || s[i-1] == '\t') {
-				space = true
-				return false
+		i := 0
+		if wsStart >= 0 {
+			k := 0
+			for k < n && (s[k] == ' ' || s[k] == '\t') {
+				k++
 			}
+			if k == n {
+				off += n
+				return true
+			}
+			if s[k] == '\n' {
+				edits = append(edits, editor.Edit{Start: wsStart, End: off + k})
+			}
+			wsStart = -1
+			i = k + 1
 		}
-		last := s[len(s)-1]
-		space = last == ' ' || last == '\t'
+		for i < n {
+			nl := strings.IndexByte(s[i:], '\n')
+			if nl < 0 {
+				if c := s[n-1]; c == ' ' || c == '\t' {
+					j := n - 1
+					for j > i && (s[j-1] == ' ' || s[j-1] == '\t') {
+						j--
+					}
+					wsStart = off + j
+				}
+				break
+			}
+			pos := i + nl
+			if pos > i {
+				if c := s[pos-1]; c == ' ' || c == '\t' {
+					j := pos - 1
+					for j > i && (s[j-1] == ' ' || s[j-1] == '\t') {
+						j--
+					}
+					edits = append(edits, editor.Edit{Start: off + j, End: off + pos})
+				}
+			}
+			i = pos + 1
+		}
+		off += n
 		return true
 	})
-	return space
+	if wsStart >= 0 {
+		edits = append(edits, editor.Edit{Start: wsStart, End: end})
+	}
+	return edits
+}
+
+func trimSelectionNeedsOwnerUndo(sels []editor.Selection, edits []editor.Edit) bool {
+	containsHalfOpen := func(off int, includeEnd bool) bool {
+		i := sort.Search(len(edits), func(i int) bool {
+			if includeEnd {
+				return edits[i].End >= off
+			}
+			return edits[i].End > off
+		})
+		if i >= len(edits) {
+			return false
+		}
+		if includeEnd {
+			return edits[i].Start < off && off <= edits[i].End
+		}
+		return edits[i].Start <= off && off < edits[i].End
+	}
+	for _, s := range sels {
+		if s.Anchor == s.Head {
+			if containsHalfOpen(s.Head, false) {
+				return true
+			}
+			continue
+		}
+		a, z := min(s.Anchor, s.Head), max(s.Anchor, s.Head)
+		if containsHalfOpen(a, false) || containsHalfOpen(z, true) {
+			return true
+		}
+	}
+	return false
 }
 
 func currentTracked(a *app) bool {
@@ -123,9 +201,25 @@ func currentRevertable(a *app) bool {
 }
 
 func (a *app) closeOtherTabs(g *group, keep *doc) {
+	closing := false
+	prev := a.l.closingTabs
+	defer func() {
+		if closing {
+			a.l.closingTabs = prev
+			a.touchTabs()
+			a.touchStatus()
+			if prev == nil {
+				a.l.syncDocWatches()
+			}
+		}
+	}()
 	for _, d := range slices.Clone(g.docs) {
 		if d == keep || keep.cmp != nil && (keep.cmp.src == d || keep.cmp.old == d) || keep.md != nil && keep.md.src == d {
 			continue
+		}
+		if !closing {
+			a.l.closingTabs = a
+			closing = true
 		}
 		a.closeDoc(d)
 	}
@@ -581,24 +675,380 @@ func deleteBlankLines(st *editor.State, surplus bool) {
 			spans = append(spans, sp)
 		}
 	}
+	// Pin lines holding selection endpoints so a coalesced replacement edit
+	// never wraps a caret or selection boundary and shifts it incorrectly.
+	pinned := make([]int, 0, len(sels)*2)
+	for _, s := range sels {
+		pinned = append(pinned, t.LineOf(s.Anchor))
+		if s.Head != s.Anchor {
+			pinned = append(pinned, t.LineOf(s.Head))
+		}
+	}
+	slices.Sort(pinned)
+	pinned = slices.Compact(pinned)
 	last := t.LineCount() - 1
+	mixed := st.Buffer.MixedLineEndings()
+	const rebuildThreshold = 64
 	var edits []editor.Edit
+	usedRebuiltMixed := false
 	for _, sp := range spans {
+		spanStart := t.LineStart(sp.from)
+		spanEnd := t.LineEnd(sp.to)
+		if sp.to < last {
+			spanEnd = t.LineStart(sp.to + 1)
+		}
+		// Phase 1: stream span collecting up to rebuildThreshold coalesced
+		// deletion runs so sparse edits do not rebuild unchanged text.
+		var sparse [rebuildThreshold]editor.Edit
+		sparseN := 0
+		overflow := false
+		pinIdx := sort.SearchInts(pinned, sp.from)
+		isPinned := func(line int) bool {
+			for pinIdx < len(pinned) && pinned[pinIdx] < line {
+				pinIdx++
+			}
+			return pinIdx < len(pinned) && pinned[pinIdx] == line
+		}
 		run := false
-		for i := sp.from; i <= sp.to; i++ {
-			blank := strings.TrimSpace(t.Line(i)) == ""
+		prevPinned := false
+		finishSparse := func(line, start, end int, blank bool) bool {
 			keep := !blank || surplus && !run
 			run = blank
-			switch {
-			case keep:
-			case i < last:
-				edits = append(edits, editor.Edit{Start: t.LineStart(i), End: t.LineStart(i + 1)})
-			default:
-				// The last line loses its white space only, so the file keeps
-				// its final newline.
-				edits = append(edits, editor.Edit{Start: t.LineStart(i), End: t.LineEnd(i)})
+			if keep {
+				return true
+			}
+			delEnd := end
+			if line < last {
+				delEnd = end + 1
+			}
+			if delEnd <= start {
+				return true
+			}
+			pin := isPinned(line)
+			if sparseN > 0 && !pin && !prevPinned && sparse[sparseN-1].End == start {
+				sparse[sparseN-1].End = delEnd
+				return true
+			}
+			if sparseN == rebuildThreshold {
+				overflow = true
+				return false
+			}
+			sparse[sparseN] = editor.Edit{Start: start, End: delEnd}
+			sparseN++
+			prevPinned = pin
+			return true
+		}
+		lineIdx := sp.from
+		lineStart := spanStart
+		off := spanStart
+		blank := true
+		var carry [utf8.UTFMax]byte
+		carryLen := 0
+		t.Chunks(spanStart, spanEnd, func(chunk string) bool {
+			for i := 0; i < len(chunk); {
+				if !blank {
+					nl := strings.IndexByte(chunk[i:], '\n')
+					if nl < 0 {
+						off += len(chunk) - i
+						return true
+					}
+					off += nl
+					if !finishSparse(lineIdx, lineStart, off, false) {
+						return false
+					}
+					off++
+					lineIdx++
+					lineStart = off
+					blank = true
+					carryLen = 0
+					i += nl + 1
+					continue
+				}
+				if carryLen > 0 {
+					for carryLen < utf8.UTFMax && i < len(chunk) && isUTF8Cont(chunk[i]) && !utf8.FullRune(carry[:carryLen]) {
+						carry[carryLen] = chunk[i]
+						carryLen++
+						i++
+						off++
+					}
+					if i == len(chunk) && !utf8.FullRune(carry[:carryLen]) {
+						return true
+					}
+					r, _ := utf8.DecodeRune(carry[:carryLen])
+					carryLen = 0
+					if !unicode.IsSpace(r) {
+						blank = false
+					}
+					continue
+				}
+				c := chunk[i]
+				if c < utf8.RuneSelf {
+					if c == '\n' {
+						if !finishSparse(lineIdx, lineStart, off, true) {
+							return false
+						}
+						off++
+						lineIdx++
+						lineStart = off
+						blank = true
+						i++
+						continue
+					}
+					if c == ' ' || c == '\t' || c == '\r' || c == '\v' || c == '\f' {
+						i++
+						off++
+						continue
+					}
+					blank = false
+					i++
+					off++
+					continue
+				}
+				rem := chunk[i:]
+				if len(rem) < utf8.UTFMax && !utf8.FullRuneInString(rem) {
+					carryLen = copy(carry[:], rem)
+					off += len(rem)
+					return true
+				}
+				r, rw := utf8.DecodeRuneInString(rem)
+				if !unicode.IsSpace(r) {
+					blank = false
+				}
+				i += rw
+				off += rw
+			}
+			return true
+		})
+		if !overflow && lineIdx == sp.to && sp.to == last {
+			if carryLen > 0 {
+				r, _ := utf8.DecodeRune(carry[:carryLen])
+				if !unicode.IsSpace(r) {
+					blank = false
+				}
+			}
+			finishSparse(lineIdx, lineStart, spanEnd, blank)
+		}
+		if !overflow {
+			edits = append(edits, sparse[:sparseN]...)
+			continue
+		}
+		// Phase 2: dense blank lines — rebuild each region between pinned
+		// selection lines into one edit in a single streaming Chunks pass.
+		if mixed {
+			usedRebuiltMixed = true
+		}
+		pinIdx = sort.SearchInts(pinned, sp.from)
+		isPinned2 := func(line int) bool {
+			for pinIdx < len(pinned) && pinned[pinIdx] < line {
+				pinIdx++
+			}
+			return pinIdx < len(pinned) && pinned[pinIdx] == line
+		}
+		var sb strings.Builder
+		sb.Grow((spanEnd - spanStart) / 2)
+		segStart, segEnd := -1, -1
+		keptTail := 0
+		flushSeg := func() {
+			if segStart < 0 {
+				return
+			}
+			text := ""
+			if keptTail > 0 {
+				text = sb.String()[:keptTail]
+			}
+			edits = append(edits, editor.Edit{Start: segStart, End: segEnd, Text: text})
+			sb.Reset()
+			segStart, segEnd, keptTail = -1, -1, 0
+		}
+		writeBreak := func(line int) {
+			if mixed {
+				sb.WriteString(t.LineEndingAt(line))
+			} else {
+				sb.WriteByte('\n')
 			}
 		}
+		var leadBuf []byte
+		run = false
+		lineIdx = sp.from
+		lineStart = spanStart
+		off = spanStart
+		blank = true
+		carryLen = 0
+		curPinned := isPinned2(lineIdx)
+		writingLine := false
+		startWritingLine := func() {
+			if curPinned {
+				flushSeg()
+			}
+			if segStart >= 0 && !curPinned {
+				sb.Write(leadBuf)
+				writingLine = true
+			}
+			leadBuf = leadBuf[:0]
+		}
+		finishRebuiltBlank := func(line, start, end int, hasNL bool) {
+			keep := surplus && !run
+			run = true
+			if curPinned {
+				flushSeg()
+				if !keep {
+					delEnd := end
+					if line < last {
+						delEnd = end + 1
+					}
+					if delEnd > start {
+						edits = append(edits, editor.Edit{Start: start, End: delEnd})
+					}
+				}
+				leadBuf = leadBuf[:0]
+				return
+			}
+			if keep {
+				if segStart >= 0 {
+					sb.Write(leadBuf)
+					if hasNL {
+						writeBreak(line)
+					}
+				}
+				leadBuf = leadBuf[:0]
+				return
+			}
+			leadBuf = leadBuf[:0]
+			delEnd := end
+			if line < last {
+				delEnd = end + 1
+			}
+			if delEnd <= start {
+				return
+			}
+			if segStart < 0 {
+				segStart = start
+			}
+			segEnd = delEnd
+			keptTail = sb.Len()
+		}
+		advanceLine := func() {
+			lineIdx++
+			lineStart = off
+			blank = true
+			carryLen = 0
+			writingLine = false
+			leadBuf = leadBuf[:0]
+			if lineIdx <= sp.to {
+				curPinned = isPinned2(lineIdx)
+			}
+		}
+		t.Chunks(spanStart, spanEnd, func(chunk string) bool {
+			for i := 0; i < len(chunk); {
+				if !blank {
+					nl := strings.IndexByte(chunk[i:], '\n')
+					if nl < 0 {
+						if writingLine {
+							sb.WriteString(chunk[i:])
+						}
+						off += len(chunk) - i
+						return true
+					}
+					if writingLine {
+						sb.WriteString(chunk[i : i+nl])
+						writeBreak(lineIdx)
+					}
+					run = false
+					off += nl + 1
+					advanceLine()
+					i += nl + 1
+					continue
+				}
+				if carryLen > 0 {
+					for carryLen < utf8.UTFMax && i < len(chunk) && isUTF8Cont(chunk[i]) && !utf8.FullRune(carry[:carryLen]) {
+						carry[carryLen] = chunk[i]
+						carryLen++
+						i++
+						off++
+					}
+					if i == len(chunk) && !utf8.FullRune(carry[:carryLen]) {
+						return true
+					}
+					r, _ := utf8.DecodeRune(carry[:carryLen])
+					if unicode.IsSpace(r) {
+						leadBuf = append(leadBuf, carry[:carryLen]...)
+						carryLen = 0
+						continue
+					}
+					blank = false
+					startWritingLine()
+					if writingLine {
+						sb.Write(carry[:carryLen])
+					}
+					carryLen = 0
+					continue
+				}
+				c := chunk[i]
+				if c < utf8.RuneSelf {
+					if c == '\n' {
+						finishRebuiltBlank(lineIdx, lineStart, off, true)
+						off++
+						advanceLine()
+						i++
+						continue
+					}
+					if c == ' ' || c == '\t' || c == '\r' || c == '\v' || c == '\f' {
+						leadBuf = append(leadBuf, c)
+						i++
+						off++
+						continue
+					}
+					blank = false
+					startWritingLine()
+					if writingLine {
+						sb.WriteByte(c)
+					}
+					i++
+					off++
+					continue
+				}
+				rem := chunk[i:]
+				if len(rem) < utf8.UTFMax && !utf8.FullRuneInString(rem) {
+					carryLen = copy(carry[:], rem)
+					off += len(rem)
+					return true
+				}
+				r, rw := utf8.DecodeRuneInString(rem)
+				if unicode.IsSpace(r) {
+					leadBuf = append(leadBuf, rem[:rw]...)
+					i += rw
+					off += rw
+					continue
+				}
+				blank = false
+				startWritingLine()
+				if writingLine {
+					sb.WriteString(rem[:rw])
+				}
+				i += rw
+				off += rw
+			}
+			return true
+		})
+		if lineIdx == sp.to && sp.to == last {
+			if blank && carryLen > 0 {
+				r, _ := utf8.DecodeRune(carry[:carryLen])
+				if !unicode.IsSpace(r) {
+					blank = false
+				}
+			}
+			if blank {
+				finishRebuiltBlank(lineIdx, lineStart, spanEnd, false)
+			}
+		}
+		flushSeg()
+	}
+	if len(edits) == 0 {
+		return
+	}
+	if usedRebuiltMixed {
+		st.Buffer.EditWithLineEndings(edits...)
+		return
 	}
 	st.Buffer.Edit(edits...)
 }
@@ -613,14 +1063,13 @@ func deleteBlankLines(st *editor.State, surplus bool) {
 func caseSpans(st *editor.State, trim bool, convert func()) {
 	t := st.Buffer.Snapshot()
 	chars := wordChars(st.Buffer)
+	tbl := makeASCIIWordTable(chars)
 	var spans, rest []editor.Selection
 	for _, s := range st.Selections() {
 		a, z := min(s.Anchor, s.Head), max(s.Anchor, s.Head)
 		switch {
 		case a == z:
-			line := t.LineOf(a)
-			start, text := t.LineStart(line), t.Line(line)
-			a, z = start+wordStart(text, a-start, chars), start+wordEnd(text, a-start, chars)
+			a, z = snapshotWordLeft(t, a, chars, &tbl), snapshotWordRight(t, a, chars, &tbl)
 		case trim:
 			text := t.Slice(a, z)
 			z = a + len(strings.TrimRightFunc(text, unicode.IsSpace))
@@ -709,8 +1158,7 @@ func (a *app) formatJSON(st *editor.State, minify bool) {
 		if minify {
 			err = json.Compact(&out, []byte(src))
 		} else {
-			line := t.Line(t.LineOf(at))
-			err = json.Indent(&out, []byte(src), line[:len(line)-len(strings.TrimLeft(line, " \t"))], unit)
+			err = json.Indent(&out, []byte(src), lineIndentPrefix(t, t.LineOf(at)), unit)
 		}
 		if err != nil {
 			a.jsonError(st, at, src, err)
@@ -744,6 +1192,25 @@ func (a *app) jsonError(st *editor.State, at int, src string, err error) {
 	}
 	st.Select(at+len(src), at+len(src))
 	a.notifyError(locales.StatusIncompleteJSON())
+}
+
+func lineIndentPrefix(t editor.Snapshot, line int) string {
+	start, end := t.LineStart(line), t.LineEnd(line)
+	ws := 0
+	t.Chunks(start, end, func(s string) bool {
+		for i := 0; i < len(s); i++ {
+			if s[i] != ' ' && s[i] != '\t' {
+				ws += i
+				return false
+			}
+		}
+		ws += len(s)
+		return true
+	})
+	if ws == 0 {
+		return ""
+	}
+	return t.Slice(start, start+ws)
 }
 
 // indentUnit is what a level of indentation inserts in st, chosen as its

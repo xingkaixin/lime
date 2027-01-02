@@ -73,9 +73,12 @@ func (a *app) indentButton(d *doc) {
 	})
 }
 
-// guessLines is how many lines guessIndent reads, which a large file
-// would take long to read all of as it opens.
-const guessLines = 10000
+// guessLines and guessBytes bound how much of a file guessIndent reads
+// so large or minified files do not stall open.
+const (
+	guessLines = 10000
+	guessBytes = 256 << 10
+)
 
 // guessIndent finds how text indents, as Sublime Text's
 // detect_indentation does: with tabs when more lines start with one than
@@ -90,7 +93,7 @@ func guessIndent(t editor.Snapshot) (size int, style editor.IndentStyle) {
 	leadFirst := byte(0)
 	leadSpaces := 0
 	inSpaces := true
-	t.Chunks(0, t.Len(), func(chunk string) bool {
+	t.Chunks(0, min(t.Len(), guessBytes), func(chunk string) bool {
 		for i := 0; i < len(chunk); {
 			if !inLead {
 				nl := strings.IndexByte(chunk[i:], '\n')

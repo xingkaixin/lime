@@ -810,17 +810,6 @@ func wordChars(b *editor.Buffer) string {
 	return ""
 }
 
-func wordStart(s string, i int, chars string) int {
-	for i > 0 {
-		r, n := utf8.DecodeLastRuneInString(s[:i])
-		if !isWordRune(r, chars) {
-			break
-		}
-		i -= n
-	}
-	return i
-}
-
 // matchesPrefix reports whether s contains all characters of prefix in order,
 // ignoring case, matching editor.State's completion subsequence filter.
 func matchesPrefix(prefix, s string) bool {
