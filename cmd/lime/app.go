@@ -29,7 +29,9 @@ type doc struct {
 	tabEl    ui.Element
 	editorEl ui.Element
 	rev      *ui.Signal[uint64]
-	path     string
+	path         string
+	canonPath    string
+	canonKey     string
 	watchPath    string
 	watchDir     string
 	st           *editor.State
@@ -734,7 +736,17 @@ func (a *app) focusGroup(gi int) {
 }
 
 func (a *app) touch(d *doc) {
-	a.mru = append([]*doc{d}, slices.DeleteFunc(a.mru, func(x *doc) bool { return x == d })...)
+	if len(a.mru) > 0 && a.mru[0] == d {
+		return
+	}
+	if i := slices.Index(a.mru, d); i > 0 {
+		copy(a.mru[1:i+1], a.mru[:i])
+		a.mru[0] = d
+		return
+	}
+	a.mru = append(a.mru, nil)
+	copy(a.mru[1:], a.mru[:len(a.mru)-1])
+	a.mru[0] = d
 }
 
 func (a *app) syncFocus(ctrlHeld bool) {
@@ -889,6 +901,7 @@ func (a *app) reloadFromDisk(d *doc) {
 	}
 	text, enc := reopenText(raw, d.encoding(), a.set.FallbackEncoding)
 	text, ending := splitLines(text)
+	d.canonPath = ""
 	d.disk = stampOf(d.path)
 	d.enc = enc
 	d.st.Buffer.Set(text)
@@ -1123,15 +1136,16 @@ func (a *app) newFile() { a.add("", "") }
 
 func (a *app) open(paths []string) {
 	type prepared struct {
-		path  string
-		canon string
-		isDir bool
-		exist *doc
-		kind  docKind
-		text  string
-		enc   *fileEncoding
-		disk  stamp
-		err   error
+		path      string
+		canon     string
+		isDir     bool
+		isSymlink bool
+		exist     *doc
+		kind      docKind
+		text      string
+		enc       *fileEncoding
+		disk      stamp
+		err       error
 	}
 	type canonDoc struct {
 		canon string
@@ -1143,7 +1157,11 @@ func (a *app) open(paths []string) {
 	for i, p := range paths {
 		p, _ = filepath.Abs(p)
 		items[i].path = p
-		fi, err := os.Stat(p)
+		fi, err := os.Lstat(p)
+		if err == nil && fi.Mode()&os.ModeSymlink != 0 {
+			items[i].isSymlink = true
+			fi, err = os.Stat(p)
+		}
 		if err == nil && fi.IsDir() {
 			items[i].isDir = true
 			if w := a.l.windowWithProject(p); w != nil && w != a {
@@ -1171,6 +1189,13 @@ func (a *app) open(paths []string) {
 		}
 		return
 	}
+	var dirCache map[string]string
+	canonOf := func(p string, isSymlink bool) string {
+		if dirCache == nil {
+			dirCache = make(map[string]string)
+		}
+		return openedPathKeyInDir(p, isSymlink, dirCache)
+	}
 	var openExact map[string]*doc
 	var openFold map[string][]canonDoc
 	if len(paths) > 1 {
@@ -1186,23 +1211,23 @@ func (a *app) open(paths []string) {
 				if _, exists := openExact[d.path]; !exists {
 					openExact[d.path] = d
 				}
-				ck := openedPathKey(d.path)
+				ck := d.canonicalKey()
 				fk := foldBucketKey(ck)
 				openFold[fk] = append(openFold[fk], canonDoc{ck, d})
 			}
 		}
 	}
-	findOpen := func(p string) (*doc, string) {
+	findOpen := func(p string, isSymlink bool) (*doc, string) {
 		if openExact == nil {
 			if len(paths) > 1 {
 				return nil, ""
 			}
-			return a.docAt(p), ""
+			return a.docAtWithKey(p, isSymlink, dirCache)
 		}
 		if d := openExact[p]; d != nil {
 			return d, ""
 		}
-		keyP := openedPathKey(p)
+		keyP := canonOf(p, isSymlink)
 		for _, e := range openFold[foldBucketKey(keyP)] {
 			if sameOpenedKeys(e.canon, keyP) {
 				return e.d, keyP
@@ -1215,7 +1240,7 @@ func (a *app) open(paths []string) {
 		if items[i].isDir {
 			continue
 		}
-		if d, ck := findOpen(items[i].path); d != nil {
+		if d, ck := findOpen(items[i].path, items[i].isSymlink); d != nil {
 			items[i].exist = d
 			continue
 		} else {
@@ -1269,11 +1294,11 @@ func (a *app) open(paths []string) {
 			a.show(d)
 			continue
 		}
-		var keyP, foldKey string
+		keyP := it.canon
+		var foldKey string
 		if seenCanon != nil {
-			keyP = it.canon
 			if keyP == "" {
-				keyP = openedPathKey(it.path)
+				keyP = canonOf(it.path, it.isSymlink)
 			}
 			foldKey = foldBucketKey(keyP)
 			var match *doc
@@ -1294,6 +1319,9 @@ func (a *app) open(paths []string) {
 		}
 		if it.kind != textDoc {
 			d := newDocWithStamp(it.path, "", it.disk)
+			if keyP != "" {
+				d.canonPath, d.canonKey = d.path, keyP
+			}
 			d.kind = it.kind
 			a.addDocNoWatch(d)
 			watchesDirty = true
@@ -1305,6 +1333,9 @@ func (a *app) open(paths []string) {
 			continue
 		}
 		d := newDocWithStamp(it.path, it.text, it.disk)
+		if keyP != "" {
+			d.canonPath, d.canonKey = d.path, keyP
+		}
 		a.addDocNoWatch(d)
 		watchesDirty = true
 		d.enc = it.enc
@@ -1419,15 +1450,31 @@ func readTextWithStamp(path string) (string, stamp, error) {
 	return s, st, err
 }
 
+func (d *doc) canonicalKey() string {
+	if d.path == "" {
+		return ""
+	}
+	if d.canonPath != d.path {
+		d.canonPath = d.path
+		d.canonKey = openedPathKey(d.path)
+	}
+	return d.canonKey
+}
+
 func (a *app) docAt(path string) *doc {
+	d, _ := a.docAtWithKey(path, true, nil)
+	return d
+}
+
+func (a *app) docAtWithKey(path string, isSymlink bool, dirCache map[string]string) (*doc, string) {
 	if path == "" {
-		return nil
+		return nil, ""
 	}
 	hasNamed := false
 	for _, g := range a.groups {
 		for _, d := range g.docs {
 			if d.path == path {
-				return d
+				return d, ""
 			}
 			if d.path != "" {
 				hasNamed = true
@@ -1435,17 +1482,22 @@ func (a *app) docAt(path string) *doc {
 		}
 	}
 	if !hasNamed {
-		return nil
+		return nil, ""
 	}
-	keyP := openedPathKey(path)
+	var keyP string
+	if dirCache != nil {
+		keyP = openedPathKeyInDir(path, isSymlink, dirCache)
+	} else {
+		keyP = openedPathKey(path)
+	}
 	for _, g := range a.groups {
 		for _, d := range g.docs {
-			if d.path != "" && sameOpenedKeys(openedPathKey(d.path), keyP) {
-				return d
+			if d.path != "" && sameOpenedKeys(d.canonicalKey(), keyP) {
+				return d, keyP
 			}
 		}
 	}
-	return nil
+	return nil, keyP
 }
 
 func sameOpenedPath(a, b string) bool {
@@ -1483,6 +1535,24 @@ func openedPathKey(path string) string {
 		p = filepath.Join(dir, filepath.Base(p))
 	}
 	return p
+}
+
+func openedPathKeyInDir(path string, isSymlink bool, dirCache map[string]string) string {
+	p := filepath.Clean(path)
+	if isSymlink {
+		return openedPathKey(p)
+	}
+	dir := filepath.Dir(p)
+	resolvedDir, ok := dirCache[dir]
+	if !ok {
+		if r, err := filepath.EvalSymlinks(dir); err == nil {
+			resolvedDir = r
+		} else {
+			resolvedDir = dir
+		}
+		dirCache[dir] = resolvedDir
+	}
+	return filepath.Join(resolvedDir, filepath.Base(p))
 }
 
 func (a *app) promptOpen() {
@@ -1533,6 +1603,7 @@ func (a *app) writeIn(d *doc, path string, want *fileEncoding) error {
 	if a.l.dir != "" && path == settingsPath(a.l.dir) {
 		a.l.reloadSettings()
 	}
+	d.canonPath = ""
 	if path != d.path {
 		d.path, d.base = path, ""
 		d.st.Buffer.SetLanguage(editor.LanguageFor(path))
@@ -1832,14 +1903,229 @@ func (a *app) remove(d *doc) {
 	}
 }
 
+const (
+	removeWanted uint8 = 1
+	removeFound  uint8 = 2
+	removeLogged uint8 = 3
+)
+
+func isDependentView(x *doc, state map[*doc]uint8) bool {
+	if x.cmp != nil && (state[x.cmp.src] >= removeFound || state[x.cmp.old] >= removeFound) {
+		return true
+	}
+	return x.md != nil && state[x.md.src] >= removeFound
+}
+
+// removeDocs closes targets in a single O(N) pass across groups, MRU, jumps,
+// dependent views, and directory watches.
+func (a *app) removeDocs(targets []*doc) {
+	if len(targets) == 0 {
+		return
+	}
+	if len(targets) == 1 {
+		a.remove(targets[0])
+		return
+	}
+	state := make(map[*doc]uint8, len(targets))
+	for _, d := range targets {
+		if d != nil {
+			state[d] = removeWanted
+		}
+	}
+	found := 0
+	focusedGi := -1
+	for gi, g := range a.groups {
+		for _, d := range g.docs {
+			if state[d] == removeWanted {
+				state[d] = removeFound
+				found++
+				if d == a.focused.d {
+					focusedGi = gi
+				}
+			}
+		}
+	}
+	if found == 0 {
+		return
+	}
+
+	isRemoved := func(d *doc) bool { return state[d] >= removeFound }
+
+	for _, d := range targets {
+		if state[d] == removeFound {
+			state[d] = removeLogged
+			if d.path != "" {
+				a.closed = append(a.closed, d.path)
+			}
+		}
+	}
+
+	for {
+		added := false
+		for gi, g := range a.groups {
+			for _, x := range g.docs {
+				if !isRemoved(x) && isDependentView(x, state) {
+					state[x] = removeLogged
+					if x == a.focused.d {
+						focusedGi = gi
+					}
+					if x.path != "" {
+						a.closed = append(a.closed, x.path)
+					}
+					added = true
+				}
+			}
+		}
+		if !added {
+			break
+		}
+	}
+	var otherViews map[*app][]*doc
+	for _, w := range a.l.wins {
+		if w == a {
+			continue
+		}
+		for _, g := range w.groups {
+			for _, x := range g.docs {
+				if isDependentView(x, state) {
+					if otherViews == nil {
+						otherViews = make(map[*app][]*doc)
+					}
+					otherViews[w] = append(otherViews[w], x)
+				}
+			}
+		}
+	}
+
+	prevClosing := a.l.closingTabs
+	a.l.closingTabs = a
+
+	a.mru = slices.DeleteFunc(a.mru, isRemoved)
+	if isRemoved(a.cycleFrom) {
+		a.cycleFrom = nil
+	}
+	if len(a.cycle) > 0 {
+		keptBefore := 0
+		n := 0
+		for i, x := range a.cycle {
+			if !isRemoved(x) {
+				if i < a.cycleAt {
+					keptBefore++
+				}
+				a.cycle[n] = x
+				n++
+			}
+		}
+		clear(a.cycle[n:])
+		a.cycle = a.cycle[:n]
+		if len(a.cycle) < 2 {
+			a.cycle, a.cycleAt, a.cycleFrom, a.cycleReveal = nil, 0, nil, false
+		} else {
+			a.cycleAt = min(keptBefore, len(a.cycle)-1)
+		}
+	}
+	a.jumps.back = slices.DeleteFunc(a.jumps.back, func(s spot) bool { return isRemoved(s.d) })
+	a.jumps.forward = slices.DeleteFunc(a.jumps.forward, func(s spot) bool { return isRemoved(s.d) })
+	if isRemoved(a.jumps.last.d) {
+		a.jumps.last = spot{}
+	}
+	if isRemoved(a.posDoc) {
+		a.posDoc = nil
+	}
+	if isRemoved(a.fif.tab) {
+		a.fif.finding.stop()
+		a.fif.tab = nil
+	}
+
+	needRelease := false
+	removedTextDoc := false
+	for d, st := range state {
+		if st < removeFound {
+			continue
+		}
+		if !needRelease && (d.peak > largeFile || d.st.Buffer.Len() > largeFile) {
+			needRelease = true
+		}
+		if d.kind == textDoc {
+			removedTextDoc = true
+		}
+	}
+	if a.others != nil && removedTextDoc {
+		if cur := a.current(); cur != nil && !isRemoved(cur) && cur.kind == textDoc {
+			cur.st.ShowCompletions(-1, nil)
+		}
+		a.others = nil
+	}
+
+	for _, g := range a.groups {
+		origActive := g.active
+		keptBefore := 0
+		n := 0
+		groupChanged := false
+		for i, d := range g.docs {
+			if isRemoved(d) {
+				groupChanged = true
+				continue
+			}
+			if i < origActive {
+				keptBefore++
+			}
+			g.docs[n] = d
+			n++
+		}
+		if !groupChanged {
+			continue
+		}
+		clear(g.docs[n:])
+		g.docs = g.docs[:n]
+		if n == 0 {
+			g.active = -1
+			// No tab label remains to refresh the cached directories.
+			g.tabDirs()
+		} else if origActive >= 0 {
+			g.active = min(keptBefore, n-1)
+			g.current().ensureReady()
+		}
+	}
+
+	if focusedGi >= 0 {
+		a.setFocused(place{})
+		if focusedGi == a.focus {
+			a.focusGroup(focusedGi)
+		}
+	}
+	if needRelease {
+		scheduleRelease()
+	}
+
+	for w, views := range otherViews {
+		w.removeDocs(views)
+	}
+
+	a.l.closingTabs = prevClosing
+	if prevClosing != a {
+		a.touchTabs()
+		a.touchStatus()
+	}
+	if prevClosing == nil {
+		a.l.syncDocWatches()
+	}
+}
+
 // closeViews closes the tabs of every window that show d, gone: a diff
 // tab would go on editing a text no tab shows, and a preview showing it.
 func (a *app) closeViews(d *doc) {
 	for _, w := range a.l.wins {
-		for _, x := range w.allDocs() {
-			if x.cmp != nil && (x.cmp.src == d || x.cmp.old == d) || x.md != nil && x.md.src == d {
-				w.remove(x)
+		var views []*doc
+		for _, g := range w.groups {
+			for _, x := range g.docs {
+				if x.cmp != nil && (x.cmp.src == d || x.cmp.old == d) || x.md != nil && x.md.src == d {
+					views = append(views, x)
+				}
 			}
+		}
+		if len(views) > 0 {
+			w.removeDocs(views)
 		}
 	}
 }
@@ -2133,9 +2419,7 @@ func (a *app) closing(e *mygo.CloseEvent) {
 					}
 				})
 			case 1:
-				for _, d := range a.allDocs() {
-					a.remove(d)
-				}
+				a.removeDocs(a.allDocs())
 				if a.win != nil {
 					a.win.Close()
 				}
