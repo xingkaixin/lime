@@ -29,6 +29,57 @@ type symbol struct {
 	level int
 }
 
+func scanSymbolLine(
+	l *editor.Language,
+	isGo bool,
+	line string,
+	at int,
+	allowHeading bool,
+	state uint64,
+	toks []editor.Token,
+	groupEnd int,
+	scanGroup func(open int, constants bool) ([]symbol, int),
+	syms []symbol,
+) ([]symbol, []editor.Token, uint64, int) {
+	if len(line) > maxTokenizeLine {
+		return syms, toks, state, groupEnd
+	}
+	toks, state = l.Tokenizer.Tokenize(line, state, toks[:0])
+	if allowHeading {
+		if h, ok := heading(line, toks); ok {
+			h.name = strings.Clone(h.name)
+			h.at += at
+			syms = append(syms, h)
+		}
+	}
+	start, prev := 0, editor.TokenText
+	for _, t := range toks {
+		word := line[start:t.End]
+		if at+start < groupEnd {
+			start = t.End
+			continue
+		}
+		switch {
+		case t.Kind == editor.TokenKeyword && definers[word]:
+			if isGo && (word == "type" || word == "const") && strings.HasPrefix(line[skipSpace(line, t.End):], "(") {
+				open := at + skipSpace(line, t.End)
+				var grouped []symbol
+				grouped, groupEnd = scanGroup(open, word == "const")
+				syms = append(syms, grouped...)
+			} else if name, i := definedAfter(line, t.End, l.WordChars); name != "" {
+				syms = append(syms, symbol{strings.Clone(name), at + i, 0})
+			}
+		case t.Kind == editor.TokenFunction && (prev == editor.TokenType || prev == editor.TokenVariable):
+			syms = append(syms, symbol{strings.Clone(word), at + start, 0})
+		}
+		if t.Kind != editor.TokenText {
+			prev = t.Kind
+		}
+		start = t.End
+	}
+	return syms, toks, state, groupEnd
+}
+
 // symbols lists the definitions of text in language l: the name after a
 // definer, or a function after a type or a name, as C's int f(; and the
 // headings of Markdown.
@@ -41,49 +92,162 @@ func symbols(l *editor.Language, text string) []symbol {
 	var toks []editor.Token
 	var state uint64
 	var goText []byte
+	scanGroup := func(open int, constants bool) ([]symbol, int) {
+		if goText == nil {
+			goText = []byte(text)
+		}
+		grouped, end, _ := goGroupSymbols(goText[open:], open, constants)
+		return grouped, end
+	}
 	groupEnd := 0
 	at := 0
 	for line := range strings.SplitSeq(text, "\n") {
-		toks, state = l.Tokenizer.Tokenize(line, state, toks[:0])
-		if h, ok := heading(line, toks); ok {
-			h.at += at
-			syms = append(syms, h)
+		lineEnd := at + len(line)
+		if lineEnd < groupEnd {
+			at = lineEnd + 1
+			continue
 		}
-		start, prev := 0, editor.TokenText
-		for _, t := range toks {
-			word := line[start:t.End]
-			if at+start < groupEnd {
-				start = t.End
-				continue
+		if at < groupEnd {
+			// goGroupSymbols stopped at the closing ')' on this line, where the Go
+			// lexer is back in its neutral code state.
+			state = 0
+			if len(line) <= maxTokenizeLine && groupEnd < lineEnd {
+				syms, toks, state, groupEnd = scanSymbolLine(l, isGo, line[groupEnd-at:], groupEnd, false, state, toks, groupEnd, scanGroup, syms)
 			}
-			switch {
-			case t.Kind == editor.TokenKeyword && definers[word]:
-				if isGo && (word == "type" || word == "const") && strings.HasPrefix(line[skipSpace(line, t.End):], "(") {
-					if goText == nil {
-						goText = []byte(text)
-					}
-					open := at + skipSpace(line, t.End)
-					var grouped []symbol
-					grouped, groupEnd = goGroupSymbols(goText[open:], open, word == "const")
-					syms = append(syms, grouped...)
-				} else if name, i := definedAfter(line, t.End, l.WordChars); name != "" {
-					syms = append(syms, symbol{name, at + i, 0})
-				}
-			case t.Kind == editor.TokenFunction && (prev == editor.TokenType || prev == editor.TokenVariable):
-				syms = append(syms, symbol{word, at + start, 0})
-			}
-			if t.Kind != editor.TokenText {
-				prev = t.Kind
-			}
-			start = t.End
+			at = lineEnd + 1
+			continue
 		}
-		at += len(line) + 1
+		syms, toks, state, groupEnd = scanSymbolLine(l, isGo, line, at, true, state, toks, groupEnd, scanGroup, syms)
+		at = lineEnd + 1
 	}
 	return syms
 }
 
+func symbolsSnapshot(l *editor.Language, snap editor.Snapshot) []symbol {
+	if l == nil || l.Tokenizer == nil || snap.Len() == 0 {
+		return nil
+	}
+	isGo := l.Name == "Go"
+	var syms []symbol
+	var toks []editor.Token
+	var state uint64
+	var goScratch []byte
+	scanGroup := func(open int, constants bool) ([]symbol, int) {
+		return goGroupSymbolsSnapshot(snap, open, constants, &goScratch)
+	}
+	var lineBuf []byte
+	n := snap.Len()
+	pos := 0
+	groupEnd := 0
+	for pos < n {
+		lineStart := pos
+		nextPos := n
+		allowHeading := true
+		if pos == groupEnd && pos > 0 && snapshotByteAt(snap, pos-1) != '\n' {
+			allowHeading = false
+		}
+		processLine := func(line string, at int) bool {
+			lineEnd := at + len(line)
+			syms, toks, state, groupEnd = scanSymbolLine(l, isGo, line, at, allowHeading, state, toks, groupEnd, scanGroup, syms)
+			allowHeading = true
+			if groupEnd > lineEnd {
+				state = 0
+				if groupEnd >= n {
+					nextPos = n
+					return false
+				}
+				ln := snap.LineOf(groupEnd)
+				ls, le := snap.LineStart(ln), snap.LineEnd(ln)
+				if le == groupEnd || le-ls > maxTokenizeLine {
+					nextPos = le + 1
+				} else {
+					nextPos = groupEnd
+				}
+				return false
+			}
+			return true
+		}
+		lineBuf = lineBuf[:0]
+		jumped := false
+		curOff := pos
+		snap.Chunks(pos, n, func(chunk string) bool {
+			for i := 0; i < len(chunk); {
+				nl := strings.IndexByte(chunk[i:], '\n')
+				if nl < 0 {
+					rem := chunk[i:]
+					if len(lineBuf)+len(rem) > maxTokenizeLine || (len(lineBuf) == 0 && curOff == lineStart && len(rem) >= 512) {
+						le := snap.LineEnd(snap.LineOf(lineStart))
+						if le-lineStart > maxTokenizeLine {
+							nextPos = le + 1
+							jumped = true
+							return false
+						}
+					}
+					lineBuf = append(lineBuf, rem...)
+					curOff += len(rem)
+					return true
+				}
+				seg := chunk[i : i+nl]
+				var line string
+				if len(lineBuf) == 0 {
+					line = seg
+				} else {
+					if len(lineBuf)+len(seg) <= maxTokenizeLine {
+						lineBuf = append(lineBuf, seg...)
+						line = string(lineBuf)
+					} else {
+						lineBuf = lineBuf[:0]
+						curOff += nl + 1
+						lineStart = curOff
+						i += nl + 1
+						allowHeading = true
+						continue
+					}
+					lineBuf = lineBuf[:0]
+				}
+				if !processLine(line, lineStart) {
+					jumped = true
+					return false
+				}
+				curOff += nl + 1
+				lineStart = curOff
+				i += nl + 1
+			}
+			return true
+		})
+		if jumped {
+			pos = nextPos
+			continue
+		}
+		if len(lineBuf) > 0 && len(lineBuf) <= maxTokenizeLine {
+			processLine(string(lineBuf), lineStart)
+		}
+		break
+	}
+	return syms
+}
+
+func goGroupSymbolsSnapshot(snap editor.Snapshot, open int, constants bool, scratch *[]byte) ([]symbol, int) {
+	rem := snap.Len() - open
+	if rem <= 0 {
+		return nil, open
+	}
+	win := min(rem, 4096)
+	for {
+		if cap(*scratch) < win {
+			*scratch = make([]byte, win)
+		}
+		buf := snapshotCopy((*scratch)[:win], snap, open, open+win)
+		syms, end, closed := goGroupSymbols(buf, open, constants)
+		if closed || win >= rem {
+			return syms, end
+		}
+		win = min(rem, win*4)
+	}
+}
+
 // The Go scanner inserts semicolons, so a continued expression cannot start a declaration.
-func goGroupSymbols(src []byte, offset int, constants bool) ([]symbol, int) {
+func goGroupSymbols(src []byte, offset int, constants bool) ([]symbol, int, bool) {
 	var scan scanner.Scanner
 	file := token.NewFileSet().AddFile("", -1, len(src))
 	scan.Init(file, src, func(token.Position, string) {}, 0)
@@ -96,10 +260,10 @@ func goGroupSymbols(src []byte, offset int, constants bool) ([]symbol, int) {
 		at := offset + file.Offset(pos)
 		switch t {
 		case token.EOF:
-			return out, at
+			return out, at, false
 		case token.RPAREN:
 			if parens == 0 {
-				return out, at + 1
+				return out, at + 1, true
 			}
 			parens--
 		case token.LPAREN:
@@ -111,7 +275,7 @@ func goGroupSymbols(src []byte, offset int, constants bool) ([]symbol, int) {
 		case token.IDENT:
 			if parens == 0 && nested == 0 && expectName {
 				if word != "_" {
-					out = append(out, symbol{word, at, 0})
+					out = append(out, symbol{strings.Clone(word), at, 0})
 				}
 				expectName, afterName = false, constants
 				continue
@@ -193,18 +357,6 @@ func wordEnd(s string, i int, chars string) int {
 	return i
 }
 
-func wordAt(text string, i int, chars string) string {
-	start := i
-	for start > 0 {
-		r, n := utf8.DecodeLastRuneInString(text[:start])
-		if !isWordRune(r, chars) {
-			break
-		}
-		start -= n
-	}
-	return text[start:wordEnd(text, i, chars)]
-}
-
 type symCacheEntry struct {
 	version uint64
 	lang    *editor.Language
@@ -215,7 +367,7 @@ func cachedSymbols(d *doc) []symbol {
 	b := d.st.Buffer
 	ver, lang := b.Version(), b.Language()
 	if d.symbols.version != ver || d.symbols.lang != lang {
-		d.symbols = symCacheEntry{version: ver, lang: lang, syms: symbols(lang, b.String())}
+		d.symbols = symCacheEntry{version: ver, lang: lang, syms: symbolsSnapshot(lang, b.Snapshot())}
 	}
 	return d.symbols.syms
 }
@@ -234,12 +386,14 @@ func (a *app) gotoDefinition(d *doc, off int) {
 	if l := d.st.Buffer.Language(); l != nil {
 		chars = l.WordChars
 	}
-	b := d.st.Buffer
-	p := b.Pos(off)
-	name := wordAt(b.Line(p.Line), p.Col, chars)
-	if name == "" {
+	snap := d.st.Buffer.Snapshot()
+	tbl := makeASCIIWordTable(chars)
+	start := snapshotWordLeft(snap, off, chars, &tbl)
+	end := snapshotWordRight(snap, off, chars, &tbl)
+	if start == end {
 		return
 	}
+	name := snap.Slice(start, end)
 	defs := definitionsIn(d, name)
 	if len(defs) == 0 {
 		for _, o := range a.allDocs() {
