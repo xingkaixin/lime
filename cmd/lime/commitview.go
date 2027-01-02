@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"math"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/style"
@@ -38,8 +40,10 @@ type commitView struct {
 	rows    []diffRow
 	dirty   bool
 	gen     int
+	dataGen uint64
 	at      string
 	github  string
+	cancel  context.CancelFunc
 }
 
 // The tabs of the work tree's changes stand for commits of these hashes,
@@ -61,10 +65,24 @@ type commitFile struct {
 	hunks          []editor.PatchHunk
 	old, new       fileText
 	shown          map[int]bool
+
+	full        bool
+	loading     bool
+	oldSpec     string
+	newSpec     string
+	worktreeNew bool
+	trailingGap bool
+}
+
+type lineRun struct {
+	start int // 1-indexed first line number
+	lines []string
 }
 
 type fileText struct {
 	lines   []string
+	runs    []lineRun
+	maxLine int
 	lang    *editor.Language
 	states  []uint64
 	tokens  map[int][]editor.Token
@@ -72,6 +90,19 @@ type fileText struct {
 	rev     *ui.Signal[uint64]
 	pending bool
 	want    int
+}
+
+func (t *fileText) lineCount() int {
+	return max(len(t.lines), t.maxLine)
+}
+
+func (t *fileText) runLine(n int) (string, bool) {
+	for _, r := range t.runs {
+		if n >= r.start && n < r.start+len(r.lines) {
+			return r.lines[n-r.start], true
+		}
+	}
+	return "", false
 }
 
 type rowKind uint8
@@ -123,21 +154,32 @@ func (a *app) showCommitIn(root string, cm commit) *commitView {
 }
 
 func (a *app) loadCommit(cv *commitView) {
+	if cv.cancel != nil {
+		cv.cancel()
+		cv.cancel = nil
+	}
 	root, hash, fallback := cv.root, cv.hash, a.set.FallbackEncoding
 	cv.gen++
 	gen := cv.gen
+	ctx, cancel := context.WithCancel(context.Background())
+	cv.cancel = cancel
 	a.background(func() func() {
+		defer cancel()
 		var github string
 		var wg sync.WaitGroup
 		if hash != stagedChanges && hash != unstagedChanges && runtime.GOOS != "js" {
-			wg.Go(func() { github, _ = githubRepo(root) })
+			wg.Go(func() { github, _ = githubRepoCtx(ctx, root) })
 		}
-		body, files := readCommit(root, hash, fallback)
+		body, files := readCommitCtx(ctx, root, hash, fallback)
 		wg.Wait()
+		if ctx.Err() != nil {
+			return func() {}
+		}
 		return func() {
 			if cv.gen != gen {
 				return
 			}
+			cv.cancel = nil
 			folded := map[string]bool{}
 			for _, f := range cv.files {
 				folded[f.path] = f.folded
@@ -148,15 +190,344 @@ func (a *app) loadCommit(cv *commitView) {
 				}
 			}
 			cv.body, cv.files, cv.loaded, cv.dirty, cv.github = body, files, true, true, github
+			cv.dataGen++
+			for _, d := range a.allDocs() {
+				if d.commit == cv {
+					bump(d.rev)
+					break
+				}
+			}
 		}
 	})
+}
+
+type rawChange struct {
+	change
+	oldMode, newMode string
+	oldOID, newOID   string
+}
+
+func isZeroOID(oid string) bool {
+	if oid == "" {
+		return true
+	}
+	for i := range len(oid) {
+		if oid[i] != '0' {
+			return false
+		}
+	}
+	return true
+}
+
+func parseRawDiff(out string, mapTypeChange bool) []rawChange {
+	var cs []rawChange
+	f := strings.Split(out, "\x00")
+	for i := 0; i+1 < len(f); i += 2 {
+		meta := strings.TrimPrefix(f[i], "\n")
+		if len(meta) == 0 || meta[0] != ':' {
+			break
+		}
+		fields := strings.Fields(meta[1:])
+		if len(fields) < 5 {
+			break
+		}
+		st := fields[4][0]
+		if st == 'U' {
+			continue
+		}
+		rc := rawChange{
+			change:  change{status: st, path: f[i+1]},
+			oldMode: fields[0],
+			newMode: fields[1],
+			oldOID:  fields[2],
+			newOID:  fields[3],
+		}
+		if st == 'R' || st == 'C' {
+			if i+2 >= len(f) {
+				break
+			}
+			rc.status, rc.oldPath, rc.path = 'R', f[i+1], f[i+2]
+			i++
+		} else if mapTypeChange && st == 'T' {
+			rc.status = 'M'
+		}
+		cs = append(cs, rc)
+	}
+	return cs
+}
+
+// largeRawChanges checks blob sizes for staged or historical changes in one
+// batch-check call so oversized blobs are excluded before generating patches.
+func largeRawChanges(ctx context.Context, root string, raw []rawChange) (oversized map[string]bool, excludes []string) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	seen := make(map[string]struct{}, len(raw)*2)
+	var oids []string
+	var in strings.Builder
+	addOID := func(mode, oid string) {
+		if mode == "160000" || isZeroOID(oid) {
+			return
+		}
+		if _, ok := seen[oid]; ok {
+			return
+		}
+		seen[oid] = struct{}{}
+		oids = append(oids, oid)
+		in.WriteString(oid)
+		in.WriteByte('\n')
+	}
+	for _, rc := range raw {
+		addOID(rc.oldMode, rc.oldOID)
+		addOID(rc.newMode, rc.newOID)
+	}
+	if len(oids) == 0 {
+		return nil, nil
+	}
+	out, err := gitWithContext(ctx, root, in.String(), "cat-file", "--batch-check=%(objectsize)")
+	if err != nil {
+		return nil, nil
+	}
+	largeOID := map[string]bool{}
+	for _, oid := range oids {
+		var line string
+		if nl := strings.IndexByte(out, '\n'); nl >= 0 {
+			line, out = out[:nl], out[nl+1:]
+		} else {
+			line, out = out, ""
+		}
+		if n, err := strconv.ParseInt(line, 10, 64); err == nil && n > largeFile {
+			largeOID[oid] = true
+		}
+	}
+	if len(largeOID) == 0 {
+		return nil, nil
+	}
+	oversized = map[string]bool{}
+	exSeen := map[string]bool{}
+	addEx := func(p string) {
+		if p != "" && !exSeen[p] {
+			exSeen[p] = true
+			excludes = append(excludes, ":(top,exclude,literal)"+p)
+		}
+	}
+	for _, rc := range raw {
+		if largeOID[rc.oldOID] || largeOID[rc.newOID] {
+			oversized[rc.path] = true
+			addEx(rc.path)
+			addEx(rc.oldPath)
+		}
+	}
+	return oversized, excludes
+}
+
+func readStatusCtx(ctx context.Context, root string) [3][]change {
+	out, _ := gitWithContext(ctx, root, "", "status", "--porcelain=v2", "-z", "--untracked-files=all")
+	var files [3][]change
+	f := strings.Split(out, "\x00")
+	for i := 0; i < len(f); i++ {
+		line := f[i]
+		if len(line) < 3 {
+			continue
+		}
+		switch line[0] {
+		case '?':
+			files[unstaged] = append(files[unstaged], change{status: '?', path: line[2:]})
+		case 'u':
+			files[conflicted] = append(files[conflicted], change{status: 'U', path: statusField(line, 10)})
+		case '1', '2':
+			ch := change{path: statusField(line, 8)}
+			if line[0] == '2' && i+1 < len(f) {
+				i++
+				ch.path, ch.oldPath = statusField(line, 9), f[i]
+			}
+			if x := line[2]; x != '.' {
+				in := ch
+				in.status = statusKind(x)
+				files[staged] = append(files[staged], in)
+			}
+			if y := line[3]; y != '.' {
+				work := change{status: statusKind(y), path: ch.path}
+				if y == 'R' || y == 'C' {
+					work.oldPath = ch.oldPath
+				}
+				files[unstaged] = append(files[unstaged], work)
+			}
+		}
+	}
+	return files
+}
+
+func trailingContextLines(h editor.PatchHunk) int {
+	n := 0
+	for i := len(h.Lines) - 1; i >= 0; i-- {
+		l := h.Lines[i]
+		if strings.HasPrefix(l, "\\") {
+			continue
+		}
+		if strings.HasPrefix(l, "+") || strings.HasPrefix(l, "-") {
+			break
+		}
+		n++
+	}
+	return n
+}
+
+func decodeHunkLine(s string, enc *fileEncoding) string {
+	s = strings.TrimSuffix(s, "\r")
+	if enc == nil {
+		return s
+	}
+	if decoded, ok := enc.decode(s); ok {
+		return decoded
+	}
+	return s
+}
+
+func detectHunksEncoding(hunks []editor.PatchHunk, fallback string) *fileEncoding {
+	for _, h := range hunks {
+		for _, l := range h.Lines {
+			if len(l) > 1 && l[0] != '\\' && !utf8.ValidString(l[1:]) {
+				var sample strings.Builder
+				for _, hh := range hunks {
+					for _, ll := range hh.Lines {
+						if len(ll) > 1 && ll[0] != '\\' {
+							sample.WriteString(ll[1:])
+							sample.WriteByte('\n')
+							if sample.Len() >= 8192 {
+								break
+							}
+						}
+					}
+					if sample.Len() >= 8192 {
+						break
+					}
+				}
+				_, enc := openText(sample.String(), fallback)
+				if enc != utf8Encoding {
+					return enc
+				}
+				return nil
+			}
+		}
+	}
+	return nil
+}
+
+// populateFromHunks fills f.old and f.new directly from patch hunks without
+// fetching full blobs. Files whose hunks already cover every line are marked
+// full; partial files populate sparse hunkLines and fetch full text lazily on
+// gap expansion.
+func populateFromHunks(f *commitFile, fallback string) {
+	lang := editor.LanguageFor(f.path)
+	if len(f.hunks) == 0 {
+		f.old.lang, f.new.lang = lang, lang
+		f.trailingGap = f.status != 'A' && f.status != 'D'
+		return
+	}
+	enc := detectHunksEncoding(f.hunks, fallback)
+	fullCover := f.status == 'A' || f.status == 'D' ||
+		(len(f.hunks) == 1 &&
+			hunkStart(f.hunks[0].OldStart, f.hunks[0].OldLines) == 1 &&
+			hunkStart(f.hunks[0].NewStart, f.hunks[0].NewLines) == 1 &&
+			trailingContextLines(f.hunks[0]) < 3)
+
+	if fullCover {
+		var oldLines, newLines []string
+		for _, h := range f.hunks {
+			for _, l := range h.Lines {
+				switch {
+				case strings.HasPrefix(l, "-"):
+					f.deleted++
+					oldLines = append(oldLines, decodeHunkLine(l[1:], enc))
+				case strings.HasPrefix(l, "+"):
+					f.added++
+					newLines = append(newLines, decodeHunkLine(l[1:], enc))
+				case strings.HasPrefix(l, "\\"):
+				case len(l) > 0:
+					text := decodeHunkLine(l[1:], enc)
+					oldLines = append(oldLines, text)
+					newLines = append(newLines, text)
+				}
+			}
+		}
+		if len(oldLines) > 0 {
+			oldLines[0] = strings.TrimPrefix(oldLines[0], "\xef\xbb\xbf")
+			f.old = fileText{lines: oldLines, lang: lang}
+		}
+		if len(newLines) > 0 {
+			newLines[0] = strings.TrimPrefix(newLines[0], "\xef\xbb\xbf")
+			f.new = fileText{lines: newLines, lang: lang}
+		}
+		f.full = true
+		return
+	}
+
+	oldRuns := make([]lineRun, 0, len(f.hunks))
+	newRuns := make([]lineRun, 0, len(f.hunks))
+	maxOld, maxNew := 0, 0
+	for _, h := range f.hunks {
+		oldStart, newStart := hunkStart(h.OldStart, h.OldLines), hunkStart(h.NewStart, h.NewLines)
+		oldLines := make([]string, 0, h.OldLines)
+		newLines := make([]string, 0, h.NewLines)
+		oldLn, newLn := oldStart, newStart
+		for _, l := range h.Lines {
+			switch {
+			case strings.HasPrefix(l, "-"):
+				f.deleted++
+				text := decodeHunkLine(l[1:], enc)
+				if oldLn == 1 {
+					text = strings.TrimPrefix(text, "\xef\xbb\xbf")
+				}
+				oldLines = append(oldLines, text)
+				oldLn++
+			case strings.HasPrefix(l, "+"):
+				f.added++
+				text := decodeHunkLine(l[1:], enc)
+				if newLn == 1 {
+					text = strings.TrimPrefix(text, "\xef\xbb\xbf")
+				}
+				newLines = append(newLines, text)
+				newLn++
+			case strings.HasPrefix(l, "\\"):
+			case len(l) > 0:
+				text := decodeHunkLine(l[1:], enc)
+				if oldLn == 1 {
+					text = strings.TrimPrefix(text, "\xef\xbb\xbf")
+				}
+				oldLines = append(oldLines, text)
+				newLines = append(newLines, text)
+				oldLn, newLn = oldLn+1, newLn+1
+			}
+		}
+		if len(oldLines) > 0 {
+			oldRuns = append(oldRuns, lineRun{start: oldStart, lines: oldLines})
+			if end := oldStart + len(oldLines) - 1; end > maxOld {
+				maxOld = end
+			}
+		}
+		if len(newLines) > 0 {
+			newRuns = append(newRuns, lineRun{start: newStart, lines: newLines})
+			if end := newStart + len(newLines) - 1; end > maxNew {
+				maxNew = end
+			}
+		}
+	}
+	f.old = fileText{runs: oldRuns, maxLine: maxOld, lang: lang}
+	f.new = fileText{runs: newRuns, maxLine: maxNew, lang: lang}
+	f.trailingGap = trailingContextLines(f.hunks[len(f.hunks)-1]) >= 3
 }
 
 // readCommit reads the message of hash and the files it changes, with
 // their hunks and texts. It blocks, so call it off the main thread.
 func readCommit(root, hash, fallback string) (string, []*commitFile) {
+	return readCommitCtx(context.Background(), root, hash, fallback)
+}
+
+func readCommitCtx(ctx context.Context, root, hash, fallback string) (string, []*commitFile) {
 	var body string
 	var changes, conflicts []change
+	var rawChanges []rawChange
 	// Porcelain, unlike diff-tree, reads the user's diff settings, but
 	// not textconv: the hunks apply back to the bytes, to stage or discard.
 	diff := []string{"diff", "-M", "--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/"}
@@ -167,21 +538,51 @@ func readCommit(root, hash, fallback string) (string, []*commitFile) {
 	switch hash {
 	case stagedChanges:
 		args, oldRev, newRev = append(diff, "--cached"), "HEAD", ""
-		wg.Go(func() { changes = readStatus(root)[staged] })
+		if runtime.GOOS == "js" {
+			wg.Go(func() { changes = readStatusCtx(ctx, root)[staged] })
+		} else {
+			wg.Go(func() {
+				out, _ := gitWithContext(ctx, root, "", "diff", "--cached", "--raw", "-z", "-M", "--no-abbrev", "--diff-filter=u")
+				rawChanges = parseRawDiff(out, true)
+			})
+		}
 	case unstagedChanges:
 		args, oldRev, newRev = diff, "", ""
-		status := readStatus(root)
+		status := readStatusCtx(ctx, root)
 		changes, conflicts = status[unstaged], status[conflicted]
 	default:
 		args = []string{"diff-tree", "-r", "-p", "-M", "--root", "--no-commit-id", "--diff-merges=first-parent", hash}
 		oldRev, newRev = hash+"^", hash
-		wg.Go(func() { body, _ = runGit(root, "show", "-s", "--format=%B", hash) })
-		wg.Go(func() { changes = commitChanges(root, hash) })
+		wg.Go(func() { body, _ = gitWithContext(ctx, root, "", "show", "-s", "--format=%B", hash) })
+		if runtime.GOOS == "js" {
+			wg.Go(func() { changes = commitChanges(root, hash) })
+		} else {
+			wg.Go(func() {
+				out, _ := gitWithContext(ctx, root, "", "diff-tree", "-r", "-z", "-M", "--raw", "--no-abbrev", "--root", "--no-commit-id", "--diff-merges=first-parent", hash)
+				rawChanges = parseRawDiff(out, false)
+			})
+		}
 	}
 	wg.Wait()
+	if ctx.Err() != nil {
+		return "", nil
+	}
+
+	var rawByPath map[string]rawChange
+	if len(rawChanges) > 0 {
+		changes = make([]change, len(rawChanges))
+		rawByPath = make(map[string]rawChange, len(rawChanges))
+		for i, rc := range rawChanges {
+			changes[i] = rc.change
+			rawByPath[rc.path] = rc
+		}
+	}
+
 	var oversized map[string]bool
-	if hash == unstagedChanges {
-		oversized = largeWorktreeChanges(root, changes)
+	var needDiff bool
+	switch {
+	case hash == unstagedChanges:
+		oversized = largeWorktreeChangesCtx(ctx, root, changes)
 		for _, ch := range conflicts {
 			oversized[ch.path] = true
 		}
@@ -191,10 +592,36 @@ func readCommit(root, hash, fallback string) (string, []*commitFile) {
 				args = append(args, ":(top,exclude,literal)"+path)
 			}
 		}
+		for _, ch := range changes {
+			if ch.status != '?' && !oversized[ch.path] {
+				needDiff = true
+				break
+			}
+		}
+	case runtime.GOOS != "js" && len(rawChanges) > 0:
+		var excludes []string
+		oversized, excludes = largeRawChanges(ctx, root, rawChanges)
+		if len(excludes) > 0 {
+			args = append(args, "--")
+			args = append(args, excludes...)
+		}
+		needDiff = len(oversized) < len(rawChanges)
+	default:
+		needDiff = len(changes) > 0
 	}
-	out, _ := runGit(root, args...)
+	if ctx.Err() != nil {
+		return "", nil
+	}
+
+	var out string
+	if needDiff {
+		out, _ = gitWithContext(ctx, root, "", args...)
+	}
+	if ctx.Err() != nil {
+		return "", nil
+	}
 	patches, _ := editor.ParsePatch(out)
-	byPath := map[string]editor.FilePatch{}
+	byPath := make(map[string]editor.FilePatch, len(patches))
 	for _, p := range patches {
 		name := p.NewName
 		if name == "" {
@@ -202,8 +629,7 @@ func readCommit(root, hash, fallback string) (string, []*commitFile) {
 		}
 		byPath[name] = p
 	}
-	var files []*commitFile
-	var specs []string
+	files := make([]*commitFile, 0, len(changes))
 	for _, ch := range changes {
 		p, ok := byPath[ch.path]
 		f := &commitFile{change: ch, hunks: p.Hunks, binary: p.Binary, folded: p.Binary}
@@ -215,8 +641,8 @@ func readCommit(root, hash, fallback string) (string, []*commitFile) {
 		}
 		// The work tree's untracked files are in no diff.
 		if !ok && ch.status == '?' {
-			raw, oversized := readBoundedText(filepath.Join(root, filepath.FromSlash(ch.path)), largeFile)
-			if oversized {
+			raw, tooBig := readBoundedText(filepath.Join(root, filepath.FromSlash(ch.path)), largeFile)
+			if tooBig {
 				f.folded = true
 			} else if !hasUTF16BOM(raw) && binary(raw) {
 				f.binary, f.folded = true, true
@@ -226,8 +652,11 @@ func readCommit(root, hash, fallback string) (string, []*commitFile) {
 				if !f.binary {
 					f.new = splitText(text, ch.path)
 					f.hunks = addedHunk(f.new.lines)
+					f.full = true
+					f.added = len(f.new.lines)
 				}
 			}
+			continue
 		}
 		if f.binary || !ok {
 			continue
@@ -237,54 +666,30 @@ func readCommit(root, hash, fallback string) (string, []*commitFile) {
 			old = ch.oldPath
 		}
 		if hash == unstagedChanges {
-			specs = append(specs, oldRev+":"+old)
-		} else {
-			specs = append(specs, oldRev+":"+old, newRev+":"+ch.path)
-		}
-	}
-	texts := catFiles(root, specs)
-	for _, f := range files {
-		if _, ok := byPath[f.path]; !ok || f.binary || oversized[f.path] {
-			continue
-		}
-		var oldText, newText string
-		// The work tree's text is on disk, not in git.
-		if hash == unstagedChanges {
-			oldText = texts[0]
-			texts = texts[1:]
-			if f.status != 'D' {
-				raw, oversized := readBoundedText(filepath.Join(root, filepath.FromSlash(f.path)), largeFile)
-				if oversized {
-					f.folded, f.hunks = true, nil
-					continue
-				}
-				newText, _ = openText(raw, fallback)
+			f.oldSpec = oldRev + ":" + old
+			f.worktreeNew = ch.status != 'D'
+		} else if rc, hasRaw := rawByPath[ch.path]; hasRaw {
+			if !isZeroOID(rc.oldOID) && rc.oldMode != "160000" {
+				f.oldSpec = rc.oldOID
+			}
+			if !isZeroOID(rc.newOID) && rc.newMode != "160000" {
+				f.newSpec = rc.newOID
 			}
 		} else {
-			oldText, newText = texts[0], texts[1]
-			texts = texts[2:]
-			newText, _ = openText(newText, fallback)
+			f.oldSpec = oldRev + ":" + old
+			f.newSpec = newRev + ":" + ch.path
 		}
-		oldText, _ = openText(oldText, fallback)
-		f.old, f.new = splitText(oldText, f.path), splitText(newText, f.path)
-	}
-	for _, f := range files {
-		for _, h := range f.hunks {
-			for _, l := range h.Lines {
-				switch {
-				case strings.HasPrefix(l, "+"):
-					f.added++
-				case strings.HasPrefix(l, "-"):
-					f.deleted++
-				}
-			}
-		}
+		populateFromHunks(f, fallback)
 	}
 	return strings.TrimSpace(body), files
 }
 
 // A patch can contain the entire old or new file, so check both before asking Git for it.
 func largeWorktreeChanges(root string, changes []change) map[string]bool {
+	return largeWorktreeChangesCtx(context.Background(), root, changes)
+}
+
+func largeWorktreeChangesCtx(ctx context.Context, root string, changes []change) map[string]bool {
 	large := map[string]bool{}
 	var specs strings.Builder
 	var tracked []change
@@ -309,14 +714,14 @@ func largeWorktreeChanges(root string, changes []change) map[string]bool {
 		var out string
 		var err error
 		if runtime.GOOS != "js" && !strings.ContainsAny(input, "\r\n") {
-			out, err = gitWith(root, strings.ReplaceAll(input, "\x00", "\n"), "cat-file", check)
+			out, err = gitWithContext(ctx, root, strings.ReplaceAll(input, "\x00", "\n"), "cat-file", check)
 		} else {
 			// The demo and paths with line breaks need NUL-delimited input.
-			out, err = gitWith(root, input, "cat-file", "-Z", check)
+			out, err = gitWithContext(ctx, root, input, "cat-file", "-Z", check)
 			if err == nil {
 				sep = "\x00"
 			} else {
-				out, err = gitWith(root, input, "cat-file", "-z", check)
+				out, err = gitWithContext(ctx, root, input, "cat-file", "-z", check)
 			}
 		}
 		sizes := strings.Split(out, sep)
@@ -328,7 +733,7 @@ func largeWorktreeChanges(root string, changes []change) map[string]bool {
 				if old == "" {
 					old = ch.path
 				}
-				out, _ := runGit(root, "cat-file", "-s", ":"+old)
+				out, _ := gitWithContext(ctx, root, "", "cat-file", "-s", ":"+old)
 				size = strings.TrimSpace(out)
 			} else {
 				size = sizes[i]
@@ -468,6 +873,10 @@ func (h *commitHighlighter) step() bool {
 			h.remLines -= lines
 			h.remBytes -= bytes
 		}
+		if t.want >= len(t.lines) {
+			t.pending = false
+			continue
+		}
 		if len(t.states) > t.want && h.remLines > 0 && h.remBytes > 0 && h.remBytes >= len(t.lines[t.want]) {
 			t.pending = false
 			bump(t.rev)
@@ -597,11 +1006,12 @@ func (cv *commitView) buildRows() {
 
 func (f *commitFile) appendRows(rows []diffRow, fi int, unified, heads bool) []diffRow {
 	old, new := 1, 1
+	hasFullLines := f.full || len(f.old.lines) > 0 || len(f.new.lines) > 0
 	gap := func(i, count int) {
 		if count <= 0 {
 			return
 		}
-		if !f.shown[i] {
+		if !f.shown[i] || !hasFullLines {
 			rows = append(rows, diffRow{kind: rowGap, file: fi, old: old, new: new, count: count, gap: i})
 			return
 		}
@@ -655,7 +1065,11 @@ func (f *commitFile) appendRows(rows []diffRow, fi int, unified, heads bool) []d
 		}
 		flush()
 	}
-	gap(len(f.hunks), len(f.old.lines)-old+1)
+	if hasFullLines {
+		gap(len(f.hunks), len(f.old.lines)-old+1)
+	} else if f.trailingGap {
+		rows = append(rows, diffRow{kind: rowGap, file: fi, old: old, new: new, count: -1, gap: len(f.hunks)})
+	}
 	return rows
 }
 
@@ -720,6 +1134,13 @@ func catObjects(dir string, specs []string) []object {
 	return objs
 }
 
+type diffRowKey struct {
+	diffRow
+	dataGen  uint64
+	styleGen uint64
+	flags    uint8
+}
+
 func (a *app) commitTab(gi int, d *doc) {
 	c := ui.Current()
 	cv := d.commit
@@ -741,43 +1162,77 @@ func (a *app) commitTab(gi int, d *doc) {
 		if cv.worktree() {
 			a.commitBar(cv, d)
 		}
-		ui.Dynamic(func() {
+		ui.Show(func() bool {
 			d.rev.Get()
-			a.l.rev.Get()
-			a.sideRev.Get()
-			c.Theme()
-			if !cv.loaded {
-				return
+			return cv.loaded
+		}, func() {
+			var (
+				cachedSt      *codeStyle
+				cachedLRev    uint64
+				cachedTheme   *ui.Theme
+				styleGen      uint64
+				builtDataGen  uint64
+				builtStyleGen uint64
+			)
+			currentStyle := func() *codeStyle {
+				lrev := a.l.rev.Get()
+				th := c.Theme()
+				if cachedSt == nil || cachedLRev != lrev || cachedTheme != th {
+					cachedSt = a.codeStyle()
+					cachedSt.hl = hl
+					cachedLRev = lrev
+					cachedTheme = th
+					styleGen++
+				}
+				return cachedSt
 			}
-			if cv.dirty {
-				cv.buildRows()
-			}
-			st := a.codeStyle()
-			st.hl = hl
-			list := ui.List(func() []diffRow {
+			getRows := func() []diffRow {
 				d.rev.Get()
-				a.l.rev.Get()
-				a.sideRev.Get()
+				currentStyle()
 				if cv.dirty {
 					cv.buildRows()
 				}
+				builtDataGen = cv.dataGen
+				builtStyleGen = styleGen
 				return cv.rows
-			}, func(r diffRow) diffRow {
-				return r
+			}
+			list := ui.List(getRows, func(r diffRow) diffRowKey {
+				var flags uint8
+				if cv.unified {
+					flags |= 1
+				}
+				if r.kind == rowHeader && r.file >= 0 && r.file < len(cv.files) && cv.files[r.file].folded {
+					flags |= 2
+				}
+				return diffRowKey{
+					diffRow:  r,
+					dataGen:  builtDataGen,
+					styleGen: builtStyleGen,
+					flags:    flags,
+				}
 			}, func(r diffRow, _ ui.ListRow) {
-				a.diffRow(cv, d, r, st)
+				a.diffRow(cv, d, r, cachedSt)
 			}).Header(func(r diffRow) bool {
 				return r.kind == rowHeader
 			})
 			list.Style(style.Grow(1), style.Width(style.Fill)).Selectable().Label(cv.title())
-			if cv.at != "" {
+			ui.Effect(func() {
+				d.rev.Get()
+				a.tabsRev.Get()
+				if cv.at == "" {
+					return
+				}
+				if cv.dirty {
+					cv.buildRows()
+				}
 				for i, r := range cv.rows {
 					if r.kind == rowHeader && cv.files[r.file].path == cv.at {
 						list.ScrollTo(i, style.Start)
+						break
 					}
 				}
 				cv.at = ""
-			}
+			})
 		})
 	})
 }
@@ -785,6 +1240,7 @@ func (a *app) commitTab(gi int, d *doc) {
 type codeStyle struct {
 	font, features     string
 	size, line, digit  float32
+	uiFont             float32
 	tab                string
 	theme              *editor.Theme
 	addLine, addGutter style.Color
@@ -793,9 +1249,17 @@ type codeStyle struct {
 	hl                 *commitHighlighter
 }
 
+func (st *codeStyle) uiSize(delta float32) float32 {
+	return max(8, st.uiFont+delta)
+}
+
 func (a *app) codeStyle() *codeStyle {
 	th := a.scheme.editorTheme()
-	st := &codeStyle{font: a.codeFont(), features: a.set.font().Features, size: a.set.fontSize(), theme: th, tab: strings.Repeat(" ", max(a.set.TabSize, 1))}
+	uiFont := a.set.uiFontSize()
+	if a.ctx != nil {
+		uiFont = a.ctx.Theme().FontSize
+	}
+	st := &codeStyle{font: a.codeFont(), features: a.set.font().Features, size: a.set.fontSize(), uiFont: uiFont, theme: th, tab: strings.Repeat(" ", max(a.set.TabSize, 1))}
 	st.line = float32(math.Round(float64(st.size * a.set.lineHeight())))
 	l := ui.ShapeText("0000000000", style.Of(style.Font(st.font), style.FontSize(st.size-1)), 0)
 	st.digit = l.Width / 10
@@ -819,7 +1283,7 @@ func (a *app) codeFont() string {
 }
 
 func (st *codeStyle) gutter(f *commitFile) float32 {
-	digits := len(strconv.Itoa(max(len(f.old.lines), len(f.new.lines), 99)))
+	digits := len(strconv.Itoa(max(f.old.lineCount(), f.new.lineCount(), 99)))
 	return float32(digits)*st.digit + 16
 }
 
@@ -827,12 +1291,7 @@ func (st *codeStyle) spans(t *fileText, n int) []ui.Span {
 	return st.spansWithBudget(t, n, nil)
 }
 
-func (st *codeStyle) spansWithBudget(t *fileText, n int, hl *commitHighlighter) []ui.Span {
-	if n < 1 || n > len(t.lines) {
-		return nil
-	}
-	line := t.lines[n-1]
-	tokens, _ := t.tokensForBudget(n-1, hl)
+func (st *codeStyle) makeSpans(line string, tokens []editor.Token) []ui.Span {
 	spans := make([]ui.Span, 0, len(tokens)+1)
 	at := 0
 	for _, tk := range tokens {
@@ -855,21 +1314,65 @@ func (st *codeStyle) spansWithBudget(t *fileText, n int, hl *commitHighlighter) 
 	return spans
 }
 
+func (st *codeStyle) spansWithBudget(t *fileText, n int, hl *commitHighlighter) []ui.Span {
+	if n < 1 {
+		return nil
+	}
+	if n <= len(t.lines) {
+		line := t.lines[n-1]
+		tokens, _ := t.tokensForBudget(n-1, hl)
+		return st.makeSpans(line, tokens)
+	}
+	line, ok := t.runLine(n)
+	if !ok {
+		return nil
+	}
+	var tokens []editor.Token
+	if t.lang != nil && t.lang.Tokenizer != nil && len(line) <= maxTokenizeLine {
+		if cached, ok := t.tokens[n-1]; ok {
+			tokens = cached
+		} else {
+			allow := true
+			if hl != nil {
+				hl.ensureBudget()
+				if hl.remLines <= 0 || hl.remBytes < len(line) {
+					allow = false
+				} else {
+					hl.remLines--
+					hl.remBytes -= len(line)
+				}
+			}
+			if allow {
+				t.scratch, _ = t.lang.Tokenizer.Tokenize(line, 0, t.scratch[:0])
+				if len(t.scratch) > 0 {
+					tokens = make([]editor.Token, len(t.scratch))
+					copy(tokens, t.scratch)
+				}
+				if t.tokens == nil {
+					t.tokens = map[int][]editor.Token{}
+				}
+				t.tokens[n-1] = tokens
+			}
+		}
+	}
+	return st.makeSpans(line, tokens)
+}
+
 func (a *app) diffRow(cv *commitView, d *doc, r diffRow, st *codeStyle) {
 	if r.kind == rowMessage {
-		a.commitMessage(cv, d)
+		a.commitMessage(cv, d, st)
 		return
 	}
 	f := cv.files[r.file]
 	switch r.kind {
 	case rowHeader:
-		a.fileHeader(cv, d, f)
+		a.fileHeader(cv, d, f, st)
 	case rowNote:
-		ui.Text(locales.PreviewBinary()).Style(style.FontSize(a.uiFontSize(-1)), style.TextColor(a.scheme.chrome().muted), style.Padding(10, 16)).Unselectable()
+		ui.Text(locales.PreviewBinary()).Style(style.FontSize(st.uiSize(-1)), style.TextColor(a.scheme.chrome().muted), style.Padding(10, 16)).Unselectable()
 	case rowGap:
-		a.gapRow(cv, d, f, r)
+		a.gapRow(cv, d, f, r, st)
 	case rowHunk:
-		a.hunkRow(cv, f, r.gap)
+		a.hunkRow(cv, f, r.gap, st)
 	case rowSame, rowChange:
 		a.lineRow(cv, f, r, st)
 	}
@@ -939,7 +1442,8 @@ func (a *app) code(t *fileText, n int, st *codeStyle) {
 	if st.features != "" {
 		attrs = append(attrs, style.FontFeatures(st.features))
 	}
-	if t.lang == nil || t.lang.Tokenizer == nil || n < 1 || n > len(t.lines) {
+	_, hasHunk := t.runLine(n)
+	if t.lang == nil || t.lang.Tokenizer == nil || n < 1 || (n > len(t.lines) && !hasHunk) {
 		ui.Spans(st.spans(t, n)).Style(attrs...)
 		return
 	}
@@ -952,21 +1456,91 @@ func (a *app) code(t *fileText, n int, st *codeStyle) {
 	}).Style(attrs...)
 }
 
-func (a *app) gapRow(cv *commitView, d *doc, f *commitFile, r diffRow) {
+func (a *app) expandGap(cv *commitView, d *doc, f *commitFile, gapIdx int) {
+	if f.shown == nil {
+		f.shown = map[int]bool{}
+	}
+	f.shown[gapIdx] = true
+	if f.full || len(f.old.lines) > 0 || len(f.new.lines) > 0 {
+		cv.dirty = true
+		bump(d.rev)
+		return
+	}
+	if f.loading {
+		return
+	}
+	f.loading = true
+	root, fallback, gen := cv.root, a.set.FallbackEncoding, cv.gen
+	oldSpec, newSpec, worktreeNew, filePath, status := f.oldSpec, f.newSpec, f.worktreeNew, f.path, f.status
+	a.background(func() func() {
+		var specs []string
+		if oldSpec != "" {
+			specs = append(specs, oldSpec)
+		}
+		if !worktreeNew && newSpec != "" {
+			specs = append(specs, newSpec)
+		}
+		texts := catFiles(root, specs)
+		var oldRaw, newRaw string
+		idx := 0
+		if oldSpec != "" && idx < len(texts) {
+			oldRaw = texts[idx]
+			idx++
+		}
+		oversized := false
+		if worktreeNew {
+			if status != 'D' {
+				newRaw, oversized = readBoundedText(filepath.Join(root, filepath.FromSlash(filePath)), largeFile)
+			}
+		} else if newSpec != "" && idx < len(texts) {
+			newRaw = texts[idx]
+		}
+		if oversized {
+			return func() {
+				if cv.gen != gen {
+					return
+				}
+				f.loading = false
+				f.folded, f.hunks = true, nil
+				cv.dirty = true
+				cv.dataGen++
+				bump(d.rev)
+			}
+		}
+		oldText, _ := openText(oldRaw, fallback)
+		newText, _ := openText(newRaw, fallback)
+		oldFT := splitText(oldText, filePath)
+		newFT := splitText(newText, filePath)
+		return func() {
+			if cv.gen != gen {
+				return
+			}
+			oldFT.rev, newFT.rev = f.old.rev, f.new.rev
+			f.old, f.new = oldFT, newFT
+			f.full, f.loading, f.trailingGap = true, false, false
+			cv.dirty = true
+			cv.dataGen++
+			bump(f.old.rev)
+			bump(f.new.rev)
+			bump(d.rev)
+		}
+	})
+}
+
+func (a *app) gapRow(cv *commitView, d *doc, f *commitFile, r diffRow, st *codeStyle) {
 	ch := a.scheme.chrome()
-	small := a.uiFontSize(-1)
-	label := locales.CommitUnchangedLines(r.count)
+	small := st.uiSize(-1)
+	label := locales.CommitExpandAll()
+	if r.count >= 0 {
+		label = locales.CommitUnchangedLines(r.count)
+	}
 	row := ui.Row().Style(
 		style.Width(style.Fill), style.Height(max(28, small+16)),
 		style.Padding(0, 12), style.Gap(8), style.Align(style.Center),
 		style.Background(a.scheme.bg.Mix(a.scheme.fg, 0.04)),
 		style.Hover(style.Background(ch.hover)),
 	).Role(ui.RoleButton).Label(label).Unselectable().OnClick(func() {
-		if f.shown == nil {
-			f.shown = map[int]bool{}
-		}
-		f.shown[r.gap], cv.dirty = true, true
-		bump(d.rev)
+		a.expandGap(cv, d, f, r.gap)
 	})
 	row.Children(func() {
 		ui.Icon(unfoldAllIcon).Style(style.Width(14), style.Height(14), style.NoShrink(true), style.TextColor(ch.muted))
@@ -977,9 +1551,9 @@ func (a *app) gapRow(cv *commitView, d *doc, f *commitFile, r diffRow) {
 	})
 }
 
-func (a *app) hunkRow(cv *commitView, f *commitFile, i int) {
+func (a *app) hunkRow(cv *commitView, f *commitFile, i int, st *codeStyle) {
 	ch := a.scheme.chrome()
-	small := a.uiFontSize(-1)
+	small := st.uiSize(-1)
 	unstage := cv.hash == stagedChanges
 	label := locales.ChangesStage()
 	if unstage {
@@ -1087,7 +1661,6 @@ var (
 func (a *app) commitViewControls(cv *commitView, d *doc) {
 	ui.Show(func() bool {
 		d.rev.Get()
-		a.sideRev.Get()
 		for _, f := range cv.files {
 			if !f.folded {
 				return true
@@ -1128,7 +1701,6 @@ func (a *app) commitTotalCounts(cv *commitView, d *doc) {
 	ui.Row().Style(style.Gap(8), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 		ui.Text(func() string {
 			d.rev.Get()
-			a.sideRev.Get()
 			return locales.CommitFilesCount(len(cv.files))
 		}).Style(style.NoShrink(true), style.FontFeatures("tnum"), style.Dynamic(func() style.Attr {
 			a.l.rev.Get()
@@ -1137,7 +1709,6 @@ func (a *app) commitTotalCounts(cv *commitView, d *doc) {
 		}))
 		a.counts(func() (int, int) {
 			d.rev.Get()
-			a.sideRev.Get()
 			added, deleted := 0, 0
 			for _, f := range cv.files {
 				added, deleted = added+max(f.added, 0), deleted+max(f.deleted, 0)
@@ -1167,7 +1738,6 @@ func (a *app) commitBar(cv *commitView, d *doc) {
 		ui.Box().Style(style.Grow(1))
 		ui.Show(func() bool {
 			d.rev.Get()
-			a.sideRev.Get()
 			return cv.loaded
 		}, func() {
 			a.commitTotalCounts(cv, d)
@@ -1273,14 +1843,14 @@ func (a *app) moreButton(cv *commitView, d *doc) {
 	})
 }
 
-func (a *app) commitMessage(cv *commitView, d *doc) {
+func (a *app) commitMessage(cv *commitView, d *doc, st *codeStyle) {
 	c := ui.Current()
 	if cv.worktree() {
 		ui.Box().Style(style.Width(style.Fill), style.Height(0))
 		return
 	}
 	ch := a.scheme.chrome()
-	small := a.uiFontSize(-1)
+	small := st.uiSize(-1)
 	body := strings.TrimSpace(cv.body)
 	_, rest, hasBody := strings.Cut(body, "\n")
 	rest = strings.TrimSpace(rest)
@@ -1292,7 +1862,7 @@ func (a *app) commitMessage(cv *commitView, d *doc) {
 		ui.Row().Style(style.Width(style.Fill), style.Gap(12), style.Align(style.Center)).Children(func() {
 			ui.Row().Style(style.Grow(1), style.MinWidth(0), style.Gap(6), style.Align(style.Center)).Children(func() {
 				ui.Text(cv.subject).Style(
-					style.FontWeight(style.Semibold), style.FontSize(a.uiFontSize(2)),
+					style.FontWeight(style.Semibold), style.FontSize(st.uiSize(2)),
 					style.TextColor(ch.text), style.SingleLine(true), style.Ellipsis("…"),
 					style.Shrink(1), style.MinWidth(0),
 				)
@@ -1312,7 +1882,7 @@ func (a *app) commitMessage(cv *commitView, d *doc) {
 					a.notify(locales.CommitCopied(cv.short))
 				})
 				shaBtn.Children(func() {
-					ui.Text(cv.short).Style(style.Font(a.codeFont()), style.FontSize(a.uiFontSize(-1.5)), style.TextColor(ch.sub), style.SingleLine(true))
+					ui.Text(cv.short).Style(style.Font(a.codeFont()), style.FontSize(st.uiSize(-1.5)), style.TextColor(ch.sub), style.SingleLine(true))
 					ui.Icon(copyIcon).Style(style.Width(11), style.Height(11), style.TextColor(ch.muted))
 				})
 				if cv.github != "" {
@@ -1348,7 +1918,7 @@ func (a *app) commitMessage(cv *commitView, d *doc) {
 	})
 }
 
-func (a *app) fileHeader(cv *commitView, d *doc, f *commitFile) {
+func (a *app) fileHeader(cv *commitView, d *doc, f *commitFile, st *codeStyle) {
 	ch := a.scheme.chrome()
 	colors := a.scheme.editorTheme()
 	statusTint := colors.Modified
@@ -1380,12 +1950,12 @@ func (a *app) fileHeader(cv *commitView, d *doc, f *commitFile) {
 		name, dir := filepath.Base(f.path), filepath.Dir(filepath.FromSlash(f.path))
 		ui.Text(name).Style(style.FontWeight(style.Medium), style.TextColor(ch.text), style.SingleLine(true), style.NoShrink(true), style.MaxWidth(320), style.Ellipsis("…"))
 		if dir != "." {
-			ui.Text(dir).Style(style.FontSize(a.uiFontSize(-1)), style.TextColor(ch.muted), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1), style.MinWidth(0))
+			ui.Text(dir).Style(style.FontSize(st.uiSize(-1)), style.TextColor(ch.muted), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1), style.MinWidth(0))
 		}
 		ui.Box().Style(style.Grow(1))
 		if f.status != 0 {
 			ui.Text(string(f.status)).Style(
-				style.Font(a.codeFont()), style.FontSize(a.uiFontSize(-1.5)), style.FontWeight(style.Semibold),
+				style.Font(a.codeFont()), style.FontSize(st.uiSize(-1.5)), style.FontWeight(style.Semibold),
 				style.TextColor(statusTint), style.NoShrink(true), style.Margin(0, 4, 0, 0),
 			)
 		}
