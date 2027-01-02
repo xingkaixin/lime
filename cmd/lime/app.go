@@ -399,7 +399,7 @@ type lime struct {
 
 	themeSource    mygo.ThemeSource
 	menuState      menuStateKey
-	avatars        map[string]*ui.Signal[*ui.Bitmap]
+	avatars        avatarCache
 	fonts          *fontLists
 	sessionMu      sync.Mutex
 	sessionKey     string
