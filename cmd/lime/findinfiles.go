@@ -19,6 +19,7 @@ import (
 	"sync"
 	"unicode"
 	"unicode/utf8"
+	"unsafe"
 	"weak"
 
 	"github.com/egoist/mygo"
@@ -135,17 +136,20 @@ func (a *app) closeFindInFiles() {
 }
 
 type matcher struct {
-	re               *regexp.Regexp
-	fullContext      bool
-	lit              string
-	lower, upper     string
-	litRunes         []rune
-	firstFolds       []string
-	asciiLit         bool
-	hasS, hasK       bool
-	pairOff          int
-	caseSens         bool
-	wholeWord, regex bool
+	re                *regexp.Regexp
+	anchoredRe        *regexp.Regexp
+	prefixPrefilter   *matcher
+	containsPrefilter *matcher
+	fullContext       bool
+	lit               string
+	lower, upper      string
+	litRunes          []rune
+	firstFolds        []string
+	asciiLit          bool
+	hasS, hasK        bool
+	pairOff           int
+	caseSens          bool
+	wholeWord, regex  bool
 }
 
 func newMatcher(query string, regex, caseSens, wholeWord bool) (*matcher, error) {
@@ -165,18 +169,46 @@ func newMatcher(query string, regex, caseSens, wholeWord bool) (*matcher, error)
 		}
 		m.re = re
 		parsed, err := syntax.Parse(expr, syntax.Perl)
-		if err != nil || parsed.Op != syntax.OpLiteral {
-			m.fullContext = err == nil && fifHasStartCtx(parsed)
+		if err != nil {
 			return m, nil
 		}
-		// Keep the regexp for replacement expansion. RuneError also matches
-		// invalid UTF-8 bytes, which a literal byte search would miss.
-		query = string(parsed.Rune)
-		if strings.ContainsRune(query, utf8.RuneError) {
+		if lit, litCS, ok := fifExtractExactLiteral(parsed); ok {
+			// Keep m.re for replacement expansion ($0, $1, ${name}).
+			query = lit
+			caseSens = litCS
+		} else {
+			m.fullContext = fifHasStartCtx(parsed)
+			if !m.fullContext {
+				if pre, preCS, ok := fifExtractPrefixLiteral(parsed); ok && len(pre) >= 2 {
+					if anchored, err := regexp.Compile(`\A(?:` + expr + ")"); err == nil {
+						if pf, err := newLiteralMatcher(pre, preCS); err == nil {
+							m.anchoredRe = anchored
+							m.prefixPrefilter = pf
+						}
+					}
+				}
+			}
+			if m.prefixPrefilter == nil {
+				if req, reqCS, ok := fifExtractRequiredLiteral(parsed); ok && len(req) >= 2 {
+					if pf, err := newLiteralMatcher(req, reqCS); err == nil {
+						m.containsPrefilter = pf
+					}
+				}
+			}
 			return m, nil
 		}
-		caseSens = parsed.Flags&syntax.FoldCase == 0
 	}
+	initLiteralMatcher(m, query, caseSens)
+	return m, nil
+}
+
+func newLiteralMatcher(query string, caseSens bool) (*matcher, error) {
+	m := &matcher{}
+	initLiteralMatcher(m, query, caseSens)
+	return m, nil
+}
+
+func initLiteralMatcher(m *matcher, query string, caseSens bool) {
 	m.lit, m.caseSens = query, caseSens
 	if !caseSens && query != "" {
 		m.asciiLit = ascii(query)
@@ -206,7 +238,171 @@ func newMatcher(query string, regex, caseSens, wholeWord bool) (*matcher, error)
 		m.litRunes = []rune(query)
 		m.firstFolds = fifRuneFolds(m.litRunes[0])
 	}
-	return m, nil
+}
+
+func fifLiteralHasCasedRune(runes []rune) bool {
+	for _, r := range runes {
+		if unicode.SimpleFold(r) != r {
+			return true
+		}
+	}
+	return false
+}
+
+// fifExtractExactLiteral unwraps trivial OpCapture/OpConcat/OpEmptyMatch nodes
+// to recover a pure literal with uniform case sensitivity (excluding RuneError,
+// which in RE2 also matches invalid UTF-8 bytes).
+func fifExtractExactLiteral(re *syntax.Regexp) (string, bool, bool) {
+	var runes []rune
+	hasCased := false
+	foldCase := false
+	var walk func(n *syntax.Regexp) bool
+	walk = func(n *syntax.Regexp) bool {
+		switch n.Op {
+		case syntax.OpEmptyMatch:
+			return true
+		case syntax.OpCapture:
+			return len(n.Sub) == 1 && walk(n.Sub[0])
+		case syntax.OpConcat:
+			for _, sub := range n.Sub {
+				if !walk(sub) {
+					return false
+				}
+			}
+			return true
+		case syntax.OpLiteral:
+			for _, r := range n.Rune {
+				if r == utf8.RuneError {
+					return false
+				}
+			}
+			fc := n.Flags&syntax.FoldCase != 0
+			if fifLiteralHasCasedRune(n.Rune) {
+				if hasCased && foldCase != fc {
+					return false
+				}
+				hasCased = true
+				foldCase = fc
+			}
+			runes = append(runes, n.Rune...)
+			return true
+		default:
+			return false
+		}
+	}
+	if !walk(re) || len(runes) == 0 {
+		return "", false, false
+	}
+	return string(runes), !foldCase, true
+}
+
+// fifExtractPrefixLiteral extracts a mandatory leading literal with uniform
+// case sensitivity from re (unwrapping captures/concats).
+func fifExtractPrefixLiteral(re *syntax.Regexp) (string, bool, bool) {
+	var runes []rune
+	hasCased := false
+	foldCase := false
+	var walk func(n *syntax.Regexp) bool // returns true to continue consuming prefix
+	walk = func(n *syntax.Regexp) bool {
+		switch n.Op {
+		case syntax.OpEmptyMatch:
+			return true
+		case syntax.OpCapture:
+			return len(n.Sub) == 1 && walk(n.Sub[0])
+		case syntax.OpConcat:
+			for _, sub := range n.Sub {
+				if !walk(sub) {
+					return false
+				}
+			}
+			return true
+		case syntax.OpLiteral:
+			for _, r := range n.Rune {
+				if r == utf8.RuneError {
+					return false
+				}
+			}
+			fc := n.Flags&syntax.FoldCase != 0
+			if fifLiteralHasCasedRune(n.Rune) {
+				if hasCased && foldCase != fc {
+					return false
+				}
+				hasCased = true
+				foldCase = fc
+			}
+			runes = append(runes, n.Rune...)
+			return true
+		default:
+			return false
+		}
+	}
+	walk(re)
+	if len(runes) < 2 {
+		return "", false, false
+	}
+	return string(runes), !foldCase, true
+}
+
+// fifExtractRequiredLiteral extracts the longest mandatory literal substring
+// with uniform case sensitivity from a top-level concat/capture sequence.
+func fifExtractRequiredLiteral(re *syntax.Regexp) (string, bool, bool) {
+	var best string
+	var bestCS bool
+	var cur []rune
+	hasCased := false
+	foldCase := false
+	flush := func() {
+		if len(cur) > 0 {
+			s := string(cur)
+			if len(s) > len(best) {
+				best = s
+				bestCS = !foldCase
+			}
+		}
+		cur = cur[:0]
+		hasCased = false
+		foldCase = false
+	}
+	var walk func(n *syntax.Regexp)
+	walk = func(n *syntax.Regexp) {
+		switch n.Op {
+		case syntax.OpEmptyMatch:
+		case syntax.OpCapture:
+			if len(n.Sub) == 1 {
+				walk(n.Sub[0])
+			} else {
+				flush()
+			}
+		case syntax.OpConcat:
+			for _, sub := range n.Sub {
+				walk(sub)
+			}
+		case syntax.OpLiteral:
+			for _, r := range n.Rune {
+				if r == utf8.RuneError {
+					flush()
+					return
+				}
+			}
+			fc := n.Flags&syntax.FoldCase != 0
+			if fifLiteralHasCasedRune(n.Rune) {
+				if hasCased && foldCase != fc {
+					flush()
+				}
+				hasCased = true
+				foldCase = fc
+			}
+			cur = append(cur, n.Rune...)
+		default:
+			flush()
+		}
+	}
+	walk(re)
+	flush()
+	if len(best) < 2 {
+		return "", false, false
+	}
+	return best, bestCS, true
 }
 
 func fifHasStartCtx(re *syntax.Regexp) bool {
@@ -299,9 +495,10 @@ func (m *matcher) replace(b *editor.Buffer, with string) int {
 }
 
 type lineHit struct {
-	line  int
-	text  string
-	spans [][2]int
+	line      int
+	text      string
+	truncated bool
+	spans     [][2]int
 }
 
 func (m *matcher) find(text string, limit int) [][]int {
@@ -343,6 +540,17 @@ func advanceByteCursor(text string, pos int, cur *int, b byte) {
 		return
 	}
 	if i := strings.IndexByte(text[pos:], b); i >= 0 {
+		*cur = pos + i
+	} else {
+		*cur = -2
+	}
+}
+
+func advanceStringCursor(text string, pos int, cur *int, sub string) {
+	if *cur == -2 || *cur >= pos {
+		return
+	}
+	if i := strings.Index(text[pos:], sub); i >= 0 {
 		*cur = pos + i
 	} else {
 		*cur = -2
@@ -539,17 +747,30 @@ func (m *matcher) findLiteralFold(text string, limit int) [][]int {
 	var kept [][]int
 	n := len(m.lit)
 
-	// Fast O(N) monotonic-cursor SIMD scan for ASCII first runes (1, 2, or 3 folds).
-	var mode int // 1: 1-byte, 2: 2-byte, 3: 2-byte + UTF-8 lead byte (s/k), 0: general
-	var c0, c1, c2 byte
+	// Fast O(N) monotonic-cursor SIMD scan for ASCII and multi-byte first runes.
+	var mode int // 1: 1-byte, 2: 2-byte, 3: 2-byte + multi-byte fold (s/k), 0: general string cursors
+	var c0, c1 byte
+	var s2 string
 	if len(m.firstFolds) == 1 && len(m.firstFolds[0]) == 1 {
 		mode, c0 = 1, m.firstFolds[0][0]
 	} else if len(m.firstFolds) == 2 && len(m.firstFolds[0]) == 1 && len(m.firstFolds[1]) == 1 {
 		mode, c0, c1 = 2, m.firstFolds[0][0], m.firstFolds[1][0]
 	} else if len(m.firstFolds) == 3 && len(m.firstFolds[0]) == 1 && len(m.firstFolds[1]) == 1 {
-		mode, c0, c1, c2 = 3, m.firstFolds[0][0], m.firstFolds[1][0], m.firstFolds[2][0]
+		mode, c0, c1, s2 = 3, m.firstFolds[0][0], m.firstFolds[1][0], m.firstFolds[2]
 	}
 	n0, n1, n2 := -1, -1, -1
+	var strCursorBuf [8]int
+	var sc []int
+	if mode == 0 && len(m.firstFolds) > 1 {
+		if len(m.firstFolds) <= len(strCursorBuf) {
+			sc = strCursorBuf[:len(m.firstFolds)]
+		} else {
+			sc = make([]int, len(m.firstFolds))
+		}
+		for i := range sc {
+			sc[i] = -1
+		}
+	}
 
 	for pos := 0; pos < len(text) && len(kept) < limit; {
 		var a, firstW int
@@ -584,7 +805,7 @@ func (m *matcher) findLiteralFold(text string, limit int) [][]int {
 			} else {
 				advanceByteCursor(text, pos, &n0, c0)
 				advanceByteCursor(text, pos, &n1, c1)
-				advanceByteCursor(text, pos, &n2, c2)
+				advanceStringCursor(text, pos, &n2, s2)
 				a = -1
 				if n0 >= 0 {
 					a = n0
@@ -599,32 +820,32 @@ func (m *matcher) findLiteralFold(text string, limit int) [][]int {
 					return kept
 				}
 				if a == n2 {
-					r, w := utf8.DecodeRuneInString(text[a:])
-					if !fifEqualFoldRune(r, m.litRunes[0]) {
-						pos = a + max(w, 1)
-						continue
-					}
-					firstW = w
+					firstW = len(s2)
 				} else {
 					firstW = 1
 				}
 			}
 		default:
-			found := false
 			if len(m.firstFolds) == 1 {
-				if i := strings.Index(text[pos:], m.firstFolds[0]); i >= 0 {
-					a, firstW, found = pos+i, len(m.firstFolds[0]), true
+				i := strings.Index(text[pos:], m.firstFolds[0])
+				if i < 0 {
+					return kept
 				}
+				a, firstW = pos+i, len(m.firstFolds[0])
 			} else {
-				for i, r := range text[pos:] {
-					if fifEqualFoldRune(r, m.litRunes[0]) {
-						a, firstW, found = pos+i, utf8.RuneLen(r), true
-						break
+				bestIdx := -1
+				a = -1
+				for j, f := range m.firstFolds {
+					advanceStringCursor(text, pos, &sc[j], f)
+					if sc[j] >= 0 && (a < 0 || sc[j] < a) {
+						a = sc[j]
+						bestIdx = j
 					}
 				}
-			}
-			if !found {
-				return kept
+				if bestIdx < 0 {
+					return kept
+				}
+				firstW = len(m.firstFolds[bestIdx])
 			}
 		}
 
@@ -666,7 +887,31 @@ func (m *matcher) findLiteralFold(text string, limit int) [][]int {
 }
 
 func (m *matcher) findRegex(text string, limit int) [][]int {
+	if m.containsPrefilter != nil && len(m.containsPrefilter.find(text, 1)) == 0 {
+		return nil
+	}
 	var kept [][]int
+	if m.prefixPrefilter != nil && m.anchoredRe != nil {
+		for pos := 0; pos < len(text) && len(kept) < limit; {
+			hit := m.prefixPrefilter.find(text[pos:], 1)
+			if len(hit) == 0 {
+				break
+			}
+			a := pos + hit[0][0]
+			loc := m.anchoredRe.FindStringIndex(text[a:])
+			if loc != nil && loc[1] > 0 {
+				b := a + loc[1]
+				if !m.wholeWord || wholeWordAt(text, a, b) {
+					kept = append(kept, []int{a, b})
+				}
+				pos = b
+				continue
+			}
+			_, w := utf8.DecodeRuneInString(text[a:])
+			pos = a + max(w, 1)
+		}
+		return kept
+	}
 	if m.fullContext {
 		for n := limit; ; n = min(len(text)+1, n*2) {
 			all := m.re.FindAllStringIndex(text, n)
@@ -706,6 +951,85 @@ func (m *matcher) findRegex(text string, limit int) [][]int {
 	return kept
 }
 
+func (m *matcher) count(text string, limit int) int {
+	if limit <= 0 {
+		return 0
+	}
+	if m.re == nil || m.lit != "" {
+		if m.caseSens {
+			if m.lit == "" {
+				return 0
+			}
+			count, n := 0, len(m.lit)
+			for pos := 0; pos+n <= len(text) && count < limit; {
+				i := strings.Index(text[pos:], m.lit)
+				if i < 0 {
+					break
+				}
+				a := pos + i
+				b := a + n
+				if !m.wholeWord || wholeWordAt(text, a, b) {
+					count++
+				}
+				pos = b
+			}
+			return count
+		}
+		if m.asciiLit && len(m.lit) >= 2 && !m.hasSpecialFold(text) {
+			return m.countASCIIFold(text, limit)
+		}
+	}
+	return len(m.find(text, limit))
+}
+
+func (m *matcher) countASCIIFold(text string, limit int) int {
+	n := len(m.lit)
+	if len(text) < n {
+		return 0
+	}
+	off := m.pairOff
+	cm1, pat1 := swarBytePattern(m.lower[off])
+	cm2, pat2 := swarBytePattern(m.lower[off+1])
+	lo0, hi0 := m.lower[off], m.upper[off]
+	maxStart := len(text) - n
+	s := text[off : maxStart+off+2]
+	count := 0
+	for pos := 0; pos <= maxStart && count < limit; {
+		var prevZ1 uint64
+		if c := s[pos]; c == lo0 || c == hi0 {
+			prevZ1 = 1 << 63
+		}
+		di, both := scanASCIIPair32(s[pos+1:], prevZ1, cm1, pat1, cm2, pat2)
+		if both != 0 {
+			base := pos + 1 + di
+			pos = base + 7
+			for both != 0 {
+				k := bits.TrailingZeros64(both) >> 3
+				a := base + k - 1
+				if m.asciiMatchAt(text, a) {
+					if !m.wholeWord || wholeWordAt(text, a, a+n) {
+						count++
+					}
+					pos = a + n
+					break
+				}
+				both &= both - 1
+			}
+			continue
+		}
+		for a := pos + di; a <= maxStart && count < limit; a++ {
+			if m.asciiMatchAt(text, a) {
+				if !m.wholeWord || wholeWordAt(text, a, a+n) {
+					count++
+				}
+				a += n - 1
+			}
+		}
+		break
+	}
+	return count
+}
+
 func (m *matcher) lines(text string, limit int) ([]lineHit, int) {
 	var hits []lineHit
 	found := m.find(text, limit)
@@ -722,11 +1046,19 @@ func (m *matcher) lines(text string, limit int) ([]lineHit, int) {
 				end = a + i
 			}
 			lineText := text[start:end]
-			if len(text) > 4096 {
-				// Avoid pinning multi-MB searched files in memory via line slices.
-				lineText = strings.Clone(lineText)
+			truncated := false
+			if len(lineText) > maxResultLine {
+				cut := maxResultLine
+				for cut > 0 && !utf8.RuneStart(lineText[cut]) {
+					cut--
+				}
+				lineText = lineText[:cut]
+				truncated = true
 			}
-			hits = append(hits, lineHit{line: line, text: lineText})
+			// Always clone truncated line text so workers can reuse read buffers
+			// without pinning multi-MB searched files in memory.
+			lineText = strings.Clone(lineText)
+			hits = append(hits, lineHit{line: line, text: lineText, truncated: truncated})
 		}
 		h := &hits[len(hits)-1]
 		h.spans = append(h.spans, [2]int{a - start, min(b, end) - start})
@@ -899,8 +1231,339 @@ type fifIgnoreRule struct {
 }
 
 type fifIgnoreLayer struct {
-	dir   string
-	rules []fifIgnoreRule
+	dir      string
+	rules    []fifIgnoreRule
+	compiled *compiledFifIgnoreLayer
+}
+
+type compiledFifIgnoreLayer struct {
+	hasNegate        bool
+	hasAnchored      bool
+	exactAny         map[string]ignoreRuleRef
+	exactDir         map[string]ignoreRuleRef
+	extAny           map[string]ignoreRuleRef
+	extDir           map[string]ignoreRuleRef
+	suffixByExt      map[string][]ignoreSuffixRule
+	suffixPlain      []ignoreSuffixRule
+	prefixPlain      []ignorePrefixRule
+	simpleGlobs      []ignoreGlobRule
+	anchoredExactAny map[string]ignoreRuleRef
+	anchoredExactDir map[string]ignoreRuleRef
+	anchoredGlobs    []ignoreGlobRule
+}
+
+func compileFifIgnoreLayer(rules []fifIgnoreRule) *compiledFifIgnoreLayer {
+	cl := &compiledFifIgnoreLayer{}
+	for idx, r := range rules {
+		if r.negate {
+			cl.hasNegate = true
+		}
+		ref := ignoreRuleRef{idx: idx, negate: r.negate}
+		pat := r.pattern
+		if !r.anchored {
+			if !hasGlobMeta(pat) {
+				if r.dirOnly {
+					if cl.exactDir == nil {
+						cl.exactDir = make(map[string]ignoreRuleRef)
+					}
+					cl.exactDir[pat] = ref
+				} else {
+					if cl.exactAny == nil {
+						cl.exactAny = make(map[string]ignoreRuleRef)
+					}
+					cl.exactAny[pat] = ref
+				}
+				continue
+			}
+			if strings.HasPrefix(pat, "*") && !hasGlobMeta(pat[1:]) {
+				suf := pat[1:]
+				if len(suf) >= 2 && suf[0] == '.' && strings.IndexByte(suf[1:], '.') < 0 {
+					if r.dirOnly {
+						if cl.extDir == nil {
+							cl.extDir = make(map[string]ignoreRuleRef)
+						}
+						cl.extDir[suf] = ref
+					} else {
+						if cl.extAny == nil {
+							cl.extAny = make(map[string]ignoreRuleRef)
+						}
+						cl.extAny[suf] = ref
+					}
+					continue
+				}
+				sr := ignoreSuffixRule{idx: idx, negate: r.negate, dirOnly: r.dirOnly, suffix: suf}
+				if dot := strings.LastIndexByte(suf, '.'); dot >= 0 && dot+1 < len(suf) {
+					ext := suf[dot:]
+					if cl.suffixByExt == nil {
+						cl.suffixByExt = make(map[string][]ignoreSuffixRule)
+					}
+					cl.suffixByExt[ext] = append(cl.suffixByExt[ext], sr)
+				} else {
+					cl.suffixPlain = append(cl.suffixPlain, sr)
+				}
+				continue
+			}
+			if strings.HasSuffix(pat, "*") && !hasGlobMeta(pat[:len(pat)-1]) {
+				cl.prefixPlain = append(cl.prefixPlain, ignorePrefixRule{
+					idx: idx, negate: r.negate, dirOnly: r.dirOnly, prefix: pat[:len(pat)-1],
+				})
+				continue
+			}
+			cl.simpleGlobs = append(cl.simpleGlobs, ignoreGlobRule{
+				idx: idx, negate: r.negate, dirOnly: r.dirOnly, pattern: pat,
+			})
+			continue
+		}
+
+		cl.hasAnchored = true
+		if !hasGlobMeta(pat) {
+			if r.dirOnly {
+				if cl.anchoredExactDir == nil {
+					cl.anchoredExactDir = make(map[string]ignoreRuleRef)
+				}
+				cl.anchoredExactDir[pat] = ref
+			} else {
+				if cl.anchoredExactAny == nil {
+					cl.anchoredExactAny = make(map[string]ignoreRuleRef)
+				}
+				cl.anchoredExactAny[pat] = ref
+			}
+			continue
+		}
+		gr := ignoreGlobRule{
+			idx: idx, negate: r.negate, dirOnly: r.dirOnly, pattern: pat,
+			hasDoubleStar: strings.ContainsAny(pat, "/[") || strings.Contains(pat, "**"),
+		}
+		if gr.hasDoubleStar {
+			gr.pSegs = fifSplitGlob(pat)
+		}
+		if !strings.ContainsAny(pat, "[\\") {
+			segs := gr.pSegs
+			if segs == nil {
+				segs = strings.Split(pat, "/")
+			}
+			if len(segs) > 0 && segs[0] != "**" && !hasGlobMeta(segs[0]) {
+				gr.firstLit = segs[0]
+			}
+			if last := segs[len(segs)-1]; last != "**" {
+				if !hasGlobMeta(last) {
+					gr.lastLit = last
+				} else if strings.HasPrefix(last, "*.") && !hasGlobMeta(last[2:]) {
+					gr.lastExt = last[1:]
+				}
+			}
+			for k := 1; k < len(segs)-1; k++ {
+				s := segs[k]
+				if s == "" || s == "**" || hasGlobMeta(s) {
+					continue
+				}
+				hasBefore := false
+				for j := range k {
+					if segs[j] != "**" {
+						hasBefore = true
+						break
+					}
+				}
+				hasAfter := false
+				for j := k + 1; j < len(segs); j++ {
+					if segs[j] != "**" || (j == len(segs)-1 && len(segs) > 1) {
+						hasAfter = true
+						break
+					}
+				}
+				sub := s
+				if hasBefore {
+					sub = "/" + sub
+				}
+				if hasAfter {
+					sub = sub + "/"
+				}
+				if len(sub) > len(gr.mustSub) {
+					gr.mustSub = sub
+				}
+			}
+		}
+		cl.anchoredGlobs = append(cl.anchoredGlobs, gr)
+	}
+	for k, list := range cl.suffixByExt {
+		slices.Reverse(list)
+		cl.suffixByExt[k] = list
+	}
+	slices.Reverse(cl.suffixPlain)
+	slices.Reverse(cl.prefixPlain)
+	slices.Reverse(cl.simpleGlobs)
+	slices.Reverse(cl.anchoredGlobs)
+	return cl
+}
+
+func (gr *ignoreGlobRule) matchAnchoredFif(rel, base string) bool {
+	if gr.firstLit != "" && !hasPathSegmentPrefix(rel, gr.firstLit) {
+		return false
+	}
+	if gr.lastLit != "" && base != gr.lastLit {
+		return false
+	}
+	if gr.lastExt != "" && !strings.HasSuffix(base, gr.lastExt) {
+		return false
+	}
+	if gr.mustSub != "" && !strings.Contains(rel, gr.mustSub) {
+		return false
+	}
+	if gr.hasDoubleStar {
+		return fifMatchSegmentsBuf(gr.pSegs, rel)
+	}
+	return fifMatchSegment(gr.pattern, rel)
+}
+
+func (cl *compiledFifIgnoreLayer) eval(rel, base string, isDir bool) (matched bool, ignored bool) {
+	if !cl.hasNegate {
+		if _, ok := cl.exactAny[base]; ok {
+			return true, true
+		}
+		if isDir {
+			if _, ok := cl.exactDir[base]; ok {
+				return true, true
+			}
+		}
+		if dot := strings.LastIndexByte(base, '.'); dot >= 0 {
+			ext := base[dot:]
+			if _, ok := cl.extAny[ext]; ok {
+				return true, true
+			}
+			if isDir {
+				if _, ok := cl.extDir[ext]; ok {
+					return true, true
+				}
+			}
+			for _, sr := range cl.suffixByExt[ext] {
+				if (!sr.dirOnly || isDir) && strings.HasSuffix(base, sr.suffix) {
+					return true, true
+				}
+			}
+		}
+		for _, sr := range cl.suffixPlain {
+			if (!sr.dirOnly || isDir) && strings.HasSuffix(base, sr.suffix) {
+				return true, true
+			}
+		}
+		for _, pr := range cl.prefixPlain {
+			if (!pr.dirOnly || isDir) && strings.HasPrefix(base, pr.prefix) {
+				return true, true
+			}
+		}
+		for i := range cl.simpleGlobs {
+			gr := &cl.simpleGlobs[i]
+			if (!gr.dirOnly || isDir) && fifMatchSegment(gr.pattern, base) {
+				return true, true
+			}
+		}
+		if cl.hasAnchored {
+			if _, ok := cl.anchoredExactAny[rel]; ok {
+				return true, true
+			}
+			if isDir {
+				if _, ok := cl.anchoredExactDir[rel]; ok {
+					return true, true
+				}
+			}
+			for i := range cl.anchoredGlobs {
+				gr := &cl.anchoredGlobs[i]
+				if (!gr.dirOnly || isDir) && gr.matchAnchoredFif(rel, base) {
+					return true, true
+				}
+			}
+		}
+		return false, false
+	}
+
+	bestIdx := -1
+	bestNegate := false
+	consider := func(ref ignoreRuleRef) {
+		if ref.idx > bestIdx {
+			bestIdx = ref.idx
+			bestNegate = ref.negate
+		}
+	}
+	if ref, ok := cl.exactAny[base]; ok {
+		consider(ref)
+	}
+	if isDir {
+		if ref, ok := cl.exactDir[base]; ok {
+			consider(ref)
+		}
+	}
+	if dot := strings.LastIndexByte(base, '.'); dot >= 0 {
+		ext := base[dot:]
+		if ref, ok := cl.extAny[ext]; ok {
+			consider(ref)
+		}
+		if isDir {
+			if ref, ok := cl.extDir[ext]; ok {
+				consider(ref)
+			}
+		}
+		for _, sr := range cl.suffixByExt[ext] {
+			if sr.idx <= bestIdx {
+				break
+			}
+			if (!sr.dirOnly || isDir) && strings.HasSuffix(base, sr.suffix) {
+				bestIdx, bestNegate = sr.idx, sr.negate
+				break
+			}
+		}
+	}
+	for _, sr := range cl.suffixPlain {
+		if sr.idx <= bestIdx {
+			break
+		}
+		if (!sr.dirOnly || isDir) && strings.HasSuffix(base, sr.suffix) {
+			bestIdx, bestNegate = sr.idx, sr.negate
+			break
+		}
+	}
+	for _, pr := range cl.prefixPlain {
+		if pr.idx <= bestIdx {
+			break
+		}
+		if (!pr.dirOnly || isDir) && strings.HasPrefix(base, pr.prefix) {
+			bestIdx, bestNegate = pr.idx, pr.negate
+			break
+		}
+	}
+	for i := range cl.simpleGlobs {
+		gr := &cl.simpleGlobs[i]
+		if gr.idx <= bestIdx {
+			break
+		}
+		if (!gr.dirOnly || isDir) && fifMatchSegment(gr.pattern, base) {
+			bestIdx, bestNegate = gr.idx, gr.negate
+			break
+		}
+	}
+	if cl.hasAnchored {
+		if ref, ok := cl.anchoredExactAny[rel]; ok {
+			consider(ref)
+		}
+		if isDir {
+			if ref, ok := cl.anchoredExactDir[rel]; ok {
+				consider(ref)
+			}
+		}
+		for i := range cl.anchoredGlobs {
+			gr := &cl.anchoredGlobs[i]
+			if gr.idx <= bestIdx {
+				break
+			}
+			if (!gr.dirOnly || isDir) && gr.matchAnchoredFif(rel, base) {
+				bestIdx, bestNegate = gr.idx, gr.negate
+				break
+			}
+		}
+	}
+	if bestIdx < 0 {
+		return false, false
+	}
+	return true, !bestNegate
 }
 
 // fifIgnore matches paths against stacked .gitignore files while walking a
@@ -936,7 +1599,11 @@ func (ig *fifIgnore) load(dir string) {
 		return
 	}
 	if rules := fifParseIgnore(string(data)); len(rules) > 0 {
-		ig.layers = append(ig.layers, fifIgnoreLayer{dir: dir, rules: rules})
+		ig.layers = append(ig.layers, fifIgnoreLayer{
+			dir:      dir,
+			rules:    rules,
+			compiled: compileFifIgnoreLayer(rules),
+		})
 	}
 }
 
@@ -948,25 +1615,43 @@ func (ig *fifIgnore) prune(p string) {
 
 func (ig *fifIgnore) ignored(p string, isDir bool) bool {
 	ignored := false
-	for _, layer := range ig.layers {
+	for i := range ig.layers {
+		layer := &ig.layers[i]
+		if layer.compiled == nil {
+			layer.compiled = compileFifIgnoreLayer(layer.rules)
+		}
+		cl := layer.compiled
+		if ignored && !cl.hasNegate {
+			continue
+		}
 		rel := strings.TrimPrefix(p[len(layer.dir):], string(filepath.Separator))
 		if rel == "" {
 			continue
 		}
-		rel = filepath.ToSlash(rel)
-		base := path.Base(rel)
-		for _, r := range layer.rules {
-			if r.dirOnly && !isDir {
-				continue
-			}
-			var matched bool
-			if r.anchored {
-				matched = fifMatchGlob(r.pattern, rel)
-			} else {
-				matched = fifMatchSegment(r.pattern, base)
-			}
-			if matched {
-				ignored = !r.negate
+		if filepath.Separator != '/' {
+			rel = filepath.ToSlash(rel)
+		}
+		base := rel
+		if slash := strings.LastIndexByte(rel, '/'); slash >= 0 {
+			base = rel[slash+1:]
+		}
+		if matched, ign := cl.eval(rel, base, isDir); matched {
+			ignored = ign
+			if ignored {
+				canUnignore := false
+				for j := i + 1; j < len(ig.layers); j++ {
+					lj := &ig.layers[j]
+					if lj.compiled == nil {
+						lj.compiled = compileFifIgnoreLayer(lj.rules)
+					}
+					if lj.compiled.hasNegate {
+						canUnignore = true
+						break
+					}
+				}
+				if !canUnignore {
+					return true
+				}
 			}
 		}
 	}
@@ -1077,10 +1762,7 @@ func fifMatchSegment(pat, name string) bool {
 	return err == nil && ok
 }
 
-func fifMatchGlob(pat, rel string) bool {
-	if !strings.ContainsAny(pat, "/[") && !strings.Contains(pat, "**") {
-		return fifMatchSegment(pat, rel)
-	}
+func fifSplitGlob(pat string) []string {
 	var segments []string
 	start := 0
 	inClass := false
@@ -1108,7 +1790,19 @@ func fifMatchGlob(pat, rel string) bool {
 		}
 	}
 	segments = append(segments, pat[start:])
-	return fifMatchSegments(segments, strings.Split(rel, "/"))
+	return segments
+}
+
+func fifMatchSegmentsBuf(pat []string, rel string) bool {
+	var segBuf [32]string
+	return fifMatchSegments(pat, splitSlashBuf(rel, &segBuf))
+}
+
+func fifMatchGlob(pat, rel string) bool {
+	if !strings.ContainsAny(pat, "/[") && !strings.Contains(pat, "**") {
+		return fifMatchSegment(pat, rel)
+	}
+	return fifMatchSegmentsBuf(fifSplitGlob(pat), rel)
 }
 
 func fifMatchSegments(pat, name []string) bool {
@@ -1136,6 +1830,10 @@ func fifMatchSegments(pat, name []string) bool {
 // matches, in the text of the open files' tabs rather than on disk. It
 // blocks, so call it off the main thread.
 func searchFiles(ctx context.Context, m *matcher, sc scope, open []source, fallback string, limit int) found {
+	return searchFilesMode(ctx, m, sc, open, fallback, limit, true)
+}
+
+func searchFilesMode(ctx context.Context, m *matcher, sc scope, open []source, fallback string, limit int, collectLines bool) found {
 	var res found
 	if limit <= 0 || ctx.Err() != nil {
 		return res
@@ -1153,6 +1851,7 @@ func searchFiles(ctx context.Context, m *matcher, sc scope, open []source, fallb
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			var rb fifReadBuf
 			for task := range tasks {
 				if searchCtx.Err() != nil {
 					return
@@ -1163,12 +1862,17 @@ func searchFiles(ctx context.Context, m *matcher, sc scope, open []source, fallb
 					text = task.src.text.String()
 					ok = !binary(text)
 				} else {
-					text, ok = readSearched(task.src.path, fallback)
+					text, ok = readSearchedInto(&rb, task.src.path, fallback)
 				}
 				r := fifResult{seq: task.seq, src: task.src, ok: ok}
 				if ok && searchCtx.Err() == nil {
-					r.lines, r.matches = m.lines(text, limit)
+					if collectLines {
+						r.lines, r.matches = m.lines(text, limit)
+					} else {
+						r.matches = m.count(text, limit)
+					}
 				}
+				rb.trim()
 				select {
 				case results <- r:
 				case <-searchCtx.Done():
@@ -1221,6 +1925,8 @@ func searchFiles(ctx context.Context, m *matcher, sc scope, open []source, fallb
 		if fileExcl == nil {
 			fileExcl = indexFileExclude
 		}
+		fe := compileExcludes(folderExcl)
+		fie := compileExcludes(fileExcl, binaryFiles)
 		for _, p := range sc.paths {
 			if searchCtx.Err() != nil {
 				return
@@ -1245,7 +1951,7 @@ func searchFiles(ctx context.Context, m *matcher, sc scope, open []source, fallb
 			if !fi.IsDir() {
 				if fi.Mode().IsRegular() {
 					name := filepath.Base(p)
-					if sc.wants(name, "") && !excluded(name, fileExcl) && !excluded(name, binaryFiles) {
+					if sc.wants(name, "") && !fie.match(name) {
 						s, ok := byReal[root]
 						if !ok {
 							s = source{name: p, path: p}
@@ -1268,16 +1974,19 @@ func searchFiles(ctx context.Context, m *matcher, sc scope, open []source, fallb
 				ig.prune(path)
 				rel := ""
 				if path != p {
-					rel = filepath.ToSlash(strings.TrimPrefix(path[len(p):], string(filepath.Separator)))
+					rel = strings.TrimPrefix(path[len(p):], string(filepath.Separator))
+					if filepath.Separator != '/' {
+						rel = filepath.ToSlash(rel)
+					}
 				}
 				switch name := e.Name(); {
 				case e.IsDir():
-					if path != p && (excluded(name, folderExcl) || fifMatchWhere(name, rel, sc.exclude) || ig.ignored(path, true)) {
+					if path != p && (fe.match(name) || fifMatchWhere(name, rel, sc.exclude) || ig.ignored(path, true)) {
 						return filepath.SkipDir
 					}
 					ig.load(path)
 				case !regular(path, e.Type()):
-				case sc.wants(name, rel) && !excluded(name, fileExcl) && !excluded(name, binaryFiles) && !ig.ignored(path, false):
+				case sc.wants(name, rel) && !fie.match(name) && !ig.ignored(path, false):
 					real := filepath.Join(root, path[len(p):])
 					if e.Type()&fs.ModeSymlink != 0 {
 						real = realPath(path)
@@ -1318,7 +2027,14 @@ collect:
 			}
 			res.searched++
 			if cur.matches > 0 {
-				if res.matches+cur.matches <= limit {
+				if !collectLines {
+					res.files = append(res.files, fileHits{src: cur.src})
+					if cur.matches > limit-res.matches {
+						res.matches = limit
+					} else {
+						res.matches += cur.matches
+					}
+				} else if res.matches+cur.matches <= limit {
 					res.files = append(res.files, fileHits{cur.src, cur.lines})
 					res.matches += cur.matches
 				} else {
@@ -1355,10 +2071,21 @@ func regular(path string, t fs.FileMode) bool {
 	return t.IsRegular()
 }
 
-// readSearched reads the file at path as its tab would have it, decoded
-// with fallback and with \r\n and \r normalized to \n, skipping files
-// larger than largeFile or binary files.
-func readSearched(path, fallback string) (string, bool) {
+const maxRetainedReadBuf = 256 << 10
+
+type fifReadBuf struct {
+	buf []byte
+}
+
+func (rb *fifReadBuf) trim() {
+	if cap(rb.buf) > maxRetainedReadBuf {
+		rb.buf = nil
+	}
+}
+
+// readSearchedInto reads the file at path into rb's reusable buffer, returning
+// a string valid only until the next call with the same rb.
+func readSearchedInto(rb *fifReadBuf, path, fallback string) (string, bool) {
 	f, err := os.Open(path)
 	if err != nil {
 		return "", false
@@ -1368,26 +2095,54 @@ func readSearched(path, fallback string) (string, bool) {
 	if err != nil || fi.Size() > largeFile {
 		return "", false
 	}
-	head := make([]byte, 8000)
-	n, err := io.ReadFull(f, head)
+	const headLen = 8000
+	wantCap := headLen
+	if sz := int(fi.Size()); sz+1 > wantCap {
+		wantCap = min(sz+1, largeFile+1)
+	}
+	if cap(rb.buf) < wantCap {
+		rb.buf = make([]byte, wantCap)
+	} else {
+		rb.buf = rb.buf[:wantCap]
+	}
+	n, err := io.ReadFull(f, rb.buf[:headLen])
 	if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
 		return "", false
 	}
-	hasUTF16BOM := n >= 2 && ((head[0] == 0xff && head[1] == 0xfe) || (head[0] == 0xfe && head[1] == 0xff))
-	if !hasUTF16BOM && bytes.IndexByte(head[:n], 0) >= 0 {
+	hasUTF16BOM := n >= 2 && ((rb.buf[0] == 0xff && rb.buf[1] == 0xfe) || (rb.buf[0] == 0xfe && rb.buf[1] == 0xff))
+	if !hasUTF16BOM && bytes.IndexByte(rb.buf[:n], 0) >= 0 {
 		return "", false
 	}
-	var b strings.Builder
-	if fi.Size() > 0 {
-		b.Grow(int(fi.Size()))
-	}
-	b.Write(head[:n])
-	if n == len(head) {
-		if _, err := io.Copy(&b, io.LimitReader(f, largeFile-int64(n)+1)); err != nil || int64(b.Len()) > largeFile {
-			return "", false
+	total := n
+	if n == headLen {
+		for {
+			if total == len(rb.buf) {
+				if total > largeFile {
+					return "", false
+				}
+				nextCap := min(max(len(rb.buf)*2, 16384), largeFile+1)
+				grown := make([]byte, nextCap)
+				copy(grown, rb.buf[:total])
+				rb.buf = grown
+			}
+			m, rerr := f.Read(rb.buf[total:])
+			total += m
+			if total > largeFile {
+				return "", false
+			}
+			if rerr == io.EOF {
+				break
+			}
+			if rerr != nil {
+				return "", false
+			}
 		}
 	}
-	text, _ := openText(b.String(), fallback)
+	var raw string
+	if total > 0 {
+		raw = unsafe.String(unsafe.SliceData(rb.buf), total)
+	}
+	text, _ := openText(raw, fallback)
 	if hasUTF16BOM && binary(text) {
 		return "", false
 	}
@@ -1396,6 +2151,18 @@ func readSearched(path, fallback string) (string, bool) {
 		text = strings.ReplaceAll(text, "\r", "\n")
 	}
 	return text, true
+}
+
+// readSearched reads the file at path as its tab would have it, decoded
+// with fallback and with \r\n and \r normalized to \n, skipping files
+// larger than largeFile or binary files.
+func readSearched(path, fallback string) (string, bool) {
+	var rb fifReadBuf
+	text, ok := readSearchedInto(&rb, path, fallback)
+	if !ok {
+		return "", false
+	}
+	return strings.Clone(text), true
 }
 
 func (a *app) prepareSearch(j *job) (*matcher, scope, []source, context.Context) {
@@ -1456,7 +2223,7 @@ func (a *app) replaceInFiles() {
 	}
 	with, fallback := f.replace, a.set.FallbackEncoding
 	a.background(func() func() {
-		res := searchFiles(ctx, m, sc, open, fallback, math.MaxInt)
+		res := searchFilesMode(ctx, m, sc, open, fallback, math.MaxInt, false)
 		return func() {
 			if !f.replacing.finish(ctx) {
 				return
@@ -1621,12 +2388,17 @@ func formatResults(header string, res found) (string, []hit, [][2]int) {
 			prefix := fmt.Sprintf("%5d: ", l.line+1)
 			text := l.text
 			cut := len(text)
+			truncated := l.truncated
 			if len(text) > maxResultLine {
 				cut = maxResultLine
-				for !utf8.RuneStart(text[cut]) {
+				for cut > 0 && !utf8.RuneStart(text[cut]) {
 					cut--
 				}
-				text = text[:cut] + "…"
+				text = text[:cut]
+				truncated = true
+			}
+			if truncated {
+				text += "…"
 			}
 			at := b.Len() + len(prefix)
 			for _, sp := range l.spans {
