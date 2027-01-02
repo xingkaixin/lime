@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"crypto/rand"
 	"encoding/json"
 	"maps"
 	"math"
@@ -10,11 +11,14 @@ import (
 	"runtime"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 )
 
@@ -28,17 +32,17 @@ type session struct {
 }
 
 type sessionWindow struct {
-	Layout      string                                `json:"layout"`
-	Cols        []float32                             `json:"cols,omitempty"`
-	Rows        []float32                             `json:"rows,omitempty"`
-	Focus       int                                   `json:"focus"`
-	Groups      []sessionGroup                        `json:"groups"`
-	Folders     []string                              `json:"folders,omitempty"`
-	Project     string                                `json:"project,omitempty"`
+	Layout       string                                `json:"layout"`
+	Cols         []float32                             `json:"cols,omitempty"`
+	Rows         []float32                             `json:"rows,omitempty"`
+	Focus        int                                   `json:"focus"`
+	Groups       []sessionGroup                        `json:"groups"`
+	Folders      []string                              `json:"folders,omitempty"`
+	Project      string                                `json:"project,omitempty"`
 	ProjectMeta  map[string]json.RawMessage            `json:"project_meta,omitempty"`
 	FolderMeta   map[string]map[string]json.RawMessage `json:"folder_meta,omitempty"`
 	ExtraFolders []sessionExtraFolder                  `json:"extra_folders,omitempty"`
-	Bounds      mygo.Rectangle                        `json:"bounds"`
+	Bounds       mygo.Rectangle                        `json:"bounds"`
 	// SideBar is one of panelNames; older sessions, without it, open
 	// with settings' side bar.
 	SideBar string `json:"side_bar,omitempty"`
@@ -59,6 +63,7 @@ type sessionGroup struct {
 type sessionDoc struct {
 	Path   string   `json:"path,omitempty"`
 	Text   *string  `json:"text,omitempty"`
+	Draft  string   `json:"draft,omitempty"`
 	Syntax string   `json:"syntax"`
 	Sels   [][2]int `json:"sels,omitempty"`
 	// Raw is the unsaved text in place of Text when it isn't UTF-8, as of
@@ -77,10 +82,14 @@ type sessionDoc struct {
 	DiskMod  int64 `json:"disk_mod,omitempty"`
 	DiskSize int64 `json:"disk_size,omitempty"`
 	DiskNew  bool  `json:"disk_new,omitempty"`
-	// unsaved is the text Text or Raw takes as the session is written, off the
-	// main thread.
+	// unsaved is the text Text, Raw or Draft takes as the session is written,
+	// off the main thread.
 	unsaved *editor.Snapshot
 }
+
+// draftThreshold is the unsaved buffer size at or above which text is stored in
+// a per-buffer draft file under <dir>/drafts/ instead of inline in session.json.
+const draftThreshold = 4 << 10
 
 func (l *lime) sessionPath() string {
 	if l.dir == "" {
@@ -89,9 +98,63 @@ func (l *lime) sessionPath() string {
 	return filepath.Join(l.dir, "session.json")
 }
 
+func (l *lime) draftsDir() string {
+	if l.dir == "" {
+		return ""
+	}
+	return filepath.Join(l.dir, "drafts")
+}
+
+func validDraftID(id string) bool {
+	if id == "" || len(id) > 128 {
+		return false
+	}
+	for i := range len(id) {
+		c := id[i]
+		if !(c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-' || c == '_') {
+			return false
+		}
+	}
+	return true
+}
+
+func (l *lime) hasDraft(id string) bool {
+	if id == "" {
+		return false
+	}
+	l.draftMu.Lock()
+	_, ok := l.writtenDrafts[id]
+	l.draftMu.Unlock()
+	return ok
+}
+
+func (l *lime) markDraftWritten(id string) {
+	if id == "" {
+		return
+	}
+	l.draftMu.Lock()
+	if l.writtenDrafts == nil {
+		l.writtenDrafts = make(map[string]struct{})
+	}
+	l.writtenDrafts[id] = struct{}{}
+	l.draftMu.Unlock()
+}
+
+func (l *lime) forgetDrafts(ids []string) {
+	if len(ids) == 0 {
+		return
+	}
+	l.draftMu.Lock()
+	for _, id := range ids {
+		delete(l.writtenDrafts, id)
+	}
+	l.draftMu.Unlock()
+}
+
 func (l *lime) session() session { return l.sessionFor(false) }
 
 func (l *lime) sessionFor(autosave bool) session {
+	l.compactWorkspacesForDrafts()
 	s := session{
 		Recent:     recentList{slices.Clone(l.recent.Files), slices.Clone(l.recent.Folders)},
 		Workspaces: maps.Clone(l.workspaces),
@@ -102,19 +165,78 @@ func (l *lime) sessionFor(autosave bool) session {
 	return s
 }
 
+// compactWorkspacesForDrafts releases in-memory snapshots/texts on workspaces
+// whose draft files have already been written, and assigns draft IDs to large
+// inline workspace payloads (e.g. from older session.json files) so subsequent
+// autosave ticks do not re-serialize megabytes into session.json.
+func (l *lime) compactWorkspacesForDrafts() {
+	if l.dir == "" || len(l.workspaces) == 0 {
+		return
+	}
+	for k, sw := range l.workspaces {
+		needsUpdate := false
+		for gi := range sw.Groups {
+			for di := range sw.Groups[gi].Docs {
+				sd := &sw.Groups[gi].Docs[di]
+				if sd.Draft != "" {
+					if (sd.unsaved != nil || sd.Text != nil || sd.Raw != nil) && l.hasDraft(sd.Draft) {
+						needsUpdate = true
+						break
+					}
+				} else if (sd.Text != nil && len(*sd.Text) >= draftThreshold) || len(sd.Raw) >= draftThreshold {
+					needsUpdate = true
+					break
+				}
+			}
+			if needsUpdate {
+				break
+			}
+		}
+		if !needsUpdate {
+			continue
+		}
+		next := cloneSessionWindowDocs(sw)
+		for gi := range next.Groups {
+			for di := range next.Groups[gi].Docs {
+				sd := &next.Groups[gi].Docs[di]
+				if sd.Draft != "" {
+					if l.hasDraft(sd.Draft) {
+						sd.unsaved, sd.Text, sd.Raw = nil, nil, nil
+					}
+				} else if (sd.Text != nil && len(*sd.Text) >= draftThreshold) || len(sd.Raw) >= draftThreshold {
+					sd.Draft = rand.Text()
+				}
+			}
+		}
+		l.workspaces[k] = next
+	}
+}
+
+func cloneSessionWindowDocs(sw sessionWindow) sessionWindow {
+	groups := slices.Clone(sw.Groups)
+	for gi := range groups {
+		groups[gi].Docs = slices.Clone(groups[gi].Docs)
+	}
+	sw.Groups = groups
+	return sw
+}
+
+func materializeSessionDoc(d *sessionDoc) {
+	if u := d.unsaved; u != nil {
+		text := u.String()
+		d.unsaved = nil
+		if utf8.ValidString(text) {
+			d.Text = &text
+		} else {
+			d.Raw = []byte(text)
+		}
+	}
+}
+
 func materializeSessionWindow(w *sessionWindow) {
 	for gi := range w.Groups {
 		for di := range w.Groups[gi].Docs {
-			d := &w.Groups[gi].Docs[di]
-			if u := d.unsaved; u != nil {
-				text := u.String()
-				d.unsaved = nil
-				if utf8.ValidString(text) {
-					d.Text = &text
-				} else {
-					d.Raw = []byte(text)
-				}
-			}
+			materializeSessionDoc(&w.Groups[gi].Docs[di])
 		}
 	}
 }
@@ -125,7 +247,14 @@ func (l *lime) saveWorkspace(a *app) {
 		return
 	}
 	sw := a.session()
-	materializeSessionWindow(&sw)
+	for gi := range sw.Groups {
+		for di := range sw.Groups[gi].Docs {
+			sd := &sw.Groups[gi].Docs[di]
+			if sd.Draft == "" && sd.unsaved != nil {
+				materializeSessionDoc(sd)
+			}
+		}
+	}
 	sw.Bounds = mygo.Rectangle{}
 	if l.workspaces == nil {
 		l.workspaces = make(map[string]sessionWindow)
@@ -138,7 +267,7 @@ func (l *lime) saveWorkspace(a *app) {
 func workspaceHasUnsaved(sw sessionWindow) bool {
 	for _, g := range sw.Groups {
 		for _, d := range g.Docs {
-			if d.Text != nil || d.Raw != nil || d.unsaved != nil {
+			if d.Text != nil || d.Raw != nil || d.Draft != "" || d.unsaved != nil {
 				return true
 			}
 		}
@@ -276,7 +405,19 @@ func (a *app) sessionFor(autosave bool) sessionWindow {
 				// flattening and writing hundreds of MB every few seconds;
 				// explicit saveSession on quit still preserves them.
 				if !autosave || snap.Len() <= largeFile {
-					sd.unsaved, sd.LineEnding = &snap, endingType(d.lineEnding())
+					sd.LineEnding = endingType(d.lineEnding())
+					if a.l.dir != "" && snap.Len() >= draftThreshold {
+						if d.draftID == "" || d.draftVer != snap.Version() {
+							d.draftID = rand.Text()
+							d.draftVer = snap.Version()
+						}
+						sd.Draft = d.draftID
+						if !a.l.hasDraft(d.draftID) {
+							sd.unsaved = &snap
+						}
+					} else {
+						sd.unsaved = &snap
+					}
 					if d.path != "" {
 						if !d.disk.mod.IsZero() {
 							sd.DiskMod, sd.DiskSize = d.disk.mod.UnixNano(), d.disk.size
@@ -286,14 +427,102 @@ func (a *app) sessionFor(autosave bool) sessionWindow {
 					}
 				}
 			}
-			for _, sel := range d.st.Selections() {
-				sd.Sels = append(sd.Sels, [2]int{sel.Anchor, sel.Head})
+			if d.lazyInit {
+				sd.Sels = slices.Clone(d.pendingSels)
+			} else {
+				for _, sel := range d.st.Selections() {
+					sd.Sels = append(sd.Sels, [2]int{sel.Anchor, sel.Head})
+				}
 			}
 			sg.Docs = append(sg.Docs, sd)
 		}
 		s.Groups = append(s.Groups, sg)
 	}
 	return s
+}
+
+func writeDraftFile(draftsDir, id string, snap *editor.Snapshot, text *string, raw []byte) error {
+	dst := filepath.Join(draftsDir, id)
+	tmp := filepath.Join(draftsDir, "."+id+".tmp")
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	bw := bufio.NewWriterSize(f, 64<<10)
+	switch {
+	case snap != nil:
+		// Stream chunks matching snap.String() directly without flattening into a single string.
+		snap.Chunks(0, snap.Len(), func(chunk string) bool {
+			if _, err = bw.WriteString(chunk); err != nil {
+				return false
+			}
+			return true
+		})
+	case text != nil:
+		_, err = bw.WriteString(*text)
+	case raw != nil:
+		_, err = bw.Write(raw)
+	}
+	if err == nil {
+		err = bw.Flush()
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	if err := os.Rename(tmp, dst); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	return nil
+}
+
+func windowNeedsPrepare(w sessionWindow) bool {
+	for _, g := range w.Groups {
+		for _, sd := range g.Docs {
+			if sd.unsaved != nil || (sd.Draft != "" && (sd.Text != nil || sd.Raw != nil)) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func collectLiveDrafts(w sessionWindow, live *map[string]struct{}) {
+	for _, g := range w.Groups {
+		for _, sd := range g.Docs {
+			if sd.Draft != "" {
+				if *live == nil {
+					*live = make(map[string]struct{})
+				}
+				(*live)[sd.Draft] = struct{}{}
+			}
+		}
+	}
+}
+
+func (l *lime) gcDrafts(draftsDir string, live map[string]struct{}) {
+	entries, err := os.ReadDir(draftsDir)
+	if err != nil {
+		return
+	}
+	var removed []string
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		name := e.Name()
+		if _, keep := live[name]; keep {
+			continue
+		}
+		if os.Remove(filepath.Join(draftsDir, name)) == nil {
+			removed = append(removed, name)
+		}
+	}
+	l.forgetDrafts(removed)
 }
 
 func (l *lime) saveSession() error {
@@ -315,11 +544,62 @@ func (l *lime) writeSession(s session, gen uint64) error {
 	if gen < l.written {
 		return nil
 	}
-	for i := range s.Windows {
-		materializeSessionWindow(&s.Windows[i])
-	}
 	if err := os.MkdirAll(l.dir, 0o755); err != nil {
 		return err
+	}
+	var live map[string]struct{}
+	var writtenNow []string
+	draftsDir := l.draftsDir()
+	draftsDirReady := false
+	prepareWindow := func(w *sessionWindow) error {
+		for gi := range w.Groups {
+			for di := range w.Groups[gi].Docs {
+				sd := &w.Groups[gi].Docs[di]
+				if sd.Draft != "" {
+					if live == nil {
+						live = make(map[string]struct{})
+					}
+					live[sd.Draft] = struct{}{}
+					if sd.unsaved != nil || sd.Text != nil || sd.Raw != nil {
+						if !l.hasDraft(sd.Draft) {
+							if !draftsDirReady {
+								if err := os.MkdirAll(draftsDir, 0o755); err != nil {
+									return err
+								}
+								draftsDirReady = true
+							}
+							if err := writeDraftFile(draftsDir, sd.Draft, sd.unsaved, sd.Text, sd.Raw); err != nil {
+								return err
+							}
+							writtenNow = append(writtenNow, sd.Draft)
+						}
+						sd.unsaved, sd.Text, sd.Raw = nil, nil, nil
+					}
+				} else if sd.unsaved != nil {
+					materializeSessionDoc(sd)
+				}
+			}
+		}
+		return nil
+	}
+	for i := range s.Windows {
+		if err := prepareWindow(&s.Windows[i]); err != nil {
+			return err
+		}
+	}
+	for k, sw := range s.Workspaces {
+		if windowNeedsPrepare(sw) {
+			cloned := cloneSessionWindowDocs(sw)
+			if err := prepareWindow(&cloned); err != nil {
+				return err
+			}
+			s.Workspaces[k] = cloned
+		} else {
+			collectLiveDrafts(sw, &live)
+		}
+	}
+	for _, id := range writtenNow {
+		l.markDraftWritten(id)
 	}
 	tmp := p + ".tmp"
 	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
@@ -343,6 +623,11 @@ func (l *lime) writeSession(s session, gen uint64) error {
 		return err
 	}
 	l.written = gen
+	if !l.draftsSynced || !maps.Equal(live, l.lastLiveDrafts) {
+		l.gcDrafts(draftsDir, live)
+		l.lastLiveDrafts = live
+		l.draftsSynced = true
+	}
 	return nil
 }
 
@@ -483,6 +768,13 @@ func (l *lime) restoreSession() {
 	if len(s.Windows) == 0 && len(s.Groups) > 0 {
 		s.Windows = append(s.Windows, s.sessionWindow)
 	}
+	if entries, err := os.ReadDir(l.draftsDir()); err == nil {
+		for _, e := range entries {
+			if !e.IsDir() && validDraftID(e.Name()) {
+				l.markDraftWritten(e.Name())
+			}
+		}
+	}
 	l.recent = s.Recent
 	if s.Workspaces != nil {
 		l.workspaces = s.Workspaces
@@ -503,43 +795,128 @@ var syntaxByName = sync.OnceValue(func() map[string]*editor.Language {
 })
 
 type restoredFile struct {
-	sd   sessionDoc
-	kind docKind
-	disk string
-	enc  *fileEncoding
-	st   stamp
-	ok   bool
+	sd          sessionDoc
+	kind        docKind
+	buf         *editor.Buffer
+	saved       editor.Snapshot
+	savedEnding string
+	cr          bool
+	enc         *fileEncoding
+	st          stamp
+	tabSize     int
+	indent      editor.IndentStyle
+	draftID     string
+	draftVer    uint64
+	ok          bool
 }
 
-func prepareRestoreDoc(sd sessionDoc, fallback string) restoredFile {
-	if sd.Raw != nil {
+func prepareRestoreDoc(sd sessionDoc, fallback, draftsDir string, detectIndent bool) restoredFile {
+	rawUnsaved := false
+	draftID := ""
+	switch {
+	case sd.unsaved != nil:
+		text := sd.unsaved.String()
+		sd.unsaved = nil
+		sd.Text = &text
+		if sd.Draft != "" {
+			draftID = sd.Draft
+		}
+		if sd.Encoding == "" && sd.Path != "" && !utf8.ValidString(text) {
+			rawUnsaved = true
+		}
+	case sd.Draft != "" && draftsDir != "" && validDraftID(sd.Draft):
+		if text, err := readText(filepath.Join(draftsDir, sd.Draft)); err == nil {
+			sd.Text = &text
+			draftID = sd.Draft
+			if sd.Encoding == "" && sd.Path != "" && !utf8.ValidString(text) {
+				rawUnsaved = true
+			}
+		}
+	case sd.Raw != nil:
 		text := string(sd.Raw)
 		sd.Text = &text
+		rawUnsaved = true
 	}
+
 	res := restoredFile{sd: sd, kind: textDoc, enc: encodingNamed(sd.Encoding), ok: true}
-	if sd.Path == "" {
-		return res
+	var disk string
+	if sd.Path != "" {
+		if sd.Text == nil && slices.Contains(imageExts, strings.ToLower(filepath.Ext(sd.Path))) {
+			res.kind = imageDoc
+			res.st = stampOf(sd.Path)
+			res.buf = editor.NewBuffer("")
+			res.saved = res.buf.Snapshot()
+			res.savedEnding = "\n"
+			return res
+		}
+		kind, raw, st, err := readOpenedFile(sd.Path, stamp{}, sd.Text == nil)
+		if err != nil && sd.Text == nil {
+			res.ok = false
+			return res
+		}
+		if kind != textDoc && sd.Text == nil {
+			res.kind = kind
+			res.st = st
+			res.buf = editor.NewBuffer("")
+			res.saved = res.buf.Snapshot()
+			res.savedEnding = "\n"
+			return res
+		}
+		res.st = st
+		switch {
+		case res.enc != nil:
+			disk, res.enc = reopenText(raw, res.enc, fallback)
+		// The bytes kept of a file that isn't UTF-8 are the file's own,
+		// which the buffer held as they were.
+		case rawUnsaved:
+			disk, res.enc = reopenText(raw, utf8Encoding, fallback)
+		default:
+			disk, res.enc = openText(raw, fallback)
+		}
 	}
-	if k := fileKind(sd.Path); k != textDoc && sd.Text == nil {
-		res.kind = k
-		res.st = stampOf(sd.Path)
-		return res
+
+	text, ending := splitLines(disk)
+	buf := editor.NewBuffer(text)
+	saved := buf.Snapshot()
+	cr := ending == "\r"
+	buf.SetLineEnding(ending)
+	if sd.Text != nil {
+		buf.Set(*sd.Text)
 	}
-	raw, st, err := readTextWithStamp(sd.Path)
-	if err != nil && sd.Text == nil {
-		res.ok = false
-		return res
+	for _, e := range lineEndings {
+		if e.typ == sd.LineEnding {
+			cr = e.text == "\r"
+			buf.SetLineEnding(e.text)
+		}
 	}
-	res.st = st
-	switch {
-	case res.enc != nil:
-		res.disk, res.enc = reopenText(raw, res.enc, fallback)
-	// The bytes kept of a file that isn't UTF-8 are the file's own,
-	// which the buffer held as they were.
-	case sd.Raw != nil:
-		res.disk, res.enc = reopenText(raw, utf8Encoding, fallback)
-	default:
-		res.disk, res.enc = openText(raw, fallback)
+	if l, ok := syntaxByName()[sd.Syntax]; ok {
+		buf.SetLanguage(l)
+	} else if sd.Path != "" {
+		buf.SetLanguage(editor.LanguageFor(sd.Path))
+	}
+
+	tabSize, indent := sd.TabSize, indentStyle(sd.TranslateTabsToSpaces)
+	// A file following the settings, as all did in sessions before
+	// files had their own indentation, detects its own.
+	if tabSize == 0 && indent == editor.IndentAuto && detectIndent {
+		size, style := guessIndent(buf.Snapshot())
+		if style != editor.IndentAuto {
+			indent = style
+			if size > 0 {
+				tabSize = size
+			}
+		}
+	}
+
+	res.buf = buf
+	res.saved = saved
+	res.savedEnding = ending
+	res.cr = cr
+	res.tabSize = tabSize
+	res.indent = indent
+	if draftID != "" {
+		res.draftID = draftID
+		res.draftVer = buf.Version()
 	}
 	return res
 }
@@ -550,8 +927,17 @@ func buildRestoredDoc(r restoredFile) *doc {
 	}
 	sd := r.sd
 	if r.kind != textDoc {
-		d := newDocWithStamp(sd.Path, "", r.st)
-		d.kind = r.kind
+		d := &doc{
+			keyAny:      docElemKey(nextElemID.Add(1)),
+			rev:         ui.NewSignal[uint64](0),
+			path:        sd.Path,
+			st:          &editor.State{Buffer: r.buf, Bindings: editorKeys, NoActiveLine: true},
+			peak:        r.buf.Len(),
+			saved:       r.saved,
+			savedEnding: r.savedEnding,
+			disk:        r.st,
+			kind:        r.kind,
+		}
 		return d
 	}
 	diskStamp := r.st
@@ -562,27 +948,31 @@ func buildRestoredDoc(r restoredFile) *doc {
 			diskStamp = stamp{mod: time.Unix(0, sd.DiskMod), size: sd.DiskSize}
 		}
 	}
-	d := newDocWithStamp(sd.Path, r.disk, diskStamp)
-	d.enc = r.enc
-	d.tabSize, d.indent = sd.TabSize, indentStyle(sd.TranslateTabsToSpaces)
-	if sd.Text != nil {
-		d.st.Buffer.Set(*sd.Text)
-	}
-	for _, e := range lineEndings {
-		if e.typ == sd.LineEnding {
-			d.setLineEnding(e.text)
+	var pendingSels [][2]int
+	if len(sd.Sels) > 0 {
+		n := r.buf.Len()
+		pendingSels = make([][2]int, len(sd.Sels))
+		for i, s := range sd.Sels {
+			pendingSels[i] = [2]int{min(max(s[0], 0), n), min(max(s[1], 0), n)}
 		}
 	}
-	if l, ok := syntaxByName()[sd.Syntax]; ok {
-		d.st.Buffer.SetLanguage(l)
-	}
-	var sels []editor.Selection
-	n := d.st.Buffer.Len()
-	for _, s := range sd.Sels {
-		sels = append(sels, editor.Selection{Anchor: min(max(s[0], 0), n), Head: min(max(s[1], 0), n)})
-	}
-	if len(sels) > 0 {
-		d.st.SetSelections(sels...)
+	d := &doc{
+		keyAny:      docElemKey(nextElemID.Add(1)),
+		rev:         ui.NewSignal[uint64](0),
+		path:        sd.Path,
+		st:          &editor.State{Buffer: r.buf, Bindings: editorKeys, NoActiveLine: true},
+		peak:        r.buf.Len(),
+		saved:       r.saved,
+		savedEnding: r.savedEnding,
+		cr:          r.cr,
+		enc:         r.enc,
+		disk:        diskStamp,
+		tabSize:     r.tabSize,
+		indent:      r.indent,
+		draftID:     r.draftID,
+		draftVer:    r.draftVer,
+		lazyInit:    true,
+		pendingSels: pendingSels,
 	}
 	return d
 }
@@ -603,19 +993,35 @@ func (a *app) restore(s sessionWindow) {
 	}
 	prepared := make([][]restoredFile, min(len(s.Groups), len(a.groups)))
 	fallback := a.set.FallbackEncoding
-	if totalDocs > 1 {
-		var wg sync.WaitGroup
-		slots := make(chan struct{}, min(totalDocs, max(runtime.GOMAXPROCS(0), 2)))
+	draftsDir := a.l.draftsDir()
+	detectIndent := a.set.DetectIndentation
+	workers := min(totalDocs, runtime.GOMAXPROCS(0))
+	if workers > 1 {
+		type restoreJob struct {
+			gi, di int
+			sd     sessionDoc
+		}
+		jobs := make([]restoreJob, 0, totalDocs)
 		for gi := range prepared {
 			sg := s.Groups[gi]
 			prepared[gi] = make([]restoredFile, len(sg.Docs))
 			for di, sd := range sg.Docs {
-				wg.Go(func() {
-					slots <- struct{}{}
-					defer func() { <-slots }()
-					prepared[gi][di] = prepareRestoreDoc(sd, fallback)
-				})
+				jobs = append(jobs, restoreJob{gi: gi, di: di, sd: sd})
 			}
+		}
+		var next atomic.Int64
+		var wg sync.WaitGroup
+		for range workers {
+			wg.Go(func() {
+				for {
+					idx := int(next.Add(1) - 1)
+					if idx >= len(jobs) {
+						return
+					}
+					j := jobs[idx]
+					prepared[j.gi][j.di] = prepareRestoreDoc(j.sd, fallback, draftsDir, detectIndent)
+				}
+			})
 		}
 		wg.Wait()
 	} else {
@@ -623,7 +1029,7 @@ func (a *app) restore(s sessionWindow) {
 			sg := s.Groups[gi]
 			prepared[gi] = make([]restoredFile, len(sg.Docs))
 			for di, sd := range sg.Docs {
-				prepared[gi][di] = prepareRestoreDoc(sd, fallback)
+				prepared[gi][di] = prepareRestoreDoc(sd, fallback, draftsDir, detectIndent)
 			}
 		}
 	}
@@ -631,15 +1037,11 @@ func (a *app) restore(s sessionWindow) {
 		g := a.groups[gi]
 		for _, rf := range files {
 			if d := buildRestoredDoc(rf); d != nil {
-				// A file following the settings, as all did in sessions before
-				// files had their own indentation, detects its own.
-				if d.tabSize == 0 && d.indent == editor.IndentAuto && a.set.DetectIndentation {
-					d.guessIndent()
-				}
 				g.docs = append(g.docs, d)
 			}
 		}
 		g.active = min(max(s.Groups[gi].Active, 0), len(g.docs)-1)
+		g.current().ensureReady()
 	}
 	a.proj.meta, a.proj.folderMeta = s.ProjectMeta, maps.Clone(s.FolderMeta)
 	a.proj.extraFolders = nil
@@ -692,5 +1094,7 @@ func (a *app) restoreWorkspace(sw sessionWindow) {
 // nothing unsaved is left out. A file of a session before encodings opens
 // in the one it has, or fallback names.
 func restoreDoc(sd sessionDoc, fallback string) *doc {
-	return buildRestoredDoc(prepareRestoreDoc(sd, fallback))
+	d := buildRestoredDoc(prepareRestoreDoc(sd, fallback, "", false))
+	d.ensureReady()
+	return d
 }
